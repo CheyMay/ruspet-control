@@ -1,3 +1,4 @@
+import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
 import {importantNotice} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
@@ -92,7 +93,7 @@ async function workspaceTaskForRead(db:Db,id:string,user:User):Promise<Task>{
  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
  assert(task,404,'Задача недоступна.');
  if(canSee(user,task))return task;
- assert(hasSplitTeams(user)&&(await loadAnalyticsScope(user,db)).teamFor(task),404,'Задача недоступна.');
+ assert(await canReadCreatorTask(user,task,db)||hasSplitTeams(user)&&(await loadAnalyticsScope(user,db)).teamFor(task),404,'Задача недоступна.');
  return {...task,workspace_read_only:true};
 }
 export async function bootstrap(user:User,light=false,compactWorkspace=false,includePrivate=true) {
@@ -100,6 +101,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
  const {tasks:visible,salesTeams}=await workspaceTasks(user,db);
  const tasks=await withTaskClients(visible,db), ids=tasks.map(t=>t.id), cfg=await config(db);
+ const creatorTaskViews=includePrivate?await creatorViews(user,db):[];
  const hierarchy=await approvalHierarchy(db),scope=approvalScope(hierarchy);
  const approvals=(await db.query<Approval>('SELECT * FROM approvals WHERE task_id=ANY($1) ORDER BY created_at DESC',[ids])).rows;
  const taskIndex=new Map(tasks.map(task=>[task.id,task]));
@@ -116,12 +118,12 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const teamIds=await teamMemberIds(user,db);
  const pendingAssignmentIds=includePrivate?await pendingAssignmentTasks(user,ids,db):[];
  const pendingAssignments=pendingAssignmentIds.length;
- if(light)return {branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
+ if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
  const available=(await db.query('SELECT * FROM tasks')).rows.filter(t=>canAccess(user,t)||taskIndex.has(t.id));
  const selection={total:available.length,included:tasks.length,checklist:available.filter(t=>exclusionReason(t)==='checklist').length,unfinishedAnalysis:available.filter(t=>exclusionReason(t)==='unfinished_analysis').length};
  const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
- return {branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,
+ return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
  teamIds,salesTeams,approvals,editRequests,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
@@ -173,6 +175,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
  const deadlineHistory=includeDeadlineHistory&&approvals.length?(await loadDeadlineHistories(db,[id]))[id]??[]:[];
  const personalPlan=includePrivate?await taskPersonalPlan(user,task,db):null;
  return {
+  participants:task.workspace_read_only?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[[task.assignee_id,task.creator_id]])).rows:[],
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,assignmentReceipt:await taskAssignmentReceipt(task,personalPlan,db),deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
   approvalWatch:task.workspace_read_only?null:await approvalWatch(user,task,db),

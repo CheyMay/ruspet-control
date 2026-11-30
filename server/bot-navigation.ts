@@ -9,6 +9,7 @@ import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import {businessDay,elapsedToday,taskQueue} from '../shared/queues.js';
 import {moscowClock} from '../shared/personal-calendar.js';
 import {summarize} from '../shared/analytics.js';
+import {creatorViews,creatorViewTasks,listCreatorTasks} from './task-creator-views.js';
 import {bootstrap,getReport,visibleTasks} from './service.js';
 import {assert,canManage} from './domain.js';
 import {hasCompanyOverview} from '../shared/report-parameters.js';
@@ -44,13 +45,18 @@ async function taskList(u:User,ch:string,p:Payload,items:TaskListItem[],label:st
   ...(taskScope&&ch.startsWith('telegram:')?[[button('Я исполнитель','tasks',{filter:'mine'}),button('Я постановщик','tasks',{filter:'created'})]]:[]),
   ...choices,
   [...(page?[button('← Назад',p.op,{...list,page:page-1})]:[]),...(page+1<pages?[button('Дальше →',p.op,{...list,page:page+1})]:[])],
-  [...(p.op==='plan_tasks'?[button('К плану','reports',{id:p.target,filter:p.filter})]:p.op==='director_batch'?[]:
+  [...(p.op==='plan_tasks'?[button('К плану','reports',{id:p.target,filter:p.filter})]:p.op==='director_batch'||p.op==='creator_tasks'?[]:
    p.op==='inbox'?[button('К срокам и действиям','inbox',{team:p.team})]:[button('Фильтры','task_filters',{owner:p.owner,team:p.team})]),...(p.owner&&p.owner!==u.id?[button('К команде','team',{team:p.team})]:[]),button('Меню','home')]
  ],db);
  return {...result,taskScope};
 }
 
 export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool){
+ if(p.op==='creator_tasks'){
+  const {creator,tasks,people}=await listCreatorTasks(u,p.target!,db);
+  const names=new Map(people.map(person=>[person.id,person.name]));
+  return taskList(u,ch,p,tasks.map(task=>({task})), 'Постановщик · '+creator.name,new Date(),id=>names.get(id)||id,db);
+ }
  if(p.op==='personal_plan'){
   const now=new Date(),today=businessDay(now);
   const tomorrow=businessDay(new Date(+now+86400000));
@@ -117,7 +123,11 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
  }
  if(p.op==='search'){
   const query=(p.query||'').trim().replace(/^#\s*/,'').toLocaleLowerCase('ru-RU');assert(query.length>=2&&query.length<=100,400,'Для поиска введите от 2 до 100 символов.');
-  const now=new Date(),tasks=await visibleTasks(u,db);
+  const now=new Date(),tasks=await visibleTasks(u,db),grants=await creatorViews(u,db);
+  if(grants.length){
+   const known=new Set(tasks.map(task=>task.id));
+   tasks.push(...(await creatorViewTasks(u,grants,db)).filter(task=>!known.has(task.id)));
+  }
   const people=(await db.query('SELECT id,name FROM users WHERE id=ANY($1)',[[...new Set(tasks.map(t=>t.assignee_id))]])).rows;
   const names=new Map<string,string>(people.map(person=>[person.id,person.name]));
   const name=(id:string)=>names.get(id)||id;
@@ -253,6 +263,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   ...(canManage(u)&&data.salesTeams?[[button(teamScopeLabels.team,'team',{team:'team'}),button(teamScopeLabels.sales,'team',{team:'sales'})]]:[]),
   ...(company?[[button('Сводка компании','brief',{filter:'company'}),button('Отчёты','reports')]]:
    canManage(u)?[[button('Мои отчёты','reports',{filter:'mine'})]]:[]),
+  ...(data.creatorTaskViews??[]).map(person=>[button('Задачи · '+person.name,'creator_tasks',{target:person.id})]),
   [button('Новая задача','form',{kind:'create_task'}),button('Поиск','search_prompt'),button('Уведомления','notices',{filter:'important'})],
   [button('Ещё разделы','menu_more')]
  ]);

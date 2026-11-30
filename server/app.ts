@@ -1,3 +1,4 @@
+import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {pilotMonitoring} from './pilot-monitoring.js';
 import {notifyTaskBranchLead} from './notifications.js';
 import {branchApprovalLeads,saveBranchApprovalLeads} from './branch-approvals.js';
@@ -477,6 +478,15 @@ export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
  app.post('/api/tasks/:id/review',async(req,res)=>{
   const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),expectedVersion:z.number().int().positive()}).parse(req.body);
   await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion));
+ });
+ app.get('/api/task-creator-views/:id/tasks',compress,async(req,res)=>{
+  res.json(await listCreatorTasks(req.actor,z.string().trim().min(1).max(100).parse(req.params.id)));
+ });
+ app.get('/api/task-creator-views',async(req,res)=>res.json(await creatorViewGrants(req.actor)));
+ app.put('/api/task-creator-views',async(req,res)=>{
+  const id=z.string().trim().min(1).max(100);
+  const {viewerId,creatorId,enabled}=z.object({viewerId:id,creatorId:id,enabled:z.boolean()}).parse(req.body);
+  res.json(await setCreatorView(req.actor,viewerId,creatorId,enabled));
  });
  app.get('/api/tasks/:id',compress,async(req,res)=>res.json(await service.detail(req.actor,String(req.params.id),pool,true,req.get(viewAsHeader)===undefined)));
  app.get('/api/personal-calendar',compress,async(req,res)=>{

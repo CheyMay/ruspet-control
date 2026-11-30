@@ -9,6 +9,7 @@ import {transaction,type Db} from './db.js';
 import {globalAccess} from './domain.js';
 import {listCompanies,okbConfigured} from './okb.js';
 import {reportScopes} from './reports-v5.js';
+import {creatorViews,creatorViewTasks} from './task-creator-views.js';
 import {visibleTasks} from './service.js';
 
 export const workspaceSearchInput=z.object({
@@ -77,6 +78,13 @@ export async function workspaceSearch(actor:User,input:z.infer<typeof workspaceS
   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const hits:SearchHit[]=[];
   const tasks=wants('task')||wants('comment')||wants('person')?await visibleTasks(actor,db):[];
+  if(!preview&&(wants('task')||wants('comment'))){
+   const grants=await creatorViews(actor,db);
+   if(grants.length){
+    const known=new Set(tasks.map(task=>task.id));
+    tasks.push(...(await creatorViewTasks(actor,grants,db)).filter(task=>!known.has(task.id)));
+   }
+  }
   const scoped=tasks.filter(task=>(!input.owner||task.assignee_id===input.owner)&&
    (!input.branch||branchCovers(input.branch,task.branch_id)||input.branch===task.branch_id));
   const exact=normalizeSearch(input.q.replace(/^#\s*/u,''));

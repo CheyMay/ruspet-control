@@ -1,3 +1,4 @@
+import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
 import {PilotMonitoring} from './PilotMonitoring.js';
 import {TaskId,TaskReferences} from './TaskId.js';
 import {branchApprovalLead} from '../shared/branches.js';
@@ -657,6 +658,7 @@ export function App(){
 
 
   {page==='tasks'&&<>
+   {!viewingEmployee&&!!data.creatorTaskViews?.length&&<TaskCreatorViews key={data.user.id} views={data.creatorTaskViews} open={openTask}/>}
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи к ознакомлению">
     <div className="panel-heading"><div><h2>Новые задачи к ознакомлению · {unaccepted.length}</h2>
      <p>Откройте задачу, укажите длительность и подтвердите ознакомление.</p></div>
@@ -711,7 +713,8 @@ export function App(){
   {page==='settings'&&<SettingsSections key={data.user.id+':'+(settingsTarget??'')} userId={data.user.id} initial={data.user.role==='admin'?'staff':'notices'} initialSelection={settingsTarget} items={[
    ...(!viewingEmployee?[{id:'account',label:'Вход и пароль',content:<AccountSettings key={data.user.id} user={data.user}/>}]:[]),
    ...(data.user.role==='admin'?[{id:'staff',label:'Сотрудники и права',content:<AccessDirectory roles={roles} actor={data.user}/>},
-    {id:'registrations',label:'Заявки и подключение',content:<StaffOnboarding roles={roles}/>}]:[]),
+    {id:'registrations',label:'Заявки и подключение',content:<StaffOnboarding roles={roles}/>},
+    ...(!viewingEmployee?[{id:'creator-views',label:'Доступ по постановщику',content:<TaskCreatorViewSettings users={data.users} refresh={refresh}/>}]:[])]:[]),
    ...(managed(data.user)?[{id:'rules',label:'Правила и согласования',content:<>{data.user.role==='admin'&&<ApprovalHierarchySettings users={data.users}/>}<Settings key={data.rulesVersion} data={data} busy={busy} act={act}/></>}]:[]),
    {id:'notices',label:'Уведомления и Telegram',content:<><NotificationSettings userId={data.user.id}/><TelegramSettings key={data.user.id} user={data.user} users={data.users}/>{company&&<ManagementPreference/>}</>},
    {id:'appearance',label:'Оформление',content:<Appearance/>},
@@ -769,7 +772,7 @@ export function App(){
      <h2>{detail.task.title}</h2>
      <p>{[detail.task.branch_id,detail.task.code].filter(Boolean).join(' · ')}</p>
      <TaskMeta task={detail.task}/>
-     {detail.task.workspace_read_only&&<p className="muted">Просмотр задачи команды</p>}
+     {detail.task.workspace_read_only&&<p className="muted">Просмотр задачи</p>}
      {detail.bitrixExchangeState&&<p className="muted task-exchange-state">{['blocked','uncertain'].includes(detail.bitrixExchangeState)?'Изменение в РУСПЭТ сохранено. Передача в Битрикс24 требует проверки.':detail.bitrixExchangeState==='failed'?'Изменение в РУСПЭТ сохранено. Битрикс24 пока не подтвердил передачу.':'Изменение в РУСПЭТ сохранено и ожидает передачи в Битрикс24.'}</p>}
      {(detail.task.priority==='high'||detail.task.critical)&&<div className="task-flags">{detail.task.priority==='high'&&<Badge state="pending">Высокий приоритет</Badge>}{detail.task.critical&&<Badge state="overdue">Критичная</Badge>}</div>}
     </div>
@@ -828,8 +831,8 @@ export function App(){
       {!cardReadOnly&&detail.personalPlan&&!detail.personalPlan.needsAcceptance&&(detail.task.status==='active'||detail.personalPlan.plannedAt)&&<PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}/>}
       <section className="task-card-section"><h3>Ответственные и срок</h3>
        <div className="task-facts">
-        <div><span>Исполнитель</span><div className="person"><Avatar small user={userById(detail.task.assignee_id)}/><strong>{userById(detail.task.assignee_id)?.name}</strong></div></div>
-        <div><span>Постановщик</span><strong>{userById(detail.task.creator_id)?.name}</strong></div>
+        <div><span>Исполнитель</span><div className="person"><Avatar small user={userById(detail.task.assignee_id)}/><strong>{userById(detail.task.assignee_id)?.name??detail.participants?.find(person=>person.id===detail.task.assignee_id)?.name}</strong></div></div>
+        <div><span>Постановщик</span><strong>{userById(detail.task.creator_id)?.name??detail.participants?.find(person=>person.id===detail.task.creator_id)?.name}</strong></div>
         {detail.assignmentReceipt&&(!detail.personalPlan||cardReadOnly)&&<div><span>Ознакомление</span><strong>{detail.assignmentReceipt.state==='accepted'?'Ознакомление подтверждено':'Ждёт ознакомления исполнителя'}</strong></div>}
         <div><span>Крайний срок</span><strong className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</strong></div>
         <div><span>Цена задачи</span><strong>{formatPrice(detail.task)}</strong><small>{priceLabels[priceBand(detail.task)]}</small>{!cardReadOnly&&canEditTaskPrice(data.user,detail.task)&&<TaskPriceEditor key={detail.task.id+':'+detail.task.version} task={detail.task} busy={busy} act={act}/>}</div>
@@ -869,9 +872,9 @@ export function App(){
      {data.tasks.some(item=>item.parent_id===detail.task.id)&&<div className="task-subtask-list">
       <h3>Подзадачи</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
      </div>}
-     <TaskDelegation readOnly={cardReadOnly} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
+     {!detail.task.workspace_read_only&&<><TaskDelegation readOnly={cardReadOnly} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
       onCreated={()=>{void refreshDetail(detail.task.id).catch(e=>setError(e.message));void refresh().catch(()=>{});}}/>
-     <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/>
+     <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/></>}
     </section>}
     {drawerTab==='result'&&<>
      {!cardReadOnly&&(!cardApproval||detail.task.status==='active'&&cardApproval.type==='deadline')&&(detail.personalPlan?.needsAcceptance?

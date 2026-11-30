@@ -153,3 +153,30 @@ test('migration assigns Crimea to the sales head Vladimir and Krasnodar to Makar
   assert.equal((await client.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0].deadline,task.deadline);
  }finally{await client.query('ROLLBACK');client.release();}
 });
+
+test('a Krasnodar sales deadline requested by its creator goes to the sales head even with an empty branch assignment',async()=>{
+ try{
+  assert.equal((await api(owner,'/approval-branch-leads',[{branchId:'Краснодар',userId:null}],'PUT')).status,200);
+  const submit=async(price:number)=>{
+   const task=await make(price,'Краснодар');
+   // No code В or manual watch. The salesperson rule must decide the route.
+   await db.pool.query("UPDATE tasks SET title='РЗМ* Причина маршрута' WHERE id=$1",[task.id]);
+   const response=await api(creator,'/tasks/'+task.id+'/approvals',{
+    type:'deadline',proposedDeadline:future(),reason:'Постановщик меняет срок по просьбе клиента',expectedVersion:task.version
+   });
+   assert.equal(response.status,201,JSON.stringify(response.data));
+   return response.data;
+  };
+  const upper=await submit(5000);
+  const approval=(await db.pool.query<Approval>('SELECT * FROM approvals WHERE id=$1',[upper.id])).rows[0];
+  assert.deepEqual(approval.route,[{userId:sales.id,label:'Руководитель продаж'}]);
+  assert.equal(approval.branch_review_user_id,null);
+  assert.equal((await submit(4999.99)).applied,true);
+  const byExecutor=await request(await make(1000,'Краснодар'));
+  assert.equal((await api(creator,'/approvals/'+byExecutor.id+'/decision',decision(byExecutor,{forwardToBranch:true}))).status,422);
+  const preserved=(await db.pool.query<Approval>('SELECT * FROM approvals WHERE id=$1',[byExecutor.id])).rows[0];
+  assert.deepEqual(preserved.route,[{userId:creator.id,label:'Постановщик'}]);
+ }finally{
+  await api(owner,'/approval-branch-leads',[{branchId:'Краснодар',userId:kras.id}],'PUT');
+ }
+});
