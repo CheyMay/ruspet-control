@@ -565,12 +565,15 @@ export function App(){
  if(mobileView){
   return <><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>{commandPanel}</>;
  }
- const company=hasCompanyOverview(data.user),teamAllowed=managed(data.user);
- const trainingStep=tour?.steps[tour.index];
- const showKanban=taskPresentation==='board'&&!trainingStep;
+ const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
+ const creatorTaskViews=viewingEmployee||trainingStep?[]:data.creatorTaskViews??[];
+ const canSeeTeamTasks=managed(data.user)||!!data.salesTeams;
+ const canOpenTeamTasks=canSeeTeamTasks||creatorTaskViews.length>0;
  const requestedScope=trainingStep?.page==='tasks'?trainingStep.scope??taskView:taskView;
- const currentScope=(requestedScope==='company'&&!company||requestedScope==='sales'&&!data.salesTeams||requestedScope==='team'&&!teamAllowed&&!data.salesTeams)?defaultTaskView:requestedScope;
+ const currentScope=(requestedScope==='company'&&!company||requestedScope==='sales'&&!data.salesTeams||requestedScope==='team'&&!canOpenTeamTasks)?defaultTaskView:requestedScope;
  const showPersonalAssignments=currentScope==='mine'||currentScope==='personal';
+ const onlyCreatorTasks=currentScope==='team'&&!canSeeTeamTasks&&!linkedIds;
+ const showKanban=taskPresentation==='board'&&!trainingStep&&!onlyCreatorTasks;
  const members=new Set(data.teamIds);
  const scopedTeam=data.salesTeams&&isTeamScope(currentScope)?new Set(data.salesTeams[currentScope]):null;
  const inEpic=(task:Task)=>!groupFilter||groups.items[task.id]===groupFilter||groups.companyItems[task.id]===groupFilter;
@@ -648,7 +651,7 @@ export function App(){
   {page==='overview'&&!viewingEmployee&&<ImportantNotices items={data.notifications} open={openTask}/>}
   {page==='overview'&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>go('actions',undefined,undefined,bucket)} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
    complete={viewingEmployee?undefined:task=>{beginCompletion(task);}} busy={busy}
-   team={teamAllowed||data.salesTeams?()=>go('tasks','all','team'):undefined}
+   team={canOpenTeamTasks?()=>go('tasks','all','team'):undefined}
    sales={data.salesTeams?()=>go('tasks','all','sales'):undefined} calendar={viewingEmployee?undefined:()=>go('calendar')}/>}
 
 
@@ -658,7 +661,6 @@ export function App(){
 
 
   {page==='tasks'&&<>
-   {!viewingEmployee&&!!data.creatorTaskViews?.length&&<TaskCreatorViews key={data.user.id} views={data.creatorTaskViews} open={openTask}/>}
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи к ознакомлению">
     <div className="panel-heading"><div><h2>Новые задачи к ознакомлению · {unaccepted.length}</h2>
      <p>Откройте задачу, укажите длительность и подтвердите ознакомление.</p></div>
@@ -673,13 +675,15 @@ export function App(){
    <div className="task-view-bar"><div className="task-scope-switches" aria-label="Область задач">
    <TaskRoleSwitch value={!linkedIds&&(currentScope==='mine'||currentScope==='created')?currentScope:undefined} change={scope=>go('tasks','all',scope)}
     all={{selected:!linkedIds&&currentScope==='personal',onClick:()=>go('tasks','all','personal')}}/>
-   {(teamAllowed||data.salesTeams)&&<button className={'button '+(!linkedIds&&currentScope==='team'?'primary':'secondary')} onClick={()=>go('tasks','all','team')}>{data.salesTeams?teamScopeLabels.team:'Задачи команды'}</button>}
+   {canOpenTeamTasks&&<button className={'button '+(!linkedIds&&currentScope==='team'?'primary':'secondary')} onClick={()=>go('tasks','all','team')}>{data.salesTeams?teamScopeLabels.team:'Задачи команды'}</button>}
    {data.salesTeams&&<button className={'button '+(!linkedIds&&currentScope==='sales'?'primary':'secondary')} onClick={()=>go('tasks','all','sales')}>{teamScopeLabels.sales}</button>}
    {company&&<button className={'button '+(!linkedIds&&currentScope==='company'?'primary':'secondary')} onClick={()=>go('tasks','all','company')}>Вся компания</button>}
-  </div>{!viewingEmployee&&<details className="work-filters"><summary className="button secondary">Эпики</summary><div className="panel work-filter-panel">
+  </div>{!onlyCreatorTasks&&!viewingEmployee&&<details className="work-filters"><summary className="button secondary">Эпики</summary><div className="panel work-filter-panel">
    <TaskGroupPicker value="" creationOnly onChange={async()=>{await refreshGroups();}}/>
    {data.user.role==='admin'&&<TaskGroupPicker value="" company creationOnly onChange={async()=>{await refreshGroups();}}/>}
-  </div></details>}<TaskViewSwitch board={showKanban} change={setTaskPresentation}/></div>{company&&currentScope==='company'&&!linkedIds&&<details className="report-more" open={showTaskMetrics} onToggle={e=>setShowTaskMetrics(e.currentTarget.open)}>
+  </div></details>}{!onlyCreatorTasks&&<TaskViewSwitch board={showKanban} change={setTaskPresentation}/>}</div>
+   {currentScope==='team'&&!linkedIds&&creatorTaskViews.length>0&&<TaskCreatorViews key={data.user.id} views={creatorTaskViews} open={openTask} openFirst={onlyCreatorTasks}/>}
+   {!onlyCreatorTasks&&<>{company&&currentScope==='company'&&!linkedIds&&<details className="report-more" open={showTaskMetrics} onToggle={e=>setShowTaskMetrics(e.currentTarget.open)}>
    <summary>Сводка по ценам и срокам</summary>
    {showTaskMetrics&&<><Dashboard key={data.user.id} data={data} now={now} go={(f,id,price)=>{go('tasks',f,'company');setOwner(id||'all');if(price)setPriceFilter(price);}}/>
     {data.source&&<details className="report-more"><summary>Источник и свежесть данных</summary><p>{data.source.file_name} · {data.source.sheet_name} · {data.source.row_count} задач</p>
@@ -693,7 +697,7 @@ export function App(){
     <option value="">Все эпики</option>{groups.groups.length>0&&<optgroup label="Мои эпики">{groups.groups.map(group=><option value={group.id} key={group.id}>{group.name}</option>)}</optgroup>}{groups.companyGroups.length>0&&<optgroup label="Эпики компании">{groups.companyGroups.map(group=><option value={group.id} key={group.id}>{group.name}</option>)}</optgroup>}
    </select>}{showKanban&&<button type="button" className="button secondary" aria-expanded={showBoardFilters} aria-controls="task-filter-options" onClick={()=>setShowBoardFilters(value=>!value)}><Filter size={16}/> Фильтры</button>}<div id="task-filter-options" className="task-filter-options" hidden={showKanban&&!showBoardFilters}><SearchFilter label="Филиал" value={branch} onChange={setBranch} empty={{value:'all',label:'Все филиалы'}} placeholder="Название подразделения" options={[...new Set(data.tasks.map(t=>t.branch_id))].sort((a,b)=>a.localeCompare(b,'ru')).map(value=>({value,label:value}))}/>{(currentScope!=='mine'||linkedIds)&&<EmployeeFilter label="Исполнители" values={ownerSelection} onChange={ids=>setOwner(writeFilterSelection(ids))} empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>selectedOwners.has(u.id)||scopedOwners.has(u.id))}/>}<label className="date-filter">Крайний срок от<input aria-label="Крайний срок от" type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}/></label><label className="date-filter">до<input aria-label="Крайний срок до" type="date" min={fromDate} value={toDate} onChange={e=>setToDate(e.target.value)}/></label><select aria-label="Категория цены" value={priceFilter} onChange={e=>{setPriceFilter(e.target.value);setTablePage(0)}}><option value="all">Любая цена</option>{Object.entries(priceLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><select aria-label="Сортировка" value={sort} onChange={e=>setSort(e.target.value)}><option value="deadline">По сроку</option><option value="price_desc">По цене: сначала дороже</option><option value="work_priority">Порядок работы: просрочки и цена</option><option value="urgency">По критичности и приоритету</option><option value="title">По названию</option><option value="transfers">По переносам</option></select></div></div>{(search||(currentScope!=='mine'||linkedIds)&&!!selectedOwners.size||branch!=='all'||fromDate||toDate||priceFilter!=='all'||workDay)&&<div className="active-filter"><span>{[search&&'Поиск: '+search,(currentScope!=='mine'||linkedIds)&&ownerNames,branch!=='all'&&branch,fromDate&&'С '+fromDate,toDate&&'По '+toDate,priceFilter!=='all'&&priceLabels[priceFilter as keyof typeof priceLabels],workDay&&'На '+workDay].filter(Boolean).join(' · ')}</span><button className="text-button" onClick={()=>go('tasks','all')}>Сбросить фильтры</button></div>}{!showKanban&&<>{renderTaskTable(visible)}{visible.length>50&&<div className="pagination"><button className="button secondary" disabled={tablePage===0} onClick={()=>setTablePage(p=>p-1)}>Назад</button><span>{tablePage+1} / {Math.ceil(visible.length/50)}</span><button className="button secondary" disabled={(tablePage+1)*50>=visible.length} onClick={()=>setTablePage(p=>p+1)}>Далее</button></div>}<div className="panel-footer"><span>Найдено {visible.length} из {scopedTasks.length}</span></div></>}</section>
    {showKanban&&<TaskKanban tasks={visible} users={data.users} viewerId={data.user.id} now={now} pending={pendingTasks} filtered={filter!=='all'||visible.length!==scopedTasks.length||!!linkedIds}
-    open={id=>void openTask(id)} canMove={canMoveBoardTask} move={moveBoardTask}/>}</>}</>}
+    open={id=>void openTask(id)} canMove={canMoveBoardTask} move={moveBoardTask}/>}</>}</>}</>}
 
   {page==='approvals'&&new URLSearchParams(location.search).get('weekly')&&!viewingEmployee?<DirectorWeeklyTasks week={new URLSearchParams(location.search).get('weekly')!} open={id=>void openTask(id)}/>:page==='approvals'&&<ApprovalWorkspace readOnly={viewingEmployee||!!tour} startOnMine={!!tour} data={data} render={a=><ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask}/>}/>}
   {page==='checks'&&<QualityWorkspace key={data.user.id} data={data} open={(id,tab)=>void openTask(id,tab)} settings={viewingEmployee?undefined:()=>openSettings('rules')}/>}

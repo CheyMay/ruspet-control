@@ -9,12 +9,12 @@ import {TaskId} from './TaskId.js';
 const statuses:Record<Task['status'],string>={active:'В работе',review:'На приёмке',completed:'Завершена'};
 const pageSize=25;
 
-export function TaskCreatorViews({views,open}:{views:CreatorView[];open:(id:string)=>void}){
- const [creator,setCreator]=useState<string|null>(null);
+export function TaskCreatorViews({views,open,openFirst=false}:{views:CreatorView[];open:(id:string)=>void;openFirst?:boolean}){
+ const [creator,setCreator]=useState<string|null>(()=>openFirst?views[0]?.id??null:null);
  return <div className="creator-task-views">
   <div className="calendar-actions">{views.map(person=><button type="button" key={person.id}
    className={'button '+(creator===person.id?'primary':'secondary')} aria-expanded={creator===person.id}
-   onClick={()=>setCreator(creator===person.id?null:person.id)}>Задачи · {person.name}</button>)}</div>
+   onClick={()=>setCreator(creator===person.id?null:person.id)}>Постановщик · {person.name}</button>)}</div>
   {creator&&views.some(person=>person.id===creator)&&<CreatorTasks key={creator} creatorId={creator} open={open}/>}
  </div>;
 }

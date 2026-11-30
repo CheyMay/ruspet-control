@@ -82,9 +82,18 @@ test('creator views include completed tasks by that creator only and grant read 
  assert.equal((await api(other,'/task-creator-views/'+creator.id+'/tasks')).status,404);
  assert.equal((await api(other,'/tasks/'+task.id)).status,404);
  const home=await bot.botView(viewer,'telegram:fixture-creator-view');
- const entry=home.buttons.flat().find(item=>item.text==='Задачи · '+creator.name);
+ const teamEntry=home.buttons.flat().find(item=>item.text==='Задачи команды');
+ assert(teamEntry);
+ assert(!home.buttons.flat().some(item=>item.text==='Задачи · '+creator.name));
+ const team=await bot.botClick(viewer,'telegram:fixture-creator-view',teamEntry.token);
+ assert.match(team.text,/Задачи команды/);
+ assert(!team.buttons.flat().some(item=>item.text==='Отчёт команды'));
+ const entry=team.buttons.flat().find(item=>item.text==='Задачи · '+creator.name);
  assert(entry);
+ await assert.rejects(()=>bot.botView(other,'telegram:fixture-creator-view',{op:'team'}),/недоступны/);
+ await assert.rejects(()=>bot.botView(viewer,'telegram:fixture-creator-view',{op:'tasks',owner:assignee.id}),/вне доступной команды/);
  const screen=await bot.botClick(viewer,'telegram:fixture-creator-view',entry.token);
+ assert(screen.buttons.flat().some(item=>item.text==='К задачам команды'));
  const open=screen.buttons.flat().find(item=>item.text==='#'+task.id);
  assert(open);
  const card=await bot.botClick(viewer,'telegram:fixture-creator-view',open.token);
@@ -94,4 +103,5 @@ test('creator views include completed tasks by that creator only and grant read 
  assert.equal((await api(owner,'/task-creator-views','PUT',{viewerId:viewer.id,creatorId:creator.id,enabled:false})).status,200);
  assert.equal((await api(viewer,'/tasks/'+task.id)).status,404);
  await assert.rejects(()=>bot.botClick(viewer,'telegram:fixture-creator-view',open.token),/недоступна/);
+ await assert.rejects(()=>bot.botClick(viewer,'telegram:fixture-creator-view',teamEntry.token),/недоступны/);
 });

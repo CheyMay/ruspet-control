@@ -45,7 +45,8 @@ async function taskList(u:User,ch:string,p:Payload,items:TaskListItem[],label:st
   ...(taskScope&&ch.startsWith('telegram:')?[[button('Я исполнитель','tasks',{filter:'mine'}),button('Я постановщик','tasks',{filter:'created'})]]:[]),
   ...choices,
   [...(page?[button('← Назад',p.op,{...list,page:page-1})]:[]),...(page+1<pages?[button('Дальше →',p.op,{...list,page:page+1})]:[])],
-  [...(p.op==='plan_tasks'?[button('К плану','reports',{id:p.target,filter:p.filter})]:p.op==='director_batch'||p.op==='creator_tasks'?[]:
+  [...(p.op==='plan_tasks'?[button('К плану','reports',{id:p.target,filter:p.filter})]:p.op==='director_batch'?[]:
+   p.op==='creator_tasks'?[button('К задачам команды','team')]:
    p.op==='inbox'?[button('К срокам и действиям','inbox',{team:p.team})]:[button('Фильтры','task_filters',{owner:p.owner,team:p.team})]),...(p.owner&&p.owner!==u.id?[button('К команде','team',{team:p.team})]:[]),button('Меню','home')]
  ],db);
  return {...result,taskScope};
@@ -159,12 +160,21 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   return taskList(u,ch,p,batch.flatMap(a=>tasks.has(a.task_id)?[{task:tasks.get(a.task_id)!,pending:true}]:[]),'Пакет согласований',now,name,db);
  }
  const own=data.tasks.filter(task=>task.assignee_id===u.id);
+ const creatorTaskViews=data.creatorTaskViews??[];
+ const managesTeam=canManage(u);
  const teamIds=new Set(data.teamIds);
  if(p.team)assert(data.salesTeams,403,'Эта область команды недоступна.');
  const selectedTeam=p.team??(data.salesTeams&&p.op==='team'?'team':undefined);
  const teamTasks=selectedTeam&&data.salesTeams?new Set(data.salesTeams[selectedTeam]):null;
  if(p.op==='team'){
-  assert(canManage(u),403,'Задачи команды доступны руководителю.');
+  const creatorChoices=selectedTeam==='sales'?[]:creatorTaskViews.map(person=>
+   [button('Задачи · '+person.name,'creator_tasks',{target:person.id})]);
+  if(!managesTeam){
+   assert(!p.team&&creatorChoices.length,403,'Задачи команды недоступны.');
+   return htmlScreen(u,ch,'<b>Задачи команды</b>\nВыберите постановщика.',[
+    ...creatorChoices,[button('Меню','home')]
+   ],db);
+  }
   const owners=new Map<string,Task[]>();
   for(const task of data.tasks.filter(task=>teamTasks?teamTasks.has(task.id):teamIds.has(task.assignee_id))){
    const assigned=owners.get(task.assignee_id)??[];
@@ -177,6 +187,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   return htmlScreen(u,ch,`<b>${selectedTeam?teamScopeLabels[selectedTeam]:'Задачи команды'}</b>\nВыберите сотрудника. Числа под именем относятся к его задачам.\n\n`+
    (shown.map(person=>`<b>${h(person.name)}</b>\nОткрыто: ${person.open} · Просрочено: ${person.overdue} · Сегодня: ${person.today}`).join('\n\n')||'У сотрудников пока нет задач.'),[
    ...(data.salesTeams?[[button(teamScopeLabels.team,'team',{team:'team'}),button(teamScopeLabels.sales,'team',{team:'sales'})]]:[]),
+   ...creatorChoices,
    ...shown.map(person=>[button(person.name,'tasks',{owner:person.id,filter:'open',team:selectedTeam})]),
    [...(page?[button('← Назад','team',{page:page-1,team:selectedTeam})]:[]),...((page+1)*6<people.length?[button('Дальше →','team',{page:page+1,team:selectedTeam})]:[])],
    [button('Отчёт команды','reports',{filter:selectedTeam??'team'}),button('Меню','home')]
@@ -259,11 +270,10 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
  return htmlScreen(u,ch,`<b>РУСПЭТ · Мои задачи</b>\n${h(u.name)}\n\nВ работе и на приёмке · ${s.unfinished}\nПросрочено · ${queue.overdue.length} · На сегодня · ${queue.today.length}\nОтветы и решения · ${queue.next.length}`,[
   ...(data.pendingAssignments?[[button('Новые задачи к ознакомлению · '+data.pendingAssignments,'personal_plan',{filter:'awaiting'})]]:[]),
   [button(workQueueTitle+' · '+workCount(queue),'inbox')],
-  [button('Мои задачи','tasks',{owner:u.id}),button('Я постановщик','tasks',{filter:'created'}),...(canManage(u)&&!data.salesTeams?[button('Задачи команды','team')]:[])],
+  [button('Мои задачи','tasks',{owner:u.id}),button('Я постановщик','tasks',{filter:'created'}),...((managesTeam?!data.salesTeams:creatorTaskViews.length>0)?[button('Задачи команды','team')]:[])],
   ...(canManage(u)&&data.salesTeams?[[button(teamScopeLabels.team,'team',{team:'team'}),button(teamScopeLabels.sales,'team',{team:'sales'})]]:[]),
   ...(company?[[button('Сводка компании','brief',{filter:'company'}),button('Отчёты','reports')]]:
    canManage(u)?[[button('Мои отчёты','reports',{filter:'mine'})]]:[]),
-  ...(data.creatorTaskViews??[]).map(person=>[button('Задачи · '+person.name,'creator_tasks',{target:person.id})]),
   [button('Новая задача','form',{kind:'create_task'}),button('Поиск','search_prompt'),button('Уведомления','notices',{filter:'important'})],
   [button('Ещё разделы','menu_more')]
  ]);
