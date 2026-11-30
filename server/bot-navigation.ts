@@ -86,21 +86,27 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
  }
  if(p.op==='notice_menu')return htmlScreen(u,ch,'Уведомления',[[button('Открыть уведомления','notices'),button(workQueueTitle,'inbox')]]);
  if(p.op==='notices'){
-  const groups=groupNotifications(await personalNotifications(u,true)).slice(0,5);
+  const important=p.filter==='important';
+  const entries=await personalNotifications(u,p.filter!=='all',db);
+  const groups=groupNotifications(important?entries.filter(item=>item.important):entries).slice(0,5);
   const lines=groups.map(group=>{
    const item=group[0];
    const text=item.task_notice?item.body.split('\n\n').map(section=>section.split('\n')[0]).join(' · '):item.body.slice(0,item.management_notice?530:190);
    return h(text)+(group.length>1?' · ещё '+(group.length-1):'');
   });
   const taskNotices=groups.map(group=>group[0].task_notice);
-  return htmlScreen(u,ch,'<b>Новые уведомления</b>\n\n'+(lines.join('\n\n')||'Все уведомления прочитаны.'),[
-   ...groups.filter(group=>group[0].task_id).map(group=>[button((group[0].task_assignment?'Открыть #':'Открыть #')+group[0].task_id,'task',{id:group[0].task_id!,list:{op:'notices'}})]),
+  const heading=important?'Важные уведомления':p.filter==='all'?'Все уведомления':'Новые уведомления';
+  return htmlScreen(u,ch,'<b>'+heading+'</b>\n\n'+(lines.join('\n\n')||'В этом разделе нет уведомлений.'),[
+   [button('Важные','notices',{filter:'important'}),button('Новые','notices'),button('Все','notices',{filter:'all'})],
+   ...groups.filter(group=>group[0].task_id).map(group=>[button((group[0].task_assignment?'Открыть #':'Открыть #')+group[0].task_id,'task',{id:group[0].task_id!,list:{op:'notices',filter:p.filter}})]),
    ...groups.flatMap(([item])=>item.management_notice?.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:item.management_notice.batchId})]]:
     item.management_notice?.kind==='morning-report'?[[button('Открыть утренний отчёт','reports',{id:item.management_notice.reportId})]]:
     workdayReports(item.management_notice).map(report=>[button(report.label,'reports',{id:report.id,filter:report.view})])),
    [...(taskNotices.some(notice=>notice?.hasDeadlines)?[button(workQueueTitle,'inbox')]:[]),
     ...(taskNotices.some(notice=>notice?.hasAssignments)?[button('Мои задачи','tasks',{filter:'mine'})]:[])],
-   ...(groups.length?[[button('Отметить показанные прочитанными','notices_read',{noticeIds:groups.flat().map(item=>item.id)})]]:[]),
+   ...(groups.some(group=>group.some(item=>!item.read_at))?[[button('Отметить показанные прочитанными','notices_read',{
+    filter:p.filter,noticeIds:groups.flat().filter(item=>!item.read_at).map(item=>item.id)
+   })]]:[]),
    [button('Меню','home')]
   ]);
  }
@@ -247,7 +253,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   ...(canManage(u)&&data.salesTeams?[[button(teamScopeLabels.team,'team',{team:'team'}),button(teamScopeLabels.sales,'team',{team:'sales'})]]:[]),
   ...(company?[[button('Сводка компании','brief',{filter:'company'}),button('Отчёты','reports')]]:
    canManage(u)?[[button('Мои отчёты','reports',{filter:'mine'})]]:[]),
-  [button('Новая задача','form',{kind:'create_task'}),button('Поиск','search_prompt'),button('Уведомления','notices')],
+  [button('Новая задача','form',{kind:'create_task'}),button('Поиск','search_prompt'),button('Уведомления','notices',{filter:'important'})],
   [button('Ещё разделы','menu_more')]
  ]);
 }

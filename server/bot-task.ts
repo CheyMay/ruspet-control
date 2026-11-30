@@ -166,6 +166,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   else if(canEditTaskPrice(u,t))rows.push([form('Изменить цену','edit_price')]);
   if(canRequestEdit||request)rows.push([button(request?'Разрешение на редактирование':'Запросить редактирование','task_edit_permission',extra)]);
   if(!pending&&t.status==='active'&&canRequest(u,t))rows.push([form('Предложить новый срок','deadline')]);
+  if(t.creator_id===u.id)rows.push([form('Уведомить рукфила','notify_branch_lead')]);
   if(await canDelegateTask(u,t))rows.push([button('Делегировать задачу','delegate_list',extra)]);
   rows.push([button('Напоминания','task_reminders',extra)],[button('История','history',extra),button('Поля задачи','task_fields',extra)]);
   const lastAction=await lastUndo(u,t.id,db);if(lastAction)rows.push([button('Отменить последнее действие','undo_prepare',{...extra,target:lastAction.id})]);
@@ -176,7 +177,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const planningRows:ReturnType<typeof button>[][]=[];
  const plan=d.personalPlan;
  if(plan&&t.status==='active'){
-  if(plan.needsAcceptance)context.push('Подтвердите ознакомление, чтобы начать работу. Планирование необязательно.');
+  if(plan.needsAcceptance)context.push('Подтвердите ознакомление и укажите длительность. Бот подберёт рабочее время.');
   (plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedAt?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
    {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
   if(!plan.needsAcceptance)planningRows.push([button('Запланировать шаг','form',{...extra,kind:'personal_step',version:plan.epoch,revision:plan.revision})]);

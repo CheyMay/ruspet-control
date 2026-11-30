@@ -1,0 +1,12 @@
+.pilot-monitoring h3{margin:1.3rem 0 .7rem}
+.pilot-monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:.8rem}
+.pilot-monitor-grid section{border:1px solid var(--line);border-radius:.75rem;padding:1rem;min-width:0}
+.pilot-monitor-grid h4{margin:0 0 .8rem}
+.pilot-monitor-grid dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.55rem .8rem;font-size:.85rem;margin:0}
+.pilot-monitor-grid dd{margin:0;overflow-wrap:anywhere;text-align:right}
+.pilot-monitor-table{overflow:auto;border:1px solid var(--line);border-radius:.75rem}
+.pilot-monitor-table table{width:100%;border-collapse:collapse;text-align:left}
+.pilot-monitor-table th,.pilot-monitor-table td{padding:.7rem;border-bottom:1px solid var(--line);font-size:.82rem;white-space:nowrap}
+.pilot-monitor-table td small,.pilot-monitor-table th small{display:block;margin-top:.25rem;font-weight:normal}
+.pilot-monitor-heading{margin-top:.8rem}
+.pilot-monitor-heading label{display:flex;align-items:center;gap:.4rem}

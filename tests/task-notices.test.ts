@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import type {Server} from 'node:http';
 import pg from 'pg';
 import webpush from 'web-push';
+import {deadlinePolicy} from '../shared/deadline-policy.js';
 import type {Report,User} from '../shared/types.js';
 
 const name='ruspet_task_notices_'+randomBytes(5).toString('hex'),chat='123456789';
@@ -15,6 +16,8 @@ let notices:typeof import('../server/task-notices.js'),push:typeof import('../se
 let director:User,worker:User,other:User,server:Server,origin:string,folder:string,keys:ReturnType<typeof webpush.generateVAPIDKeys>;
 const cookies=new Map<string,string>();
 const at=(day:string,time:string)=>new Date(day+'T'+time+':00+03:00');
+const futureDay=(days:number)=>new Date(Date.now()+days*86400000+3*3600000).toISOString().slice(0,10);
+const moscowMark=(value:string)=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(new Date(value))+' МСК';
 
 async function api(user:User,path:string,method='GET',body?:unknown){
  const res=await fetch(origin+'/api'+path,{method,headers:{Cookie:cookies.get(user.id)||'','Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
@@ -25,8 +28,15 @@ async function login(user:User){
  assert.equal(res.status,200);cookies.set(user.id,res.headers.get('set-cookie')!.split(';')[0]);
 }
 async function makeTask(title:string,deadline:Date|null,assignee=worker){
- return (await workflow.createTask(director,{title,description:'Фикстура уведомлений',assigneeId:assignee.id,price:1200,deadline:deadline?.toISOString()??null,
-  plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null})).id;
+ const imported=deadlinePolicy(deadline?.toISOString())!=='normal';
+ const id=(await workflow.createTask(director,{title,description:'Фикстура уведомлений',assigneeId:assignee.id,price:1200,
+  deadline:imported?null:deadline?.toISOString()??null, plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null})).id;
+ // Historical source data can carry dates beyond the policy for local edits.
+ if(imported){
+  await db.pool.query('UPDATE tasks SET deadline=$2,original_deadline=$2 WHERE id=$1',[id,deadline]);
+  await db.pool.query('UPDATE mock_provider_tasks SET snapshot=(SELECT to_jsonb(t) FROM tasks t WHERE id=$1) WHERE id=$1',[id]);
+ }
+ return id;
 }
 async function assignmentTime(id:string,date:Date){
  await db.pool.query('UPDATE outbox SET created_at=$2 WHERE task_id=$1 AND task_assignment',[id,date.toISOString()]);
@@ -244,7 +254,7 @@ test('an admin can send a single batch for pending director decisions without in
  const id=await makeTask('РВМ* Работа для проверки руководителями',null);
  await db.pool.query('UPDATE tasks SET price=5000 WHERE id=$1',[id]);
  const a=await service.requestApproval(worker,id,{type:'deadline',reason:'Уточнение нового срока задачи',
-  proposedDeadline:at('2035-01-10','16:00').toISOString(),expectedVersion:1});
+  proposedDeadline:at(futureDay(14),'16:00').toISOString(),expectedVersion:1});
  await service.decide(branch,a.id,{decision:'approve',comment:''});
  const result=await makeTask('Отдельная приёмка у постановщика',null);
  assert.equal((await workflow.reviewTask(worker,result,'submit','Подготовили результат',1)).state,'review');
@@ -353,7 +363,7 @@ test('pricing controls deadline approvals and only the creator accepts completio
  const liza=(await db.pool.query<User>("SELECT * FROM users WHERE id='anna'")).rows[0];
  await db.pool.query(`INSERT INTO users(id,name,role,branch_id,position,company_branch_access)
   VALUES('branch-fixture','Руководитель фикстуры','branch_manager','Тест','Рукфил',true) ON CONFLICT(id) DO NOTHING`);
- const old=at('2035-01-22','12:00').toISOString(),next=at('2035-01-23','12:00').toISOString();
+ const day=futureDay(14),old=at(day,'12:00').toISOString(),next=at(futureDay(15),'12:00').toISOString();
  const create=async(creator:User,assignee:User,price:number)=>{
   const input={title:'Задача проверки маршрута',description:'Фикстура маршрута согласования',assigneeId:assignee.id,price,deadline:old,
    plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null};
@@ -405,7 +415,7 @@ test('pricing controls deadline approvals and only the creator accepts completio
  }
  assert.equal(await writeCount(),0);
  await assert.rejects(()=>allow(maksim,director),/другой согласующий/);
- const original=await approval(maksim),earlier=at('2035-01-22','17:00').toISOString();
+ const original=await approval(maksim),earlier=at(day,'17:00').toISOString();
  await login(liza);await login(director);
  await (await import('../server/branch-approvals.js')).saveBranchApprovalLeads(adminUser,[{branchId:'Тест',userId:director.id}]);
  t.after(()=>db.pool.query("DELETE FROM approval_branch_leads WHERE branch_id='Тест'"));
@@ -427,7 +437,7 @@ test('pricing controls deadline approvals and only the creator accepts completio
  assert.equal(history.approvals[0].proposed_deadline,next);assert.equal(history.approvals[0].approved_deadline,earlier);
  assert.equal(history.deadlineHistory[0].from,old);assert.equal(history.deadlineHistory[0].to,earlier);
  const notice=(await db.pool.query('SELECT body FROM outbox WHERE dedupe_key=$1',['approved:'+original.id])).rows[0]?.body;
- assert.match(notice,/22\.01\.2035, 17:00 МСК.*23\.01\.2035, 12:00 МСК/);
+ assert(notice.includes(moscowMark(earlier))&&notice.includes(moscowMark(next)));
  assert.match(notice,/Комментарий: Расчёт нужен до отгрузки\./);
  const bot=await import('../server/bot.js');
  const lowCard=await bot.botView(liza,'deadline-creator-fixture',{op:'task_approval',id:low});
@@ -446,7 +456,7 @@ test('pricing controls deadline approvals and only the creator accepts completio
  };
  const lowChannel='deadline-creator-fixture';
  await click(liza,lowChannel,lowCard,'Выбрать другой срок');
- const lowPrompt=await bot.botText(liza,lowChannel,'22.01.2035 17:00','low-date');
+ const lowPrompt=await bot.botText(liza,lowChannel,day.split('-').reverse().join('.')+' 17:00','low-date');
  assert.match(lowPrompt.text,/Почему выбран этот срок/);
  assert.match((await click(liza,lowChannel,lowPrompt,'Согласовать без комментария')).text,/Срок согласован/);
  assert.equal(await deadline(low),earlier);
@@ -455,14 +465,14 @@ test('pricing controls deadline approvals and only the creator accepts completio
  assert.equal(lowHistory.approvals[0].approved_deadline,earlier);
  assert.equal(lowHistory.deadlineHistory[0].to,earlier);
  const lowNotice=(await db.pool.query('SELECT body FROM outbox WHERE dedupe_key=$1',['approved:'+lowRequest.id])).rows[0]?.body;
- assert.match(lowNotice,/22\.01\.2035, 17:00 МСК.*23\.01\.2035, 12:00 МСК/);
+ assert(lowNotice.includes(moscowMark(earlier))&&lowNotice.includes(moscowMark(next)));
  assert.doesNotMatch(lowNotice,/Комментарий:/);
 
  await allow(boundary,liza);
  const directorChannel='deadline-director-fixture';
  const directorCard=await bot.botView(director,directorChannel,{op:'task_approval',id:boundary});
  await click(director,directorChannel,directorCard,'Выбрать другой срок');
- const directorPrompt=await bot.botText(director,directorChannel,'22.01.2035 17:00','director-date');
+ const directorPrompt=await bot.botText(director,directorChannel,day.split('-').reverse().join('.')+' 17:00','director-date');
  const directorDraft=await bot.botText(director,directorChannel,'Клиент согласовал встречу утром.','director-reason');
  assert.match(directorDraft.text,/Клиент согласовал встречу утром\./);
  await assert.rejects(()=>click(director,directorChannel,directorPrompt,'Согласовать без комментария'),/отменён или заменён/);
@@ -643,7 +653,7 @@ test('an unacknowledged assignment stays pending and combined acceptance with pl
  assert.equal(pending?.assignment_pending,true);
  const {personalPlan}=await service.detail(actor,id);
  assert.equal(personalPlan?.needsAcceptance,true);
- await calendar.saveTaskPlan(actor,id,{epoch:personalPlan!.epoch,revision:personalPlan!.revision,plannedAt:personal.toISOString(),accept:true,nextStep:'Отправить клиенту расчёт'});
+ await calendar.saveTaskPlan(actor,id,{epoch:personalPlan!.epoch,revision:personalPlan!.revision,plannedAt:personal.toISOString(),durationMinutes:30,accept:true,nextStep:'Отправить клиенту расчёт'});
  assert.equal((await service.visibleTasks(actor)).find(task=>task.id===id)?.assignment_pending,false);
  const month=await calendar.personalCalendar(actor,'2035-03');
  assert.equal(Date.parse(month.deadlines?.find(task=>task.id===id)?.deadline??''),+stamp);
@@ -667,12 +677,12 @@ test('clearing existing assignments leaves the task active without recording acc
  assert.equal(detail.personalPlan?.acceptedAt,null);
  assert.equal(detail.personalPlan?.plannedAt,null);
  assert(!(await api(manager,'/notifications')).body.some((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment));
- await assert.rejects(()=>calendar.saveTaskPlan(manager,assigned,{epoch:prior.epoch,revision:prior.revision,plannedAt:at('2035-03-19','14:30').toISOString(),accept:true}),/измени/);
+ await assert.rejects(()=>calendar.saveTaskPlan(manager,assigned,{epoch:prior.epoch,revision:prior.revision,plannedAt:at('2035-03-19','14:30').toISOString(),durationMinutes:30,accept:true}),/измени/);
  const next=await makeTask('Новое назначение требует принятия',at('2035-03-20','16:00'),manager);
  assert.equal((await service.detail(manager,next)).personalPlan?.needsAcceptance,true);
 });
 
-test('Telegram acknowledges an assignment immediately, opens its task and allows optional planning later',async()=>{
+test('Telegram asks for duration, saves an assignment slot and keeps expired assignments pending',async()=>{
  const bot=await import('../server/bot.js'),service=await import('../server/service.js');
  const manager={...other,id:'acceptance-manager',position:'Тестовый менеджер'};
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
@@ -683,7 +693,7 @@ test('Telegram acknowledges an assignment immediately, opens its task and allows
  const current=await api(manager,'/notifications');
  const message=current.body.find((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment);
  assert(message);
- assert.match(message.body,/Подтвердите ознакомление/);assert.match(message.body,/планирование необязательно/);
+ assert.match(message.body,/Подтвердите ознакомление/);assert.match(message.body,/укажите длительность/);
  await api(manager,'/notifications/read','POST',{ids:[message.id]});
  const chatId='93819382',channel='telegram:'+chatId;
  await db.pool.query("UPDATE telegram_settings SET enabled=true,task_delivery=true,deadline_delivery=false WHERE id=1");
@@ -697,30 +707,24 @@ test('Telegram acknowledges an assignment immediately, opens its task and allows
  assert.doesNotMatch(screen.text,/Фикстура уведомлений|Крайний срок/);
  const first=screen.buttons.flat().find(button=>button.text==='Ознакомлен #'+assigned);
  assert(first);
- const result=await bot.botClick(manager,channel,first.token);
+ const prompt=await bot.botClick(manager,channel,first.token);
+ assert.match(prompt.text,/минут/);
+ assert((await service.detail(manager,assigned)).personalPlan?.needsAcceptance);
+ const draft=await bot.botText(manager,channel,'30 минут','plan-duration');
+ const save=draft.buttons.flat().find(button=>button.text==='Сохранить план');assert(save,draft.text);
+ const result=await bot.botClick(manager,channel,save.token);
  assert.match(result.text,/Ознакомление подтверждено/);
- assert.equal(result.buttons[0][0].text,'Сдать результат');
  assert(result.buttons.flat().some(button=>button.text==='Сдать результат'));
- assert(!result.buttons.flat().some(button=>button.text==='Ознакомлен'));
- assert.deepEqual(await bot.botClick(manager,channel,first.token),result);
- const detail=await service.detail(manager,assigned);
- assert.equal(detail.personalPlan?.needsAcceptance,false);
- assert.equal(detail.personalPlan?.plannedAt,null);assert(detail.personalPlan?.acceptedAt);
- assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[assigned])).rowCount,0);
- assert.equal(detail.task.deadline,at('2035-03-20','16:00').toISOString());
- const nextFeed=await api(manager,'/notifications');
- assert(!nextFeed.body.some((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment));
- assert.equal(await notices.claimTelegramTaskNotice(manager,chatId,at('2035-03-13','10:10')),null);
- const plan=result.buttons.flat().find(button=>button.text==='Добавить в мой план');assert(plan);
- await bot.botClick(manager,channel,plan.token);
- const draft=await bot.botText(manager,channel,'19.03.2035 14:30','plan-stamp');
- const save=draft.buttons.flat().find(button=>button.text==='Подтвердить и отправить');assert(save,draft.text);
- await bot.botClick(manager,channel,save.token);
+ assert.deepEqual(await bot.botClick(manager,channel,save.token),result);
  const planned=await service.detail(manager,assigned);
- assert.equal(planned.personalPlan?.plannedAt,at('2035-03-19','14:30').toISOString());
- assert.equal(planned.personalPlan?.acceptedAt,detail.personalPlan.acceptedAt);
+ assert.equal(planned.personalPlan?.needsAcceptance,false);
+ assert.equal(planned.personalPlan?.durationMinutes,30);
+ assert(planned.personalPlan?.plannedAt&&planned.personalPlan?.acceptedAt);
  assert.equal(planned.events.filter(event=>event.kind==='assignment_accepted').length,1);
  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[assigned])).rowCount,1);
+ assert.equal(planned.task.deadline,at('2035-03-20','16:00').toISOString());
+ assert(!(await api(manager,'/notifications')).body.some((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment));
+ assert.equal(await notices.claimTelegramTaskNotice(manager,chatId,at('2035-03-13','10:10')),null);
  const expired=await makeTask('Назначение с прошедшим сроком',new Date(Date.now()-86400000),manager);
  await assignmentTime(expired,paired);
  const expiredNotice=await notices.claimTelegramTaskNotice(manager,chatId,at('2035-03-13','10:15'));
@@ -728,38 +732,48 @@ test('Telegram acknowledges an assignment immediately, opens its task and allows
  const expiredScreen=await notices.taskNoticeScreen(manager,channel,expiredNotice,paired);
  const expiredAccept=expiredScreen.buttons.flat().find(item=>item.text==='Ознакомлен #'+expired);
  assert(expiredAccept);
- // A button already delivered by the old bot must acknowledge instead of asking for a date.
+ // A previously delivered button follows the current deadline policy.
  await db.pool.query("UPDATE bot_buttons SET payload=jsonb_set(payload,'{op}','\"form\"') WHERE token=$1",[expiredAccept.token]);
  const expiredPrompt=await bot.botClick(manager,channel,expiredAccept.token);
- assert.match(expiredPrompt.text,/Ознакомление подтверждено/);
- assert(expiredPrompt.buttons.flat().some(item=>item.text==='Сдать результат'));
+ assert.match(expiredPrompt.text,/Крайний срок прошёл/);
+ assert(!expiredPrompt.buttons.flat().some(item=>item.text==='Сдать результат'));
  const expiredDetail=await service.detail(manager,expired);
  assert.equal(expiredDetail.personalPlan?.plannedAt,null);
- assert.equal((await workflow.reviewTask(manager,expired,'submit','Готово без личного планирования',expiredDetail.task.version)).state,'review');
+ assert(expiredDetail.personalPlan?.needsAcceptance);
+ await assert.rejects(()=>workflow.reviewTask(manager,expired,'submit','Готовый результат задачи',expiredDetail.task.version),/Ознакомьтесь/);
 });
 
-test('web acknowledgement without planning unlocks work for future, overdue and undated assignments',async()=>{
+test('web acknowledgement requires a plan and cannot schedule beyond the task deadline',async()=>{
+ await login(director);
  const service=await import('../server/service.js');
  const manager={...other,id:'optional-plan-manager',position:'Тестовый менеджер'};
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
  await login(manager);
- for(const deadline of [new Date(Date.now()+86400000),new Date(Date.now()-86400000),null]){
-  const id=await makeTask('Необязательное личное планирование',deadline,manager),path='/tasks/'+id;
+ for(const deadline of [new Date(Date.now()+7*86400000),new Date(Date.now()-86400000),null]){
+  const id=await makeTask('Проверка рабочего слота',deadline,manager),path='/tasks/'+id;
   const before=await service.detail(manager,id),plan=before.personalPlan!;
   assert(plan.needsAcceptance);
-  const input={epoch:plan.epoch,revision:plan.revision,accept:true};
+  const input={epoch:plan.epoch,revision:plan.revision,accept:true,durationMinutes:30};
   assert.equal((await api(director,path+'/personal-plan','PUT',input)).status,403);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,epoch:input.epoch+1})).status,409);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,revision:input.revision+1})).status,409);
-  assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,accept:false})).status,400);
-  const acknowledged=await api(manager,path+'/personal-plan','PUT',input);assert.equal(acknowledged.status,200);
-  assert(acknowledged.body.acceptedAt);assert.equal(acknowledged.body.plannedAt,null);assert.equal(acknowledged.body.needsAcceptance,false);
+  assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,accept:false})).status,409);
+  assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,durationMinutes:undefined})).status,400);
+  const acknowledged=await api(manager,path+'/personal-plan','PUT',input);
+  if(deadline&&+deadline<Date.now()){
+   assert.equal(acknowledged.status,409);
+   assert((await service.detail(manager,id)).personalPlan?.needsAcceptance);
+   continue;
+  }
+  assert.equal(acknowledged.status,200);
+  assert(acknowledged.body.acceptedAt);assert(acknowledged.body.plannedAt);assert.equal(acknowledged.body.needsAcceptance,false);
+  if(deadline)assert(Date.parse(acknowledged.body.plannedAt)+30*60000<=+deadline);
   assert.deepEqual((await api(manager,path+'/personal-plan','PUT',input)).body,acknowledged.body);
   const after=await service.detail(manager,id);
   assert.equal(after.task.deadline,before.task.deadline);assert.equal(after.task.version,before.task.version);
   assert.equal(after.assignmentReceipt?.state,'accepted');assert.equal(after.events.filter(event=>event.kind==='assignment_accepted').length,1);
-  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[id])).rowCount,0);
-  const submitted=await api(manager,path+'/review','POST',{action:'submit',comment:'Готовый результат без личного плана',expectedVersion:after.task.version});
+  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[id])).rowCount,1);
+  const submitted=await api(manager,path+'/review','POST',{action:'submit',comment:'Готовый результат после ознакомления',expectedVersion:after.task.version});
   assert.equal(submitted.status,200);assert.equal((await service.detail(manager,id)).task.status,'review');
   assert.equal((await api(director,path+'/review','POST',{action:'accept',comment:'',expectedVersion:after.task.version+1})).status,200);
  }
@@ -771,13 +785,16 @@ test('assignment acknowledgement and the opened bot card commit together and old
  const id=await makeTask('Проверка атомарного ознакомления',null,manager);
  const card=await bot.botView(manager,channel,{op:'task',id}),button=card.buttons.flat().find(item=>item.text==='Ознакомлен');assert(button);
  assert(!card.buttons.flat().some(item=>item.text==='Сдать результат'));
+ await bot.botClick(manager,channel,button.token);
+ const draft=await bot.botText(manager,channel,'35','acknowledgement-rollback-duration');
+ const confirm=draft.buttons.flat().find(item=>item.text==='Сохранить план');assert(confirm,draft.text);
  await db.pool.query('ALTER TABLE bot_buttons ADD CONSTRAINT test_assignment_receipt CHECK (receipt IS NULL) NOT VALID');
- try{await assert.rejects(()=>bot.botClick(manager,channel,button.token));}
+ try{await assert.rejects(()=>bot.botClick(manager,channel,confirm.token));}
  finally{await db.pool.query('ALTER TABLE bot_buttons DROP CONSTRAINT test_assignment_receipt');}
  const unchanged=await service.detail(manager,id);assert.equal(unchanged.personalPlan?.acceptedAt,null);assert(unchanged.personalPlan?.needsAcceptance);
  assert.equal(unchanged.events.filter(event=>event.kind==='assignment_accepted').length,0);
- const result=await bot.botClick(manager,channel,button.token);assert(result.buttons.flat().some(item=>item.text==='Сдать результат'));
- assert.deepEqual(await bot.botClick(manager,channel,button.token),result);
+ const result=await bot.botClick(manager,channel,confirm.token);assert(result.buttons.flat().some(item=>item.text==='Сдать результат'));
+ assert.deepEqual(await bot.botClick(manager,channel,confirm.token),result);
  const oldId=await makeTask('Защита нового назначения',null,manager),oldPlan=(await service.detail(manager,oldId)).personalPlan!;
  await db.pool.query('UPDATE tasks SET assignee_id=$2 WHERE id=$1',[oldId,other.id]);
  assert([403,404].includes((await api(manager,'/tasks/'+oldId+'/personal-plan','PUT',{epoch:oldPlan.epoch,revision:oldPlan.revision,accept:true})).status));
@@ -791,8 +808,8 @@ test('creator decides first and the sales head only receives required or selecte
  await db.pool.query("UPDATE users SET position='Менеджер по продажам' WHERE id=$1",[worker.id]);
  await db.pool.query('UPDATE approval_hierarchy SET creator_first=true WHERE id=1');
  const make=async(assignee:User,title:string)=>(await workflow.createTask(creator,{title,assigneeId:assignee.id,description:'Проверка маршрута',
-  deadline:at('2035-03-28','16:00').toISOString(),plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null,price:5000})).id;
- const input={type:'deadline' as const,proposedDeadline:at('2035-03-29','16:00').toISOString(),reason:'Клиент подтвердил другую дату.',expectedVersion:1};
+  deadline:at(futureDay(12),'16:00').toISOString(),plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null,price:5000})).id;
+ const input={type:'deadline' as const,proposedDeadline:at(futureDay(13),'16:00').toISOString(),reason:'Клиент подтвердил другую дату.',expectedVersion:1};
  const salesTask=await make(worker,'Продажи · проверка первого этапа'),ordinaryTask=await make(other,'Закупки · проверка первого этапа');
  const sales=await service.requestApproval(worker,salesTask,input),ordinary=await service.requestApproval(other,ordinaryTask,input);
  const route=async(id:string)=>((await db.pool.query('SELECT route FROM approvals WHERE id=$1',[id])).rows[0].route as {userId:string}[]).map(step=>step.userId);
@@ -866,4 +883,64 @@ test('push invitations are daily, target active accounts without push and stop a
  assert.equal((await api(worker,'/notifications/preferences')).body.pushEnabled,true);
  assert.equal((await rows()).length,0);
  await generatePushInvitations(at('2035-03-27','10:00'));assert.equal((await rows()).length,0);
+});
+
+test('pilot monitoring, important branch requests and bulk actions use the same task state',async()=>{
+ const seed=await import('../scripts/seed.js'),service=await import('../server/service.js');
+ const adminUser=seed.demoUsers.find(user=>user.id==='admin')!,lead=seed.demoUsers.find(user=>user.id==='lead-msk')!;
+ await login(adminUser);await login(lead);await login(director);
+ const manager={...other,id:'pilot-planning-manager',position:'Менеджер по продажам'};
+ await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
+ await login(manager);
+ const due=new Date(Date.now()+7*86400000),split=await makeTask('План по шагам',due,manager),bulk=await makeTask('Массовый план',due,manager);
+ const expired=await makeTask('Нет свободного окна до срока',new Date(Date.now()-10000),manager);
+ const plan=(await service.detail(manager,split)).personalPlan!;
+ const steps=[{id:randomUUID(),title:'Проверить данные',durationMinutes:20},{id:randomUUID(),title:'Отправить расчёт',durationMinutes:15}];
+ const saved=await api(manager,'/tasks/'+split+'/personal-plan','PUT',{epoch:plan.epoch,revision:plan.revision,accept:true,steps});
+ assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.steps.length,2);
+ assert(Date.parse(saved.body.steps[0].plannedAt)+20*60000<=Date.parse(saved.body.steps[1].plannedAt));
+ const checked=await api(manager,'/tasks/'+split+'/personal-plan/steps/'+steps[0].id,'PUT',{revision:saved.body.revision,done:true});
+ assert.equal(checked.status,200,JSON.stringify(checked.body));assert(checked.body.steps[0].completedAt);
+ const batch=await api(manager,'/personal-calendar/bulk-plan','POST',{ids:[bulk,expired,split],durationMinutes:30});
+ assert.equal(batch.status,200,JSON.stringify(batch.body));
+ const slot=batch.body.results.find((row:{id:string})=>row.id===bulk).plannedAt;
+ assert(Date.parse(slot)>=Date.parse(saved.body.steps[1].plannedAt)+15*60000);
+ assert(batch.body.results.find((row:{id:string})=>row.id===expired).error);
+ assert(batch.body.results.find((row:{id:string})=>row.id===split).error);
+ const branchTask=(await workflow.createTask(director,{title:'Просьба рукфилу посмотреть результат',description:'Фикстура',assigneeId:lead.id,
+  price:0,deadline:due.toISOString(),plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null})).id;
+ const clarification=await api(lead,'/tasks/'+branchTask+'/delegation-clarification','POST',{expectedVersion:1,reason:'Уточните ожидаемый результат.'});
+ assert.equal(clarification.status,200,JSON.stringify(clarification.body));
+ assert((await api(director,'/notifications')).body.some((row:{task_id:string;body:string;important:boolean})=>
+  row.task_id===branchTask&&row.important&&row.body.includes('Уточните ожидаемый результат.')));
+ const branchPath='/tasks/'+branchTask+'/notify-branch-lead',request={expectedVersion:1,note:'Проверьте результат'};
+ assert.equal((await api(lead,branchPath,'POST',request)).status,403);
+ assert.deepEqual((await api(director,branchPath,'POST',request)).body,{sent:true,recipient:lead.name});
+ assert.deepEqual((await api(director,branchPath,'POST',request)).body,{sent:false,recipient:lead.name});
+ const inbox=await api(lead,'/notifications');
+ assert(inbox.body.some((row:{task_id:string;body:string;important:boolean})=>row.task_id===branchTask&&row.important&&row.body.endsWith(request.note)));
+ assert.equal((await api(manager,'/pilot/monitoring')).status,403);
+ const monitoring=await api(adminUser,'/pilot/monitoring');
+ assert.equal(monitoring.status,200,JSON.stringify(monitoring.body));
+ const managerRow=monitoring.body.managers.find((row:{id:string})=>row.id===manager.id);
+ assert.equal(managerRow.active,3);assert.equal(managerRow.awaiting,1);
+ assert.equal(managerRow.lastAction,'Ознакомление');
+ const task=(await service.detail(manager,split)).task;
+ assert.equal((await api(manager,'/tasks/'+split+'/review','POST',{action:'submit',comment:'Готовый результат',expectedVersion:task.version})).status,200);
+ const accepted=await api(director,'/tasks/bulk-accept-results','POST',[{id:split,version:task.version+1},{id:bulk,version:1}]);
+ assert.equal(accepted.status,200);
+ assert.equal(accepted.body.results[0].state,'completed');assert(accepted.body.results[1].error);
+});
+
+test('local deadlines over three months need a reason and the six month cap applies',async()=>{
+ const fields={title:'Длительный внешний процесс',description:'Фикстура',assigneeId:worker.id,price:0,
+  plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null};
+ const fourMonths=new Date(Date.now()+120*86400000).toISOString(),sevenMonths=new Date(Date.now()+215*86400000).toISOString();
+ await assert.rejects(()=>workflow.createTask(director,{...fields,deadline:fourMonths}),/объясните причину/);
+ await assert.rejects(()=>workflow.createTask(director,{...fields,deadline:sevenMonths,deadlineReason:'Длительный цикл внешней экспертизы'}),/шесть месяцев/);
+ const task=await workflow.createTask(director,{...fields,deadline:fourMonths,deadlineReason:'Длительный цикл внешней экспертизы'});
+ assert.equal((await db.pool.query("SELECT data->>'deadlineReason' AS reason FROM task_events WHERE task_id=$1 AND kind='created'",[task.id])).rows[0].reason,
+  'Длительный цикл внешней экспертизы');
+ assert.equal(deadlinePolicy('2027-02-28T12:00:00+03:00',at('2026-11-30','12:00')),'normal');
+ assert.equal(deadlinePolicy('2027-05-31T12:00:00+03:00',at('2026-11-30','12:00')),'excessive');
 });

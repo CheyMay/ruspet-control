@@ -1,3 +1,4 @@
+import {validateDeadlinePolicy} from './task-input.js';
 import {groupTask,groupCompanyTask} from './task-groups.js';
 import {queueDeadlineHistories} from './deadline-history.js';
 import {cancelTaskApproval,editedApprovalFields,keepTaskApprovals} from './approval-updates.js';
@@ -16,7 +17,7 @@ import {assert,canRequest,canSee,canManage,globalAccess} from './domain.js';
 import {branchCovers,unassignedBranch} from '../shared/branches.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
 import {config,decideCore,event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
-import {requireTaskAcceptance} from './personal-calendar.js';
+import {checkAssignmentPlanDeadline,requireTaskAcceptance} from './personal-calendar.js';
 import {getCompany} from './okb.js';
 import {MockTaskProvider} from './providers.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -86,6 +87,8 @@ export async function createTaskCopy(actor:User,id:string,requestId:string,input
 }
 async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task},performer=u){
  const delegated=origin?.kind==='delegation'?origin.task:null,copy=origin?.kind==='copy'?origin.task:null;
+ if(!delegated||input.deadline!==delegated.deadline)validateDeadlinePolicy(input.deadline,input.deadlineReason);
+ if(input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
  if(input.companyId&&!delegated&&input.companyId!==copy?.company_id)await getCompany(u,input.companyId);
  const owner=delegated?(await db.query<User>('SELECT * FROM users WHERE id=$1',[input.assigneeId])).rows[0]:await validateTaskAssignment(db,u,input),id='L-'+randomUUID().slice(0,8);
  assert(input.price!==undefined&&Number.isFinite(input.price)&&input.price>=0,400,'Цена новой задачи обязательна.');
@@ -95,7 +98,7 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  if(input.companyEpicId)await groupCompanyTask(u,id,input.companyEpicId,db,task);
  const message=delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
  await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,1)',[id,JSON.stringify(task)]);await refreshTaskFindings(db,task,u);
- await event(db,id,performer.id,'created',message,{after:task,delegatedFrom:delegated?.id,copiedFrom:copy?.id});
+ await event(db,id,performer.id,'created',message,{after:task,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
  await notifyTaskAssignment(db,task,performer.id,delegated?'Вам делегировали задачу':'Вам поставили задачу');
  await recordTaskBarrier(db,performer,id,delegated?'Делегирование задачи':'Создание задачи');return {id};
 }
@@ -126,14 +129,36 @@ export async function delegationTargets(actor:User,id:string,companyId?:string,d
  const {task,people}=await delegationContext(actor,id,db);
  const responsibility=await resolveCompanyResponsibility(task,people,db,companyId);
  if(companyId&&!globalAccess(actor))assert(responsibility.managerId,403,'Выберите клиента, с которым работает ваш подчинённый.');
- return {version:task.version,people,responsibility};
+ const rows=(await db.query<{id:string;active:number;overdue:number;today:number}>(`SELECT t.assignee_id AS id,count(*)::int active,
+  count(*) FILTER(WHERE t.deadline<now())::int overdue,
+  count(*) FILTER(WHERE (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date
+   OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(p.steps,'[]')) j
+    WHERE (NULLIF(j->>'plannedAt','')::timestamptz AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date))::int today
+  FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
+  WHERE t.status='active' AND t.assignee_id=ANY($1) GROUP BY t.assignee_id`,[people.map(person=>person.id)])).rows;
+ const workload=Object.fromEntries(people.map(person=>[person.id,rows.find(row=>row.id===person.id)??{active:0,overdue:0,today:0}]));
+ return {version:task.version,people,responsibility,workload};
 }
 export async function delegationClients(actor:User,id:string,query:string,db:Db=pool){
  const {task,people}=await delegationContext(actor,id,db);
  if(task.company_id)return [];
  return findDelegationClients(task,people,query,globalAccess(actor),db);
 }
-export async function delegateTask(actor:User,id:string,input:{assigneeId?:string;companyId?:string;responsibilityToken?:string;expectedVersion:number;instruction?:string;deadline?:string|null}){
+export async function requestDelegationClarification(actor:User,id:string,expectedVersion:number,reason:string){
+ return transaction(async db=>{
+  const source=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  assert(source&&canSee(actor,source),404,'Задача недоступна.');
+  assert(await actingManager(actor,source,db),403,'Уточнение запрашивает руководитель, которому назначена задача.');
+  assert(source.creator_id!==actor.id&&source.creator_id!==source.assignee_id,409,'Запросить уточнение можно у другого постановщика.');
+  assert(source.version===expectedVersion,409,'Задача изменилась. Откройте её заново.');
+  const inserted=await db.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key)
+   VALUES($1,$2,$3,$4,$5) ON CONFLICT(dedupe_key) DO NOTHING`,[randomUUID(),id,source.creator_id,
+   actor.name+' просит уточнить постановку задачи #'+id+' · '+reason,'delegation-clarification:'+id+':'+expectedVersion]);
+  if(inserted.rowCount)await event(db,id,actor.id,'delegation_clarification_requested','Руководитель запросил уточнение постановки',{reason,creatorId:source.creator_id});
+  return {sent:!!inserted.rowCount};
+ });
+}
+export async function delegateTask(actor:User,id:string,input:{assigneeId?:string;companyId?:string;responsibilityToken?:string;expectedVersion:number;instruction?:string;deadline?:string|null;deadlineReason?:string}){
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock_shared(431036)');
   await lockDelegationChain(db,id);
@@ -156,8 +181,9 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
   if(existing)assert(false,409,'У сотрудника уже есть открытое поручение #'+existing.id+'.');
   const instruction=input.instruction?.trim()??'';
   const deadline=input.deadline===undefined?source.deadline:input.deadline;
+  if(source.deadline)assert(deadline&&Date.parse(deadline)<=Date.parse(source.deadline),400,'Срок поручения должен быть в пределах срока исходной задачи.');
   const copy=await insertTask(db,manager,{title:source.title,description:instruction?[source.description,'Уточнение руководителя: '+instruction].filter(Boolean).join('\n\n'):source.description,
-   assigneeId:target.id,price:0,deadline,plannedStart:null,plannedEnd:null,important:source.important,
+   assigneeId:target.id,price:0,deadline,deadlineReason:input.deadlineReason,plannedStart:null,plannedEnd:null,important:source.important,
    customerRisk:null,parentId:source.id,companyId:source.company_id||responsibility?.companyId||null,customFields:source.custom_fields},
    {kind:'delegation',task:source},actor);
   await event(db,source.id,actor.id,'task_delegated','Создано поручение #'+copy.id+' для '+target.name,
@@ -173,6 +199,10 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  if(resultRequiredByCode(input.title)===undefined&&input.resultRequired!==undefined&&input.resultRequired!==(before.result_required??true))
   assert(u.id===before.creator_id||u.role==='admin',403,'Обязательность результата меняет постановщик или администратор.');
  assert(input.deadline===before.deadline,400,'Крайний срок меняется через запрос согласования.');
+ if(before.deadline&&(input.plannedEnd!==before.planned_end||input.plannedStart!==before.planned_start)){
+  const end=input.plannedEnd||input.plannedStart;
+  if(end)checkAssignmentPlanDeadline(end,before.deadline);
+ }
  const owner=await validateTaskAssignment(db,u,input,id,before.assignee_id,before.creator_id);
  const companyId=input.companyId===undefined?before.company_id??null:input.companyId;
  if(companyId!==(before.company_id??null)){

@@ -15,7 +15,12 @@ const person=(id:string)=>people.find(p=>p.id===id)!;
 const input=(assigneeId:string,companyId?:string)=>({title:'ТЕСТ* Поручение по компании',description:'Тестовая проверка результата',price:12000,assigneeId,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null,companyId});
 const row=async(id:string)=>(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
 async function source(companyId?:string){return (await workflow.createTask(director,input(lead.id,companyId))).id;}
-async function submit(id:string,actor:User){return workflow.reviewTask(actor,id,'submit','Проверка выполнена, результат приложен',(await row(id)).version);}
+async function submit(id:string,actor:User){
+ const task=await row(id),calendar=await import('../server/personal-calendar.js');
+ const plan=await calendar.taskPersonalPlan(actor,task);
+ if(plan?.needsAcceptance)await calendar.saveTaskPlan(actor,id,{accept:true,durationMinutes:30,epoch:plan.epoch,revision:plan.revision});
+ return workflow.reviewTask(actor,id,'submit','Проверка выполнена, результат приложен',task.version);
+}
 async function accept(id:string){return workflow.reviewTask(lead,id,'accept','',(await row(id)).version);}
 async function company(managerId:string|null=anna.id){return okb.saveCompany(director,{name:'Вымышленная компания',taxId:null,status:'active',contact:'',notes:'',managerId});}
 async function request(actor:User,path:string,body?:unknown,method=body?'POST':'GET'){

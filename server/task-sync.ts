@@ -33,6 +33,8 @@ export async function taskSyncStatus(){
   (SELECT enabled FROM bitrix_live_config WHERE id=1) AS "writesEnabled",
   (SELECT count(*)::int FROM bitrix_operations WHERE state IN ('pending','processing')) AS "outboundWaiting",
   (SELECT count(*)::int FROM bitrix_operations WHERE state IN ('failed','uncertain','blocked')) AS "outboundErrors",
+  (SELECT count(*)::int FROM bitrix_operations WHERE state='uncertain') AS "outboundUncertain",
+  (SELECT min(created_at) FROM bitrix_operations WHERE state IN ('pending','failed','processing')) AS "oldestOutbound",
   (SELECT max(finished_at) FROM bitrix_operations WHERE state='sent') AS "lastWrite"
   FROM bitrix_task_links`)).rows[0];
  return {provider:counts.linked?'bitrix-pilot':'mock',connected:!!counts.lastSuccess&&Date.now()-Date.parse(counts.lastSuccess)<600000,bitrix:counts,

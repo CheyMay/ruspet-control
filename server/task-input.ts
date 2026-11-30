@@ -1,4 +1,12 @@
 import {z} from 'zod';
+import {deadlinePolicy} from '../shared/deadline-policy.js';
+import {assert} from './domain.js';
+
+export function validateDeadlinePolicy(deadline:string|null|undefined,reason?:string){
+ const policy=deadlinePolicy(deadline);
+ assert(policy!=='excessive',400,'Крайний срок нельзя установить дальше чем на шесть месяцев.');
+ assert(policy!=='explanation'||(reason?.trim().length??0)>=12,400,'Для срока свыше трёх месяцев объясните причину и ожидаемый результат, минимум 12 символов.');
+}
 
 export const customFieldsInput=z.array(z.object({
  label:z.string().trim().min(1).max(80),
@@ -14,6 +22,7 @@ export const taskInput=z.object({
  companyEpicId:z.uuid().nullable().optional(),
  title:z.string().trim().min(3).max(500),description:z.string().trim().max(10000),assigneeId:z.string().trim().min(1).max(100),
  branchId:z.string().trim().min(1).max(100).optional(),
+ deadlineReason:z.string().trim().max(1000).optional(),
  deadline:z.iso.datetime({offset:true}).nullable(),plannedStart:z.iso.datetime({offset:true}).nullable(),plannedEnd:z.iso.datetime({offset:true}).nullable(),
  important:z.boolean().nullable(),customerRisk:z.boolean().nullable(),parentId:z.string().trim().max(100).nullable(),customFields:customFieldsInput.optional(),companyId:z.uuid().nullable().optional()
 });

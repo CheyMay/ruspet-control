@@ -3,6 +3,7 @@ import {taskNumber} from '../shared/task-number.js';
 import {TaskGroupPicker} from './TaskGroups.js';
 import {VoiceRecorder} from './VoiceRecorder.js';
 import {transcribeVoice} from './ClientNotes.js';
+import {deadlinePolicy} from '../shared/deadline-policy.js';
 import {CompanyPicker,TaskHints,TaskTemplates,deadlineShortcut,type TemplateContent} from './TaskComposeTools.js';
 import {taskPrice} from '../shared/pricing.js';
 import {api} from './api.js';
@@ -141,7 +142,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   const common={price:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
    critical:(extra.critical??String(initial?.critical??false))==='true',resultRequired:(extra.resultRequired??String(initial?.result_required??true))==='true',...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
-  const body={...common,deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
+  const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
    parentId:String(f.get('parentId')||'').trim()||null,...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
   if(mode==='conditional'&&onConditional){storeDraft(draftKey);onConditional(common);return;}
@@ -203,6 +204,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   {canLink&&<CompanyPicker value={companyId} onChange={value=>{setEdited(true);setCompanyId(value);}}/>}
   {!task&&mode==='once'&&<><label>Крайний срок · МСК<input type="datetime-local" name="deadline" value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
    <div className="task-quick-actions">{[[0,'Сегодня, 18:00'],[1,'Завтра, 18:00'],[7,'Через неделю']].map(([days,label])=><button className="button secondary" key={days} type="button" disabled={new Date(deadlineShortcut(Number(days))+':00+03:00')<=new Date()} onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days)));}}>{label}</button>)}</div>
+   {deadlinePolicy(deadline&&deadline+':00+03:00')==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea name="deadlineReason" required minLength={12} maxLength={1000} rows={2}/></label>}
+   {deadlinePolicy(deadline&&deadline+':00+03:00')==='excessive'&&<p className="alert error">Выберите срок в пределах шести месяцев.</p>}
    {deadline&&new Date(deadline+':00+03:00')<new Date()&&<p className="muted">Этот срок уже прошёл. Проверьте дату перед сохранением.</p>}
   </>}
   {!initial&&<TaskHints title={title} description={description} companyId={companyId} tasks={availableTasks} users={users} owner={owner}/>}

@@ -27,20 +27,21 @@ const deadlineField=field('deadline',deadlineFormat,1);
 const assigneeField=field('assignee','Имя и фамилия исполнителя или «себе»',2,200);
 const priceField=field('price','Цена задачи в рублях',1,80);
 const reasonField=field('reason','Причина изменения');
-const descriptionField=field('description','Описание задачи или «пропустить»',1);
+const descriptionField=field('description','Описание задачи или «пропустить». Для срока свыше трёх месяцев укажите здесь причину',1);
 
 export function taskActionFields(kind:string|undefined,min:number,withAssignee=true):Field[]{
  switch(kind){
   case 'create_task':return [field('title','Название задачи',3,500),assigneeField,priceField,field('deadline','Крайний срок по Москве или «без срока»',1),descriptionField];
   case 'reminder_once':
   case 'edit_personal_plan':return [deadlineField];
-  case 'accept_assignment':return [field('deadline','Когда планируете заняться задачей? '+deadlineFormat,1)];
+  case 'accept_assignment':return [field('durationMinutes','Сколько минут займёт задача? Введите число от 5 до 540.',1,12)];
   case 'personal_step':return [field('nextStep','Какой конкретный шаг запланировать?',2,500),deadlineField];
   case 'reminder':return [field('days','Дни недели, например «понедельник и среда»',1),field('times','Время по Москве, например 09:00 или 09:00, 15:30',4),field('weeks','Число недель от 1 до 52',1)];
   case 'edit_price':return [priceField,reasonField];
   case 'edit_title':return [field('value','Новое название задачи',3,500),reasonField];
   case 'edit_description':return [field('value','Новое описание задачи',1),reasonField];
   case 'edit_assignee':return [...(withAssignee?[assigneeField]:[]),field('reason','Почему меняется исполнитель?')];
+  case 'notify_branch_lead':return [field('note','Что руководителю филиала нужно посмотреть?',1,500)];
   case 'permission_request':return [field('reason','Что нужно изменить в карточке?')];
   case 'permission_reject':return [field('comment','Почему редактирование отклонено?')];
   case 'permission_approve':return [];
@@ -116,6 +117,11 @@ export function parseMoscowInput(value:string,now=new Date(),options:{baseDay?:s
 export async function normalizeActionField(actor:User,payload:Payload,f:Field,input:string,db:Db,now=new Date()){
  const value=input.trim();
  assert(value.length>=f.min&&value.length<=(f.max||4000),400,`Ответ: от ${f.min} до ${f.max||4000} символов.`);
+ if(f.key==='durationMinutes'){
+  const minutes=Number(value.replace(/\s*мин(?:ут[аы]?)?\.?$/iu,''));
+  assert(Number.isInteger(minutes)&&minutes>=5&&minutes<=540,400,'Укажите длительность от 5 до 540 минут, например «30».');
+  return String(minutes);
+ }
  if(f.key==='deadline'){
   if(payload.kind==='create_task'&&/^без срока$/iu.test(value))return 'none';
   const defaultTime=['create_task','deadline','approve_with_deadline'].includes(payload.kind??'')?'18:00':undefined;

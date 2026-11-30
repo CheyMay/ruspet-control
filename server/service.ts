@@ -1,3 +1,5 @@
+import {importantNotice} from './notifications.js';
+import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
 import {activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
 import {loadDeadlineHistories,queueDeadlineHistories} from './deadline-history.js';
@@ -56,7 +58,7 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
  if(task.assignee_id===actorId&&!acceptance)return;
  const link=(await db.query<{number:string}>('SELECT external_id::text AS number FROM bitrix_task_links WHERE task_id=$1',[task.id])).rows[0];
  const number=link?.number??task.id;
- const body=acceptance?'У вас новая задача #'+number+' · '+task.title+'\nПодтвердите ознакомление. Личное планирование необязательно.':label+' #'+number+' · '+task.title;
+ const body=acceptance?'У вас новая задача #'+number+' · '+task.title+'\nПодтвердите ознакомление и укажите длительность работы.':label+' #'+number+' · '+task.title;
  await notify(db,task.id,task.assignee_id,body,key,true);
 }
 export async function config(db:Db=pool):Promise<{version:number;config:Rules}> { const row=(await db.query('SELECT * FROM rule_versions ORDER BY version DESC LIMIT 1')).rows[0];return {...row,config:{requiredPrice:true,showPlanning:false,writtenRules:[],...row.config}}; }
@@ -126,7 +128,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),
  events:compactWorkspace?[]:(await db.query('SELECT * FROM task_events WHERE task_id=ANY($1) OR (task_id IS NULL AND $2) ORDER BY created_at DESC LIMIT 250',[ids,globalAccess(user)])).rows,
  notifications:(await db.query(`SELECT id,task_id,recipient_id,body,state,created_at,read_at,task_notice,management_notice,task_assignment,dedupe_key LIKE 'staff-review:%' AS staff_review,
-  dedupe_key LIKE 'enable-push:%' AS push_invitation,
+  dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
   COALESCE((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id) AS task_number FROM outbox o WHERE withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND recipient_id=$1 AND (task_id IS NULL OR task_id=ANY($2))
  AND ($3 OR o.personal_plan_alert_id IS NULL) AND ${visiblePlanNotice} AND ${visibleControlNotice} AND ${visibleDeadlineNotice} ORDER BY created_at DESC LIMIT 150`,[user.id,ids,includePrivate])).rows,
  reports:(await db.query('SELECT id,day,scope,metrics,rules_version,created_at,kind,activity,slot,formula_version,parameters,summary FROM reports WHERE scope=ANY($1) AND ($2::boolean OR kind<>\'nextday\') ORDER BY created_at DESC LIMIT 100',[reportScopes(user),!!cfg.config.showPlanning])).rows};
@@ -299,7 +301,7 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   const plan=input.type==='completion'?input.plan?.trim()??'':'';
   assert(input.reason.trim().length>=min,400,`Причина запроса: минимум ${min} символов.`);
   if(input.type==='completion'&&taskRequiresResult(task))assert(plan.length>=min,400,`Результат: минимум ${min} символов.`);
-  if(input.type==='deadline') { assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
+  if(input.type==='deadline') { validateDeadlinePolicy(input.proposedDeadline,input.reason); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
   const hierarchy=await approvalHierarchy(db,true);
   const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,user.id):undefined;
   const creatorRoute=lowRoute!==undefined?lowRoute:input.type==='deadline'&&hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,user.id):undefined;
@@ -367,6 +369,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   const deadlineOverride=input.approvedDeadline&&Date.parse(input.approvedDeadline)!==Date.parse(a.approved_deadline??a.proposed_deadline??'')?
    new Date(input.approvedDeadline).toISOString():null;
   let deadlineComment=deadlineOverride?input.comment.trim():'';
+  if(deadlineOverride)validateDeadlinePolicy(deadlineOverride,deadlineComment);
   if(input.decision==='reject'||input.decision==='clarify')
    assert(input.comment.trim().length>=5,400,'Комментарий к решению обязателен, минимум 5 символов.');
   await db.query(`UPDATE outbox SET read_at=now() WHERE recipient_id=$1 AND task_id=$2 AND read_at IS NULL

@@ -1,7 +1,7 @@
 import {button,date,screen,type BotScreen,type Payload} from './bot-ui.js';
 import {deadlineProposalButton,renderBotTask} from './bot-task.js';
 import {renderBotNavigation} from './bot-navigation.js';
-import {readNotifications} from './notifications.js';
+import {notifyTaskBranchLead,readNotifications} from './notifications.js';
 import {confirmClientNote,draftClientNote,parseClientNote,saveBotClientNote} from './bot-client-notes.js';
 import {findVoiceTasks} from './voice-task-search.js';
 import {botDue,botTaskStatus} from './bot-presentation.js';
@@ -12,7 +12,7 @@ import {compactTaskTitle} from '../shared/task-title.js';
 import {responsibilityLabels} from '../shared/company-responsibility.js';
 export type {BotScreen} from './bot-ui.js';
 import {lastUndo,undoLastAction} from './undo.js';
-import {checkAssignmentPlanDeadline,saveTaskPlan} from './personal-calendar.js';
+import {saveTaskPlan,taskPlanInput} from './personal-calendar.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {moscowClock} from '../shared/personal-calendar.js';
 import {workQueueTitle} from '../shared/work-queue.js';
@@ -184,7 +184,8 @@ async function draftSummary(d:Dialog,db:Db){
   if(f.key==='assignee'||f.key==='days')continue;
   const value=d.values[f.key];
   if(!value)continue;
- if(f.key==='deadline')result.push((d.payload.kind==='accept_assignment'||d.payload.kind==='edit_personal_plan'?'Мой план: ':d.payload.kind==='approve_with_deadline'?'Итоговый крайний срок: ':'Дата: ')+(value==='none'?'Без срока':date(value)+' МСК'));
+ if(f.key==='deadline')result.push((d.payload.kind==='edit_personal_plan'?'Мой план: ':d.payload.kind==='approve_with_deadline'?'Итоговый крайний срок: ':'Дата: ')+(value==='none'?'Без срока':date(value)+' МСК'));
+  else if(f.key==='durationMinutes')result.push('Длительность · '+value+' мин. Время подберём по календарю.');
   else if(f.key==='comment'&&d.payload.kind==='approve_with_deadline')result.push('Комментарий\n'+value);
   else result.push(f.label+'\n'+value);
  }
@@ -324,7 +325,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
  const b=(await pool.query('SELECT * FROM bot_buttons WHERE token=$1 AND actor_id=$2 AND channel=$3 AND expires_at>now()',[token,u.id,ch])).rows[0];assert(b,409,'Кнопка устарела. Откройте меню заново.');const p=b.payload as Payload;
  if(p.op==='notices_read'){
   await readNotifications(u,p.noticeIds||[]);
-  return botView(u,ch,{op:'notices'});
+  return botView(u,ch,{op:'notices',filter:p.filter});
  }
  if(p.op==='approval_watch'){await setApprovalWatch(u,p.id!,p.values?.enabled==='true');return botView(u,ch,{op:'task_more',id:p.id,list:p.list});}
  if(p.op==='director_weekly_toggle'){
@@ -336,12 +337,15 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[u.id+':'+ch]);
   const record=(await db.query('SELECT * FROM bot_buttons WHERE token=$1 FOR UPDATE',[token])).rows[0];if(record.receipt)return record.receipt as BotScreen;assert(!record.revoked,409,'Этот ввод отменён или заменён новым. Откройте актуальную задачу.');
   if(p.kind==='accept_assignment'&&['ack_assignment','form','confirm'].includes(p.op)){
-   // Old notification/form buttons also acknowledge immediately, without opening a date prompt.
-   await saveTaskPlan(u,p.id!,{epoch:p.version!,revision:p.revision!,accept:true,
-    ...(p.op==='confirm'&&p.values?.deadline?{plannedAt:p.values.deadline,nextStep:p.values.nextStep}:{})});
    await db.query("UPDATE bot_buttons SET revoked=true WHERE actor_id=$1 AND channel=$2 AND token<>$3 AND receipt IS NULL AND payload->>'op' IN ('confirm','cancel')",[u.id,ch,token]);
+   if(p.op!=='confirm'||!p.values?.durationMinutes){
+    const d:Dialog={payload:{...p,op:'form'},fields:taskActionFields(p.kind,5),index:0,values:{}};
+    await saveDialog(db,u,ch,d);
+    return prompt(u,ch,d,db);
+   }
+   const saved=await saveTaskPlan(u,p.id!,taskPlanInput.parse({epoch:p.version,revision:p.revision,accept:true,durationMinutes:Number(p.values.durationMinutes)}));
    const card=await renderBotTask(u,ch,{op:'task',id:p.id,list:p.list},db);
-   const response={...card,text:'<b>Ознакомление подтверждено.</b> Можно работать с задачей; планирование необязательно.\n\n'+card.text};
+   const response={...card,text:'<b>Ознакомление подтверждено.</b> В календаре '+date(saved.plannedAt)+' МСК · '+saved.durationMinutes+' мин.\n\n'+card.text};
    await db.query('UPDATE bot_buttons SET receipt=$2 WHERE token=$1',[token,JSON.stringify(response)]);
    await saveDialog(db,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);
    return response;
@@ -400,13 +404,17 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   const v=p.values||{};let result='Действие сохранено.',resultTask:string|undefined;
   const nextActions:ReturnType<typeof button>[][]=[];
   if(p.kind==='create_task'){
-   const input=taskInput.parse({title:v.title,description:v.description||'',assigneeId:v.assignee,price:Number(v.price),deadline:v.deadline==='none'?null:v.deadline,
+   const input=taskInput.parse({title:v.title,description:v.description||'',deadlineReason:v.description?.slice(0,1000),assigneeId:v.assignee,price:Number(v.price),deadline:v.deadline==='none'?null:v.deadline,
     plannedStart:null,plannedEnd:null,important:null,customerRisk:null,parentId:null});
    const created=await createTask(u,input);resultTask=created.id;
    const integration=(await db.query<{number:string|null}>(`SELECT CASE WHEN state='sent' THEN created_external_id::text END AS number FROM bitrix_operations
     WHERE task_id=$1 AND payload->>'kind'='created' AND state<>'canceled' LIMIT 1`,[created.id])).rows[0];
    result=integration&&!integration.number?'Задача поставлена. Номер появится после подтверждения в Битрикс24.':
     'Задача #'+(integration?.number??created.id)+' поставлена.';
+  }
+  else if(p.kind==='notify_branch_lead'){
+   const notice=await notifyTaskBranchLead(u,p.id!,p.version!,v.note);
+   result=(notice.sent?'Уведомление отправлено · ':'Руководитель уже уведомлён · ')+notice.recipient;
   }
   else if(p.kind==='client_note'){await saveBotClientNote(u,p,db);result='Заметка сохранена в карточке клиента.';}
   else if(p.kind==='undo'){await undoLastAction(u,p.target!);result='Действие отменено. Исходная запись и отмена сохранены в истории.'}
@@ -505,10 +513,6 @@ async function handleBotText(db:Db,u:User,ch:string,text:string,inputId:string):
   }
   const f=d.fields[d.index];
   d.values[f.key]=await normalizeActionField(u,d.payload,f,text,db);
-  if(d.payload.kind==='accept_assignment'&&f.key==='deadline'){
-   const task=(await db.query<{deadline:string|null}>('SELECT deadline FROM tasks WHERE id=$1',[d.payload.id])).rows[0];
-   if(task)checkAssignmentPlanDeadline(d.values.deadline,task.deadline);
-  }
   if(d.payload.kind==='delegate_client'){
    const id=d.payload.id!,clients=await delegationClients(u,id,d.values.client,db);
    if(clients.length)await db.query('DELETE FROM bot_sessions WHERE actor_id=$1 AND channel=$2',[u.id,ch]);

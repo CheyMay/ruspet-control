@@ -13,11 +13,11 @@ import './notification-center.css';
 const moscowTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'});
 
 export function NotificationCenter({items,userId,readOnly,open,refresh}:{items:Notification[];userId:string;readOnly:boolean;open:(id:string)=>void;refresh:()=>Promise<unknown>}){
- const [all,setAll]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [filter,setFilter]=useState<'new'|'important'|'all'>(()=>new URLSearchParams(location.search).get('filter')==='important'?'important':'new'),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [setup,setSetup]=useState(()=>new URLSearchParams(location.search).get('setup')==='1'||items.some(item=>item.push_invitation&&!item.read_at));
  const setupPanel=useRef<HTMLDetailsElement>(null);
  const ownUnread=items.filter(item=>!item.read_at);
- const groups=groupNotifications(all?items:ownUnread);
+ const groups=groupNotifications(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread);
  async function mark(rows:Notification[]){
   if(readOnly||busy)return;
   const ids=rows.filter(row=>!row.read_at).map(row=>row.id);
@@ -36,11 +36,11 @@ export function NotificationCenter({items,userId,readOnly,open,refresh}:{items:N
    {setup&&<><DeviceNotifications install userId={userId}/><NotificationSound userId={userId}/></>}
   </details>}
   <div className="tabs" aria-label="Фильтр уведомлений">
-   <button className={!all?'selected':''} onClick={()=>setAll(false)} aria-pressed={!all}>Новые</button>
-   <button className={all?'selected':''} onClick={()=>setAll(true)} aria-pressed={all}>Все</button>
+   {(['new','important','all'] as const).map(key=><button key={key} className={filter===key?'selected':''}
+    onClick={()=>setFilter(key)} aria-pressed={filter===key}>{{new:'Новые',important:'Важные',all:'Все'}[key]}</button>)}
   </div>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  {!groups.length&&<p className="personal-empty">Здесь появятся комментарии, решения и другие события по вашим задачам.</p>}
+  {!groups.length&&<p className="personal-empty">{filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
   {groups.map(rows=>{
    const latest=rows[0];
    return <article className="notice-group" data-unread={rows.some(row=>!row.read_at)} key={latest.task_id||latest.id}>
@@ -72,6 +72,22 @@ export function NotificationCenter({items,userId,readOnly,open,refresh}:{items:N
     </div>
    </article>;
   })}
+ </section>;
+}
+
+export function ImportantNotices({items,open}:{items:Notification[];open:(id:string)=>void}){
+ const unread=items.filter(item=>item.important&&!item.read_at);
+ if(!unread.length)return null;
+ const url='/?view=notifications&filter=important';
+ return <section className="panel personal-notices" aria-label="Важные уведомления">
+  <div className="panel-heading notice-heading"><h2>Важные уведомления · {unread.length}</h2><a className="text-button" href={url}>Открыть все важные</a></div>
+  {unread.slice(0,4).map(item=><article className="notice-group" key={item.id} data-unread="true">
+   <span className="notice-icon"><Bell size={17} aria-hidden="true"/></span>
+   <div><small>{moscowTime.format(new Date(item.created_at))} МСК</small><p><TaskReferences text={item.body}/></p>
+    {item.task_id?<button type="button" className="text-button" onClick={()=>open(item.task_id!)}>Открыть задачу <ArrowUpRight size={14}/></button>:
+     <a className="text-button" href={url}>Открыть уведомление</a>}
+   </div>
+  </article>)}
  </section>;
 }
 

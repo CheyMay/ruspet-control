@@ -1,3 +1,4 @@
+import {PilotMonitoring} from './PilotMonitoring.js';
 import {TaskId,TaskReferences} from './TaskId.js';
 import {branchApprovalLead} from '../shared/branches.js';
 import {StaffOnboarding} from './StaffOnboarding.js';
@@ -38,7 +39,7 @@ import {TaskRoleSwitch} from './TaskRoleSwitch.js';
 import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
-import {NotificationCenter,NotificationSettings} from './NotificationCenter.js';
+import {ImportantNotices,NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {syncDeviceNotifications} from './DeviceNotifications.js';
 import {playNotificationSound,unlockNotificationSound} from './NotificationSound.js';
 import {SettingsSections} from './SettingsSections.js';
@@ -97,7 +98,7 @@ class WorkspaceSection extends Component<{label:string;children:ReactNode},{fail
    <Suspense fallback={<p className="panel section-loading" role="status">{this.props.label}</p>}>{this.props.children}</Suspense>;
  }
 }
-const nav=[{id:'overview',label:'Главная',icon:LayoutDashboard},{id:'actions',label:workQueueTitle,icon:Bell},{id:'tasks',label:'Задачи',icon:ListTodo},{id:'calendar',label:'Мой календарь',icon:CalendarDays},{id:'approvals',label:'Согласования',icon:GitPullRequest},{id:'bot',label:'Рабочий бот',icon:MessageSquare},{id:'analytics',label:'Аналитика',icon:ChartNoAxesCombined},{id:'checks',label:'Проверки задач',icon:ShieldCheck},{id:'reports',label:'Отчёты',icon:BarChart3},{id:'people',label:'Работа сотрудников',icon:Users},{id:'journal',label:'История действий',icon:History},{id:'delegations',label:'Мои поручения',icon:ListTodo},{id:'org',label:'Оргструктура',icon:Users},{id:'processes',label:'Бизнес-процессы',icon:GitPullRequest},{id:'okb',label:'Клиенты',icon:Users},{id:'catalog',label:'Каталог',icon:ListTodo},{id:'settings',label:'Настройки',icon:Settings2}] as const;
+const nav=[{id:'overview',label:'Главная',icon:LayoutDashboard},{id:'actions',label:workQueueTitle,icon:Bell},{id:'tasks',label:'Задачи',icon:ListTodo},{id:'calendar',label:'Мой календарь',icon:CalendarDays},{id:'approvals',label:'Согласования',icon:GitPullRequest},{id:'bot',label:'Рабочий бот',icon:MessageSquare},{id:'analytics',label:'Аналитика',icon:ChartNoAxesCombined},{id:'checks',label:'Проверки задач',icon:ShieldCheck},{id:'reports',label:'Отчёты',icon:BarChart3},{id:'people',label:'Работа сотрудников',icon:Users},{id:'journal',label:'История действий',icon:History},{id:'delegations',label:'Мои поручения',icon:ListTodo},{id:'org',label:'Оргструктура',icon:Users},{id:'processes',label:'Бизнес-процессы',icon:GitPullRequest},{id:'okb',label:'Клиенты',icon:Users},{id:'catalog',label:'Каталог',icon:ListTodo},{id:'monitoring',label:'Мониторинг',icon:ShieldCheck},{id:'settings',label:'Настройки',icon:Settings2}] as const;
 const viewingEmployee=viewAs!==null;
 const phone=window.matchMedia('(max-width: 760px)');
 function watchPhone(change:()=>void){phone.addEventListener('change',change);return()=>phone.removeEventListener('change',change);}
@@ -116,6 +117,8 @@ function Timeline({events,users}: {events:Event[];users:User[]}){return <div cla
 export function App(){
  const compact=useSyncExternalStore(watchPhone,()=>phone.matches);
  const [users,setUsers]=useState<User[]>([]),[data,setData]=useState<Bootstrap|null>(null),[requestedPage,setPage]=useState<Page>('overview'),[error,setError]=useState(''),[toast,setToast]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true);
+ const [bulkReview,setBulkReview]=useState(false),[bulkReviewIds,setBulkReviewIds]=useState<string[]>([]);
+ const [bulkReviewBusy,setBulkReviewBusy]=useState(false),[bulkReviewSummary,setBulkReviewSummary]=useState<string[]>([]);
  const [filter,setFilter]=useRememberedFilter(data?.user.id,'App.filter','all'),[search,setSearch]=useState(''),[branch,setBranch]=useRememberedFilter(data?.user.id,'App.branch','all'),[owner,setOwner]=useRememberedFilter(data?.user.id,'App.owner','all'),[workDay,setWorkDay]=useState<string|null>(null),[priceFilter,setPriceFilter]=useRememberedFilter(data?.user.id,'App.priceFilter','all'),[linkedIds,setLinkedIds]=useState<string[]|null>(null),[reportOpen,setReportOpen]=useState<string|null>(null),[reportPdf,setReportPdf]=useState(false),[sort,setSort]=useRememberedFilter(data?.user.id,'App.sort','deadline'),[fromDate,setFromDate]=useRememberedFilter(data?.user.id,'App.fromDate',''),[toDate,setToDate]=useRememberedFilter(data?.user.id,'App.toDate',''),[tablePage,setTablePage]=useState(0);
  const [settingsTarget,setSettingsTarget]=useState<string>();
  const [workspaceLabels,setWorkspaceLabels]=useState<WorkspaceLabels>({}),[editingLabels,setEditingLabels]=useState(false);
@@ -453,13 +456,40 @@ export function App(){
   }
  });
  function renderTaskTable(tasks:Task[]) {
-  return tasks.length?<div className="table-scroll"><table>
+  const rows=tasks.slice(tablePage*50,tablePage*50+50);
+  const eligible=rows.filter(task=>{
+   const approval=data!.approvals.find(item=>activeTaskApproval(task,item));
+   return !task.workspace_read_only&&task.status==='review'&&canReview(data!.user,task)&&approval?.type!=='deadline'
+    &&(!approval?.clarification_requested_at||!!approval.clarification_answered_at);
+  });
+  const selectedReview=eligible.filter(row=>bulkReviewIds.includes(row.id));
+
+  return tasks.length?<>{!viewingEmployee&&!tour&&eligible.length>0&&<div className="calendar-actions bulk-review">
+   <button className="button secondary" type="button" disabled={bulkReviewBusy} onClick={()=>{setBulkReview(!bulkReview);setBulkReviewIds([]);setBulkReviewSummary([]);}}>{bulkReview?'Отменить выбор':'Массовая приёмка'}</button>
+   {bulkReview&&<button className="button primary" type="button" disabled={bulkReviewBusy||selectedReview.length===0||selectedReview.length>30} onClick={async()=>{
+    setBulkReviewBusy(true);setBulkReviewSummary([]);
+    try {
+     const {results}=await api<{results:Array<{id:string;state?:string;error?:string}>}>('/tasks/bulk-accept-results','POST',selectedReview.map(({id,version})=>({id,version})));
+     const completed=results.filter(item=>item.state==='completed').length;
+     const pending=results.filter(item=>item.state==='review').length;
+     setBulkReviewSummary(['Завершено '+completed+' из '+results.length,...(pending?['Продолжат согласование · '+pending]:[]),
+      ...results.filter(item=>item.error).map(item=>(eligible.find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)]);
+     setBulkReviewIds(results.filter(item=>item.error).map(item=>item.id));
+     await refresh();
+    }catch(error){setBulkReviewSummary([(error as Error).message]);}
+    finally{setBulkReviewBusy(false);}
+   }}>Принять результаты · {selectedReview.length}</button>}
+   {selectedReview.length>30&&<p className="calendar-warning">Выберите до 30 задач за раз.</p>}
+  </div>}
+  {bulkReviewSummary.length>0&&<ul aria-live="polite">{bulkReviewSummary.map((line,index)=><li key={index}>{line}</li>)}</ul>}
+  <div className="table-scroll"><table>
    <thead><tr><th>Задача</th><th>Исполнитель и постановщик</th><th>Цена · категория</th><th>Крайний срок</th><th>Состояние</th><th>Переносы</th><th aria-label="Действия"/></tr></thead>
-   <tbody>{tasks.slice(tablePage*50,tablePage*50+50).map(t=>{
+   <tbody>{rows.map(t=>{
     const approval=data!.approvals.find(a=>activeTaskApproval(t,a));
     const next=taskNextAction(t,approval,data!.approvalScope);
     return <tr key={t.id}>
-    <td><span className="task-id"><TaskId number={taskNumber(t)}/> <span>{t.code}</span></span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</td>
+    <td>{bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
+      checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <span className="task-id"><TaskId number={taskNumber(t)}/> <span>{t.code}</span></span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</td>
     <td><TaskPeople task={t} users={data!.users}/><small>{t.branch_id}</small></td>
     <td><strong>{formatPrice(t)}</strong><small>{priceLabels[priceBand(t)]}</small></td>
     <td className={overdue(t)?'late-date':''}>{date(t.deadline,true)}
@@ -479,7 +509,7 @@ export function App(){
       <button type="button" className="button secondary" disabled={busy} onClick={()=>void openTask(t.id,'result')}>Сдать результат</button>}
     </div></td>
    </tr>;})}</tbody>
-  </table></div>:<Empty>Задач с выбранными условиями нет. Попробуйте изменить фильтры.</Empty>;
+  </table></div></>:<Empty>Задач с выбранными условиями нет. Попробуйте изменить фильтры.</Empty>;
  }
  if(loading)return <WorkspaceLoading/>;
  if(!data&&viewingEmployee)return <div className="boot"><h2>Просмотр недоступен</h2><p role="alert">{error}</p><a className="button secondary" href="/">Перейти в панель</a></div>;
@@ -614,6 +644,7 @@ export function App(){
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
   {page==='bot'&&<BotConversation key={data.user.id} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
+  {page==='overview'&&!viewingEmployee&&<ImportantNotices items={data.notifications} open={openTask}/>}
   {page==='overview'&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>go('actions',undefined,undefined,bucket)} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
    complete={viewingEmployee?undefined:task=>{beginCompletion(task);}} busy={busy}
    team={teamAllowed||data.salesTeams?()=>go('tasks','all','team'):undefined}
@@ -628,7 +659,7 @@ export function App(){
   {page==='tasks'&&<>
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи к ознакомлению">
     <div className="panel-heading"><div><h2>Новые задачи к ознакомлению · {unaccepted.length}</h2>
-     <p>Откройте задачу и подтвердите ознакомление. Планирование необязательно.</p></div>
+     <p>Откройте задачу, укажите длительность и подтвердите ознакомление.</p></div>
      {filter!=='unaccepted'&&<button type="button" className="button secondary" onClick={()=>go('tasks','unaccepted','mine')}>Показать все</button>}
     </div>
     {filter!=='unaccepted'&&<ul>{unaccepted.slice(0,3).map(task=><li key={task.id}>
@@ -666,6 +697,7 @@ export function App(){
   {page==='checks'&&<QualityWorkspace key={data.user.id} data={data} open={(id,tab)=>void openTask(id,tab)} settings={viewingEmployee?undefined:()=>openSettings('rules')}/>}
   {page==='reports'&&<WorkspaceSection label="Загружаем отчёты…"><Reports key={data.user.id+':'+(trainingStep?.scope??reportView??'default')} initialView={trainingStep?.scope??reportView??undefined} initialReport={reportOpen} downloadPdf={reportPdf} readOnly={viewingEmployee} data={data} refresh={refresh} openAutomation={company&&!viewingEmployee?()=>openSettings('automation'):undefined}/></WorkspaceSection>}
   {page==='people'&&managed(data.user)&&<Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>}
+  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring/>}
   {page==='journal'&&<Journal data={data} open={openTask}/>}
   {page==='notifications'&&<>
    <Tabs value={noticeTab} onChange={setNoticeTab} items={[{id:'feed',label:'Лента'},{id:'reminders',label:'Напоминания'}]}/>
@@ -770,6 +802,20 @@ export function App(){
        <h3>Исполнитель просит разрешение на редактирование</h3>
        <button type="button" className="button primary" onClick={()=>setDrawerTab('approvals')}>Рассмотреть запрос</button>
       </section>}
+      {!cardReadOnly&&detail.task.creator_id===data.user.id&&<details className="task-card-section">
+       <summary>Уведомить рукфила</summary>
+       <form onSubmit={async e=>{
+        e.preventDefault();
+        const form=e.currentTarget,note=String(new FormData(form).get('note')??'');
+        try {
+         const result=await api<{sent:boolean;recipient:string}>('/tasks/'+encodeURIComponent(detail.task.id)+'/notify-branch-lead','POST',{note,expectedVersion:detail.task.version});
+         setToast(result.sent?'Уведомление отправлено · '+result.recipient:'Руководитель уже уведомлён · '+result.recipient);
+         form.reset();
+        }catch(error){setError((error as Error).message);}
+       }}><label>Что посмотреть<textarea name="note" rows={2} maxLength={500}/></label>
+        <button type="submit" className="button secondary">Отправить руководителю филиала</button>
+       </form>
+      </details>}
       <section className="task-card-section"><h3>Описание задачи</h3>
        <p className="description">{detail.task.description||'Описание задачи не заполнено.'}</p>
       </section>
@@ -829,7 +875,7 @@ export function App(){
     </section>}
     {drawerTab==='result'&&<>
      {!cardReadOnly&&(!cardApproval||detail.task.status==='active'&&cardApproval.type==='deadline')&&(detail.personalPlan?.needsAcceptance?
-      <div className="task-card-section"><p>Перед сдачей результата подтвердите ознакомление. Личное планирование необязательно.</p><button type="button" className="button secondary" onClick={()=>setDrawerTab('info')}>К ознакомлению</button></div>:
+      <div className="task-card-section"><p>Перед сдачей результата подтвердите ознакомление и запланируйте время.</p><button type="button" className="button secondary" onClick={()=>setDrawerTab('info')}>К ознакомлению</button></div>:
       <ReviewActions key={detail.task.id+detail.task.version} task={detail.task} user={data.user} scope={detail.approvalScope}
        withdrawsDeadline={cardApproval?.type==='deadline'} busy={busy} act={act}/>)}
      {detail.submissions.length?<section className="submission-history">{detail.submissions.map(s=><article key={s.id}>

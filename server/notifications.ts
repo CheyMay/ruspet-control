@@ -1,11 +1,14 @@
+import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {businessDay} from '../shared/queues.js';
 import {notificationTopics,type NotificationPreferences} from '../shared/notification-settings.js';
-import {pool,type Db} from './db.js';
-import {visibleTasks} from './service.js';
+import {pool,transaction,type Db} from './db.js';
+import {event,visibleTasks} from './service.js';
 import {visiblePlanNotice} from './personal-calendar.js';
 import {visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice} from './pending-task-work.js';
-import type {Notification,User} from '../shared/types.js';
+import {assert,canSee} from './domain.js';
+import {resolveBranchApprovalLead} from './branch-approvals.js';
+import type {Notification,Task,User} from '../shared/types.js';
 
 export const pushInvitationPrefix='enable-push:';
 export const needsPush=(userId:string)=>`NOT EXISTS(
@@ -28,12 +31,35 @@ export async function generatePushInvitations(now:Date){
   ON CONFLICT(dedupe_key) DO NOTHING`,[day,'Разрешите push-уведомления РУСПЭТ, чтобы получать напоминания о задачах и сроках.',now.toISOString()]);
 }
 
+export const importantNotice=`(o.task_assignment OR
+ split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification-answer','defer','control','remind','task-edit-request','staff-review','branch-review','delegation-clarification')
+ OR (o.dedupe_key LIKE 'review:%' AND (o.body LIKE 'Работа передана на приёмку%' OR o.body LIKE 'Задача возвращена в работу%'))
+ OR COALESCE(o.management_notice->>'kind' IN ('director-approvals','approval-batch-ready','weekly-deadline-watch','inactivity'),false))`;
+
+export async function notifyTaskBranchLead(actor:User,id:string,version:number,note:string){
+ return transaction(async db=>{
+  await db.query('SELECT pg_advisory_xact_lock_shared(431036)');
+  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  assert(task&&canSee(actor,task),404,'Задача недоступна.');
+  assert(task.creator_id===actor.id,403,'Уведомление руководителю отправляет постановщик.');
+  assert(task.version===version,409,'Задача изменилась. Откройте актуальную карточку.');
+  const lead=await resolveBranchApprovalLead(db,task);
+  assert(lead.id!==actor.id,409,'Вы уже назначены руководителем этого филиала.');
+  const body=actor.name+' просит руководителя филиала посмотреть задачу #'+id+(note?' · '+note:'');
+  const inserted=await db.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key)
+   VALUES($1,$2,$3,$4,$5) ON CONFLICT(dedupe_key) DO NOTHING`,
+   [randomUUID(),id,lead.id,body,'branch-review:'+id+':'+version+':'+lead.id]);
+  if(inserted.rowCount)await event(db,id,actor.id,'branch_review_requested','Постановщик уведомил руководителя филиала',{recipientId:lead.id,note});
+  return {sent:!!inserted.rowCount,recipient:lead.name};
+ });
+}
+
 export async function personalNotifications(user:User,unread=false,db:Db=pool){
  const tasks=(await visibleTasks(user,db)).map(task=>task.id);
  return (await db.query<Notification>(`SELECT o.id,o.task_id,o.recipient_id,CASE WHEN o.task_assignment AND o.body LIKE 'У вас новая задача #%'
    THEN replace(o.body,'#'||o.task_id||' ·','#'||coalesce((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id)||' ·')
    ELSE o.body END AS body,o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,o.task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
-   o.dedupe_key LIKE 'enable-push:%' AS push_invitation,
+   o.dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
    COALESCE((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id) AS task_number
   FROM outbox o WHERE recipient_id=$1 AND withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND ${visiblePlanNotice}
    AND ${visibleControlNotice} AND ${visibleDeadlineNotice}

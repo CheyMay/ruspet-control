@@ -2,9 +2,11 @@ import type {Task,User} from './types.js';
 
 export type TaskPersonalPlan={
  epoch:number;revision:number;needsAcceptance:boolean;acceptedAt:string|null;plannedAt:string|null;nextStep?:string;
+ durationMinutes?:number|null;steps?:PlanStep[];
 };
+export type PlanStep={id:string;title:string;durationMinutes:number;plannedAt:string;completedAt:string|null};
 export type CalendarDeadline=Pick<Task,'id'|'bitrix_id'|'title'|'deadline'|'status'>;
-export type CalendarTask=CalendarDeadline & {plan:TaskPersonalPlan};
+export type CalendarTask=CalendarDeadline & {plan:TaskPersonalPlan;slotKey?:string};
 export type StaffWorkDay={date:string;minutes:number|null;note:string;revision:number};
 export type PersonalCalendarMonth={
  today:string;deadlines?:CalendarDeadline[];scheduled:CalendarTask[];awaiting:CalendarTask[];work:StaffWorkDay[];canLogWork:boolean;

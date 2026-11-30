@@ -1,3 +1,4 @@
+import {deadlinePolicy} from '../shared/deadline-policy.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.js';
@@ -13,9 +14,14 @@ const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000
 
 export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{readOnly?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
 
+ const [clarification,setClarification]=useState(''),[clarificationBusy,setClarificationBusy]=useState(false);
  const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(false),[targets,setTargets]=useState<Targets|null>(null);
  const available=!readOnly&&(links?.canDelegate??(user.role!=='employee'&&task.assignee_id===user.id&&task.status==='active'));
- const [manual,setManual]=useState(false);
+ const [manual,setManual]=useState(false),[assignee,setAssignee]=useState('');
+ const [deadline,setDeadline]=useState(moscowInput(task.deadline));
+ const policy=deadline===moscowInput(task.deadline)?'normal':deadlinePolicy(deadline&&deadline+':00+03:00');
+ const target=manual||!targets?.responsibility.managerId?assignee:targets.responsibility.managerId;
+ const workload=target?targets?.workload[target]:undefined;
  const [client,setClient]=useState<DelegationClient|null>(null),[clientQuery,setClientQuery]=useState(''),[clients,setClients]=useState<DelegationClient[]|null>(null);
  const [clientError,setClientError]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[linkError,setLinkError]=useState(''),[newId,setNewId]=useState<string|null>(null);
@@ -52,7 +58,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{
   const fields=new FormData(event.currentTarget),date=String(fields.get('deadline')||'');
   try{
    const copy=await api<{id:string}>('/tasks/'+encodeURIComponent(task.id)+'/delegate','POST',{
-    ...(targets.responsibility.managerId&&!manual?{responsibilityToken:targets.responsibility.token}:{assigneeId:fields.get('assigneeId')}),instruction:fields.get('instruction'),expectedVersion:task.version,
+    ...(targets.responsibility.managerId&&!manual?{responsibilityToken:targets.responsibility.token}:{assigneeId:fields.get('assigneeId')}),instruction:fields.get('instruction'),deadlineReason:fields.get('deadlineReason')??undefined,expectedVersion:task.version,
     ...(client?{companyId:client.id}:{}),
     ...(date!==moscowInput(task.deadline)?{deadline:date?new Date(date+':00+03:00').toISOString():null}:{})
    });
@@ -61,7 +67,24 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{
  }
  if(!available&&!links?.source&&!links?.copies.length&&!task.delegated_from_id)return null;
  return <section className="task-delegation">
-  <div className="automation-heading"><h3>Делегирование</h3>{available&&<button className="button secondary" type="button" onClick={()=>{setTargets(null);setManual(false);setError('');setClient(null);setClientQuery('');setClients(null);setClientError('');setShow(true);}}>Делегировать задачу</button>}</div>
+  <div className="automation-heading"><h3>Делегирование</h3>{available&&<button className="button secondary" type="button" onClick={()=>{setTargets(null);setManual(false);setAssignee('');setDeadline(moscowInput(task.deadline));setError('');setClient(null);setClientQuery('');setClients(null);setClientError('');setShow(true);}}>Делегировать задачу</button>}</div>
+  {available&&task.creator_id!==user.id&&task.creator_id!==task.assignee_id&&<details>
+   <summary>Вернуть постановщику на уточнение</summary>
+   <form onSubmit={async e=>{
+    e.preventDefault();const form=e.currentTarget;setClarification('');setClarificationBusy(true);
+    try{
+     const answer=await api<{sent:boolean}>('/tasks/'+encodeURIComponent(task.id)+'/delegation-clarification','POST',
+      {reason:new FormData(form).get('reason'),expectedVersion:task.version});
+     setClarification(answer.sent?'Постановщику отправлен запрос.':'Постановщик уже получил запрос по этой версии задачи.');
+     form.reset();onCreated();
+    }catch(error){setClarification((error as Error).message);}
+    finally{setClarificationBusy(false);}
+   }}>
+    <label>Что уточнить<textarea name="reason" required minLength={5} maxLength={1000} rows={2} placeholder="Название, результат или условия выполнения"/></label>
+    <button className="button secondary" type="submit" disabled={clarificationBusy}>Запросить уточнение</button>
+    {clarification&&<p role="status">{clarification}</p>}
+   </form>
+  </details>}
   {links?.source&&<p>Исходная задача · <TaskId number={links.source.id}/> · <button className="text-button" onClick={()=>open(links.source!.id)}>{links.source.title}</button></p>}
   {task.delegated_from_id&&!links?.source&&<p className="muted">Поручение от руководителя</p>}
   {linkError&&<p className="red-text" role="alert">{linkError}</p>}
@@ -86,8 +109,12 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{
     {!client&&clients&&clients.length>0&&<div className="delegation-client-options">{clients.map(company=><button key={company.id} type="button" className="button secondary" onClick={()=>{setTargets(null);setManual(false);setError('');setClient(company);}}>{company.name}</button>)}</div>}
    </div>}
    {!!targets?.people.length&&<>
-    {targets.responsibility.managerId&&!manual?<div className="inline-note"><p>Менеджер клиента «{targets.responsibility.companyName}» · <strong>{targets.responsibility.managerName}</strong>{targets.responsibility.source&&<> · {responsibilityLabels[targets.responsibility.source]}</>}</p><button type="button" className="text-button" onClick={()=>setManual(true)}>Выбрать другого сотрудника</button></div>:<><p className="muted">{targets.responsibility.reason||'Выберите другого доступного сотрудника.'}</p><label>Подчинённый<select name="assigneeId" defaultValue="" required><option value="" disabled>Выберите сотрудника</option>{targets.people.map(person=><option value={person.id} key={person.id}>{person.name} · {person.branch_id}</option>)}</select></label></>}
-    <label>Крайний срок поручения · МСК<input name="deadline" type="datetime-local" defaultValue={moscowInput(task.deadline)}/></label>
+    {targets.responsibility.managerId&&!manual?<div className="inline-note"><p>Менеджер клиента «{targets.responsibility.companyName}» · <strong>{targets.responsibility.managerName}</strong>{targets.responsibility.source&&<> · {responsibilityLabels[targets.responsibility.source]}</>}</p><button type="button" className="text-button" onClick={()=>setManual(true)}>Выбрать другого сотрудника</button></div>:<><p className="muted">{targets.responsibility.reason||'Выберите другого доступного сотрудника.'}</p><label>Подчинённый<select name="assigneeId" value={assignee} onChange={e=>setAssignee(e.target.value)} required><option value="" disabled>Выберите сотрудника</option>{targets.people.map(person=><option value={person.id} key={person.id}>{person.name} · {person.branch_id}</option>)}</select></label></>}
+    {workload&&<p className="muted">В работе {workload.active} · в плане на сегодня {workload.today} · просрочено {workload.overdue}</p>}
+    <label>Крайний срок поручения · МСК<input name="deadline" type="datetime-local" max={moscowInput(task.deadline)||undefined}
+     required={!!task.deadline} value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
+    {policy==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea name="deadlineReason" required minLength={12} maxLength={1000} rows={2}/></label>}
+    {policy==='excessive'&&<p className="alert error">Выберите срок в пределах шести месяцев.</p>}
     <p className="muted">Крайний срок исходной задачи · {moscowTimestamp(task.deadline)}</p>
     <label>Уточнение для исполнителя<textarea name="instruction" maxLength={2000} placeholder="Что именно сделать и какой результат ожидается"/></label>
     <div className="drawer-actions"><button type="button" className="button secondary" disabled={busy} onClick={()=>setShow(false)}>Отмена</button><button className="button primary" disabled={busy}>Создать поручение</button></div>
