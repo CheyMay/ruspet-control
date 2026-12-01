@@ -21,7 +21,10 @@ import {changeUserAccount,createUserAccount,ownAccounts,staffAccounts,updateOwnA
 import {createEmployeeProfile,linkStaffProfile,updateEmployeeProfile} from './employee-profiles.js';
 import {setStaffRollout,setStaffWorkOverride,staffRolloutStatus} from './staff-rollout.js';
 import {notificationPreference,notificationPreferenceInput,personalNotifications,readNotifications,saveNotificationPreference} from './notifications.js';
-import {setOwnerBitrixExchange} from './owner-operations.js';
+import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions} from './owner-operations.js';
+import {ownerControls} from './owner-controls.js';
+import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,removeMeeting} from './meetings.js';
+import {meetingMaxParts} from '../shared/meetings.js';
 import {taskIntegration} from './bitrix-fields.js';
 import {pilotReadiness,pilotQueue} from './pilot-readiness.js';
 import {managementProgress,resetObservation,setNudgePreference,nudgeTeam} from './management.js';
@@ -332,9 +335,35 @@ export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
   const {text,inputId}=z.object({text:z.string().trim().min(1).max(4000),inputId:z.uuid()}).parse(req.body);
   res.json(await botVoiceDraft(req.actor,webBotChannel(req),text,inputId,new Date(),'text'));
  });
- app.get('/api/bot/voice',async(req,res)=>res.json({enabled:voiceEnabled('web',req.actor.id)}));
+ app.get('/api/owner/controls',async(req,res)=>{
+  assert(req.actor.root_access,403,'Эти настройки доступны владельцу.');res.json(await ownerControls());
+ });
+ app.put('/api/owner/controls',async(req,res)=>res.json(await updateOwnerControls(req.actor,req.body)));
+ app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
+ app.use('/api/owner/meetings',(req,res,next)=>{
+  assert(req.actor.root_access,403,'Совещания пока доступны только владельцу.');
+  res.setHeader('Cache-Control','no-store');next();
+ });
+ app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor)));
+ app.post('/api/owner/meetings',async(req,res)=>{
+  const {id,title}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200)}).strict().parse(req.body);
+  res.status(201).json(await createMeeting(req.actor,id,title));
+ });
+ app.get('/api/owner/meetings/:id',async(req,res)=>res.json(await meetingDetail(req.actor,z.uuid().parse(req.params.id))));
+ app.put('/api/owner/meetings/:id/parts/:part',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
+  const id=z.uuid().parse(req.params.id),part=z.coerce.number().int().min(0).max(meetingMaxParts-1).parse(req.params.part);
+  assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Не удалось прочитать часть записи.');
+  res.json(await addMeetingPart(req.actor,id,part,req.body,req.get('Content-Type')||''));
+ });
+ app.post('/api/owner/meetings/:id/finish',async(req,res)=>{
+  const {parts}=z.object({parts:z.number().int().min(1).max(meetingMaxParts)}).parse(req.body);
+  res.json(await finishMeeting(req.actor,z.uuid().parse(req.params.id),parts));
+ });
+ app.post('/api/owner/meetings/:id/summary',async(req,res)=>res.json(await makeMeetingSummary(req.actor,z.uuid().parse(req.params.id))));
+ app.delete('/api/owner/meetings/:id',async(req,res)=>res.json(await removeMeeting(req.actor,z.uuid().parse(req.params.id))));
+ app.get('/api/bot/voice',async(req,res)=>res.json({enabled:await voiceEnabled('web',req.actor.id)}));
  app.post('/api/bot/voice',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
-  assert(voiceEnabled('web',req.actor.id),409,'Голосовые команды пока недоступны. Можно написать ответ текстом.');
+  assert(await voiceEnabled('web',req.actor.id),409,'Голосовые команды пока недоступны. Можно написать ответ текстом.');
   const inputId=z.uuid().parse(req.get('X-Voice-Input-Id')),channel=webBotChannel(req);
   const cached=await savedVoiceDraft(req.actor,channel,inputId);if(cached){res.json(cached);return;}
   assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Запишите голосовое или выберите аудиофайл.');
@@ -351,7 +380,7 @@ export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
   res.json(await pending);
  });
  app.post('/api/voice/transcript',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
-  assert(voiceEnabled('web',req.actor.id),409,'Голосовой ввод недоступен. Можно ввести текст.');
+  assert(await voiceEnabled('web',req.actor.id),409,'Голосовой ввод недоступен. Можно ввести текст.');
   assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Запишите голосовое или выберите аудиофайл.');
   const format=browserAudioFormat(req.get('Content-Type')||'',req.body);
   const transcript=await transcribeAudio(new Blob([new Uint8Array(req.body)]),format,req.actor.id);
@@ -361,10 +390,13 @@ export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
   const values=intent?.values??{};
   const person=values.assignee?await resolveAssignee(req.actor,{op:'form',kind:'create_task'},values.assignee,pool):null;
   let deadline:string|undefined;
+  const fieldsToCheck:string[]=[];
+  if(!values.title)fieldsToCheck.push('название');
+  if(values.assignee&&!person)fieldsToCheck.push('исполнителя');
   if(values.deadline&&!/^без срока$/iu.test(values.deadline)){
-   try{deadline=parseMoscowInput(values.deadline,now,{defaultTime:'18:00'});}catch{}
+   try{deadline=parseMoscowInput(values.deadline,now,{defaultTime:'18:00'});}catch{fieldsToCheck.push('крайний срок');}
   }
-  res.json({transcript,values,deadline,assigneeId:person?.id});
+  res.json({transcript,values,deadline,assigneeId:person?.id,fieldsToCheck});
  });
  app.get('/api/task-groups',async(req,res)=>res.json(await taskGroups(req.actor)));
  app.post('/api/task-groups',async(req,res)=>{

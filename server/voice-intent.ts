@@ -10,7 +10,13 @@ const taskId=new RegExp('^'+taskPrefix+idPattern+'(?=$|[\\s,.;:—–-])','iu');
 const months='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
 const weekdays=['понедельник','вторник','сред','четверг','пятниц','суббот','воскресень'];
 const words='ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать'.split(' ');
-const weekWord=String.raw`понедельник(?:ам)?|вторник(?:ам)?|сред(?:у|а|ам)|четверг(?:ам)?|пятниц(?:у|а|ам)|суббот(?:у|а|ам)|воскресень(?:е|ям)`;
+const weekWord=String.raw`понедельник(?:а|у|ам)?|вторник(?:а|у|ам)?|сред(?:у|а|ы|е|ам)|четверг(?:а|у|ам)?|пятниц(?:у|а|ы|е|ам)|суббот(?:у|а|ы|е|ам)|воскресень(?:е|я|ю|ям)`;
+const ordinalDays='первого второго третьего четвертого пятого шестого седьмого восьмого девятого десятого одиннадцатого двенадцатого тринадцатого четырнадцатого пятнадцатого шестнадцатого семнадцатого восемнадцатого девятнадцатого двадцатого'.split(' ');
+const calendarOrdinalForms=[...ordinalDays,'тридцатого','четвёртого'].flatMap(day=>[day,day.replace(/ого$/u,'ому').replace(/его$/u,'ему')]);
+const spokenCalendarDay=new RegExp(String.raw`^((?:на|до|в)\s+)?(?:(двадцать|тридцать)\s+)?(`+
+ calendarOrdinalForms.join('|')+String.raw`)\s+(?=(`+months.join('|')+String.raw`)(?:\s|$|[.,;]))`,'iu');
+const relativeCalendarDay=new RegExp(String.raw`^(?:на\s+)?через\s+(\d{1,2}|`+words.join('|')+
+ String.raw`|одну|две)\s+(день|дня|дней|недел(?:ю|и|ь))(?=$|[\s.,;:])`,'iu');
 const clean=(value:string)=>value.trim().replace(/^[\s,.;:—–-]+/u,'');
 const stripPeriod=(value:string)=>value.trim().replace(/[.;]+$/u,'');
 const nextDay=(now:Date,n:number)=>businessDay(new Date(now.getTime()+n*86400000));
@@ -29,7 +35,20 @@ export function spokenTime(value:string){
 }
 
 export function spokenDeadline(value:string,now=new Date(),baseDay?:string){
- const raw=value.trim();
+ const raw=value.trim().replace(/^к\s+/iu,'до ').replace(spokenCalendarDay,(match,preposition:string|undefined,tens:string|undefined,word:string)=>{
+  const ordinal=word.toLowerCase().replaceAll('ё','е').replace(/ому$/u,'ого').replace(/ему$/u,'его'),ones=ordinalDays.indexOf(ordinal)+1;
+  const day=tens?(tens.toLowerCase()==='двадцать'?20:30)+ones:ordinal==='тридцатого'?30:ones;
+  return day>=1&&day<=31?(preposition??'')+day+' ':match;
+ });
+ const afterDays=raw.match(relativeCalendarDay);
+ if(afterDays){
+  const amount=Number(afterDays[1])||({одну:1,две:2} as Record<string,number>)[afterDays[1].toLowerCase()]||words.indexOf(afterDays[1].toLowerCase());
+  if(amount>0){
+   const day=dateLabel(nextDay(now,amount*(afterDays[2].toLowerCase().startsWith('недел')?7:1)));
+   const tail=clean(raw.slice(afterDays[0].length)),time=spokenTime(tail);
+   return {day,stamp:time?day+' '+time.time:undefined,rest:time?.rest??tail};
+  }
+ }
  const relative=raw.match(new RegExp(String.raw`^через\s+(\d{1,4}|${words.join('|')}|час)\s*(минут(?:а|ы)?|час(?:а|ов)?)?(?=$|[\s.,;:])`,'iu'));
  if(relative&&(relative[2]||relative[1].toLowerCase()==='час')){
   const amount=Number(relative[1])||words.indexOf(relative[1].toLowerCase());
@@ -96,25 +115,83 @@ function fields(text:string,names:Record<string,string>,loose?:(key:string,tail:
  return {initial:stripPeriod(text.slice(0,starts[0]?.index??text.length)),values};
 }
 
+const selfWords=String.raw`(?:себе|мне(?:\s+самому)?|сам(?:ому)?\s+себе|(?:на|для)\s+(?:меня|себя)|я)`;
+export const isSelfAssignee=(value:string)=>new RegExp('^'+selfWords+'$','iu').test(value.trim());
+const actionWord=/^[а-яё]{3,}(?:ть(?:ся)?|чь(?:ся)?)(?=$|[\s,.:;])/iu;
+const namedPrefix=/^(?:(?:для|на)\s+)?([А-ЯЁA-Z][а-яёa-z-]+(?:\s+[А-ЯЁA-Z][а-яёa-z-]+){0,2})(?=$|[\s,.:;])/u;
+
+function taskDeadline(value:string,now:Date){
+ const parsed=spokenDeadline(value,now);
+ if(parsed)return parsed;
+ if(!/^(?:(?:к|до|в)\s+)?(?:\d{1,2}[:.]\d{2}|\d{1,2}\s+час(?:а|ов)?)(?=$|[\s.,;])/iu.test(value))return null;
+ const time=spokenTime(value);
+ const day=dateLabel(businessDay(now));
+ return time&&{day,stamp:day+' '+time.time,rest:time.rest};
+}
+
+function splitAssignee(value:string){
+ const token=new RegExp('^'+selfWords+'(?=$|[\\s,.:;—–-])','iu').exec(value);
+ if(token)return {assignee:'себе',title:clean(value.slice(token[0].length))};
+ const named=namedPrefix.exec(value);
+ if(named){
+  const suffix=value.slice(named[0].length);
+  if(/^\s*[:—–]/u.test(suffix)||actionWord.test(clean(suffix)))
+   return {assignee:named[1],title:clean(suffix)};
+ }
+ return {title:value};
+}
+
+function splitNaturalDeadline(value:string,now:Date){
+ const boundary=/(?:^|[\s,.;])(?=(?:(?:на|до|к|в)\s+|сегодня|завтра|послезавтра|через|без\s+срока))/giu;
+ const quotes=[...value.matchAll(/[«"“][^»"”]*[»"”]/gu)].map(match=>[match.index,match.index+match[0].length]);
+ for(const match of value.matchAll(boundary)){
+  const index=match.index+match[0].length;
+  if(quotes.some(([start,end])=>index>=start&&index<end))continue;
+  const tail=stripPeriod(value.slice(index)).replace(/\s+(?:мск|по\s+москве)$/iu,'');
+  const prefix=stripPeriod(value.slice(0,match.index)).replace(/[,;—–]+$/u,'').trim();
+  if(/^без\s+срока$/iu.test(tail))return {title:prefix,deadline:'без срока'};
+  const parsed=taskDeadline(tail,now);
+  if(parsed&&(!prefix||!parsed.rest||isSelfAssignee(parsed.rest)))
+   return {title:prefix&&parsed.rest?parsed.rest+' '+prefix:prefix||parsed.rest,deadline:parsed.stamp??parsed.day};
+  if(prefix&&/^(?:на|до|к)\s+(?:(?:этой|следующей|этот|следующий)\s+(?:недел\p{L}*|месяц\p{L}*)|конц[ау]\s+(?:недел\p{L}*|месяц\p{L}*))$/iu.test(tail))
+   return {title:prefix,deadline:tail};
+ }
+ return {title:value};
+}
+
 function createIntent(text:string,now:Date):VoiceIntent|null{
- const command=text.match(/^(?:(?:нужно|надо)\s+)?(?:поставь(?:те)?|создай(?:те)?|назначь(?:те)?|поставить|создать|поставим|создадим)\s+(?:(себе|мне)\s+)?(?:новую\s+)?задачу(?=$|[\s,:.—–-])/iu);
- if(!command)return null;
- let rest=clean(text.slice(command[0].length)),assignee=command[1];
- const self=rest.match(/^(себе|мне)(?=$|[\s,:.])/iu);
- if(self){assignee=self[1];rest=clean(rest.slice(self[0].length));}
+ const action=/^(?:(?:пожалуйста|нужно|надо)[,\s]+)*(?:поставь(?:те)?|создай(?:те)?|назначь(?:те)?|заведи(?:те)?|поставить|создать|поставим|создадим)\s+/iu.exec(text);
+ if(!action)return null;
+ const afterAction=text.slice(action[0].length);
+ const direct=/^(?:новую\s+)?задачу(?=$|[\s,:.—–-])/iu.exec(afterAction);
+ const directed=direct?null:/^([\p{L} .-]{2,70}?)\s+(?:новую\s+)?задачу(?=$|[\s,:.—–-])/iu.exec(afterAction);
+ if(!direct&&!directed)return null;
+ const rest=clean(afterAction.slice((direct??directed)![0].length));
+ let assignee=directed?.[1].trim();
  const labels={'название':'title','описание':'description','исполнитель':'assignee','кому':'assignee','крайний срок':'deadline','срок':'deadline','цена задачи':'price','цена':'price','стоимость':'price'};
  const {initial,values}=fields(rest,labels,(key,tail)=>{
-  if(key==='deadline')return /^без срока(?:\s|$)/iu.test(tail)||!!spokenDeadline(tail,now)?.day;
+  if(key==='deadline')return /^без срока(?:\s|$)/iu.test(tail)||!!taskDeadline(tail,now)?.day;
   if(key==='price')return /^(?:\d|(?:тысяча|миллион|одна|две|полторы)(?=\s|$))/iu.test(tail)||words.includes(tail.split(/\s/u,1)[0].toLocaleLowerCase('ru-RU'));
   return key==='assignee';
  });
- const separated=initial.match(/^([^:]{2,70}):\s*(.+)$/su);
- if(!assignee&&!values.assignee&&separated&&!/\d/.test(separated[1]))assignee=separated[1].trim();
- if(!values.title&&initial)values.title=assignee&&separated?separated[2]:initial;
+ let title=initial;
+ if(!assignee&&!values.assignee){
+  const named=splitAssignee(title);assignee=named.assignee;title=named.title;
+ }
+ if(!values.deadline){
+  const deadline=splitNaturalDeadline(title,now);title=deadline.title;
+  if(deadline.deadline)values.deadline=deadline.deadline;
+ }
+ if(!assignee&&!values.assignee){
+  const named=splitAssignee(title);assignee=named.assignee;title=named.title;
+ }
+ if(!values.title&&title)values.title=title.replace(/^[«"“]([^»"”]+)[»"”]$/u,'$1').trim();
  if(assignee&&!values.assignee)values.assignee=assignee;
+ if(values.assignee&&isSelfAssignee(values.assignee))values.assignee='себе';
+ else if(values.assignee)values.assignee=values.assignee.replace(/^(?:на|для)\s+/iu,'');
  if(values.price)values.price=spokenPrice(values.price);
  if(values.deadline&&!/^без срока$/iu.test(values.deadline)){
-  const parsed=spokenDeadline(values.deadline,now);
+  const parsed=taskDeadline(values.deadline.replace(/\s+(?:мск\.?|по\s+москве\.?)$/iu,''),now);
   if(parsed?.day)values.dueDay=parsed.day;
   if(parsed?.stamp&&!parsed.rest)values.deadline=parsed.stamp;
  }

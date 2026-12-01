@@ -94,7 +94,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const [mode,setMode]=useState(draft.mode==='conditional'&&!onConditional?'once':draft.mode??'once'),[fields,setFields]=useState(draft.fields??initial?.custom_fields??[]);
  const [schedule,setSchedule]=useState(draft.schedule??{});
  const [extra,setExtra]=useState(draft.extra??{});
- const [edited,setEdited]=useState(false),[voice,setVoice]=useState(false),[voiceHint,setVoiceHint]=useState('');
+ const [edited,setEdited]=useState(false),[voice,setVoice]=useState(false),[voiceHint,setVoiceHint]=useState(''),[voiceTranscript,setVoiceTranscript]=useState('');
  useEffect(()=>{
   if(initial)return;
   let live=true;
@@ -165,17 +165,19 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   </div></fieldset>}
   {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}
   {voice&&!initial&&<div className="task-voice-draft">
-   <div className="drawer-actions"><VoiceRecorder label="Заполнить голосом" hint="Назовите задачу, исполнителя, цену и крайний срок. Например: «Сверить договор. Исполнитель Иван Петров. Цена 1500. Срок завтра в 15:00»." disabled={busy} onSend={async audio=>{
+   <div className="drawer-actions"><VoiceRecorder label="Заполнить голосом" hint="Например: «Поставь мне задачу сверить договор до пятницы в 16:00. Цена 1500»." disabled={busy} onSend={async audio=>{
     const draft=await transcribeVoice(audio,'task'),values=draft.values??{};
-    setEdited(true);setTitle((values.title||draft.transcript).slice(0,500));
+    setEdited(true);setVoiceTranscript(draft.transcript);
+    if(values.title)setTitle(values.title.slice(0,500));
     if(values.description)setDescription(values.description.slice(0,10000));
     if(values.price&&Number.isFinite(Number(values.price)))setPrice(values.price);
     if(draft.deadline)setDeadline(localDate(draft.deadline));
-    else if(/^без срока$/iu.test(values.deadline??''))setDeadline('');
-    if(draft.assigneeId){setOwner(draft.assigneeId);setBranch('');}
-    setVoiceHint(values.assignee&&!draft.assigneeId?'Уточните исполнителя вручную. Черновик заполнен.':'Черновик заполнен. Проверьте поля перед созданием.');
+    else if(values.deadline)setDeadline('');
+    if(values.assignee){setOwner(draft.assigneeId??'');setBranch('');}
+    setVoiceHint(draft.fieldsToCheck?.length?'Уточните '+draft.fieldsToCheck.join(', ')+'.':'Проверьте поля перед созданием.');
    }}/></div>
    {voiceHint&&<small role="status">{voiceHint}</small>}
+   {voiceTranscript&&<details><summary>Что распозналось</summary><p>{voiceTranscript}</p></details>}
   </div>}
   <label>Название<input autoFocus name="title" required minLength={3} maxLength={500} value={title} onChange={e=>setTitle(e.target.value)}/></label>
   <label>Описание<textarea name="description" maxLength={10000} value={description} onChange={e=>setDescription(e.target.value)}/></label>

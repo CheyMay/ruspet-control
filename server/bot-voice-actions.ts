@@ -8,7 +8,7 @@ import {parsePrice} from '../shared/pricing.js';
 import type {Approval,Task,User} from '../shared/types.js';
 import {delegationTargets,newTaskAssignees,taskAssignees} from './workflow.js';
 import {lastUndo} from './undo.js';
-import {spokenDeadline,spokenPrice,spokenTime,type VoiceIntent,type VoiceKind} from './voice-intent.js';
+import {isSelfAssignee,spokenDeadline,spokenPrice,spokenTime,type VoiceIntent,type VoiceKind} from './voice-intent.js';
 import type {Payload} from './bot-ui.js';
 
 export type Field={key:string;label:string;min:number;max?:number};
@@ -77,7 +77,7 @@ async function availableAssignees(actor:User,payload:Payload,db:Db){
 }
 export async function resolveAssignee(actor:User,payload:Payload,value:string,db:Db){
  const people=await availableAssignees(actor,payload,db);
- if(/^(?:себе|мне|я)$/iu.test(value))return people.find(person=>person.id===actor.id);
+ if(isSelfAssignee(value))return people.find(person=>person.id===actor.id);
  const exact=people.filter(person=>person.id.toLowerCase()===value.toLowerCase()||personName(person.name)===personName(value));
  if(exact.length===1)return exact[0];
  const wanted=tokenNames(value);

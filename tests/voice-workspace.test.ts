@@ -1,6 +1,6 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 import pg from 'pg';
@@ -33,6 +33,58 @@ after(async()=>{
  if(server)await new Promise<void>(done=>server.close(()=>done()));
  await db?.pool.end();
  if(master){await master.query(`DROP DATABASE IF EXISTS ${database}`);await master.end();}
+});
+
+test('owner can change company analytics and create a private meeting with an ordered transcript',async()=>{
+ const owner='fixture-owner';
+ const session=randomBytes(32).toString('hex');
+ await db.pool.query("INSERT INTO users(id,name,role,branch_id,position,root_access) VALUES($1,'Владелец','admin','Офис','Владелец',true)",[owner]);
+ await db.pool.query("INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$1,'fixture')",[owner]);
+ await db.pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')",
+  [createHash('sha256').update(session).digest('hex'),owner]);
+ const ownerRequest=(route:string,method='GET',body?:unknown)=>realFetch(site+route,{method,
+  headers:{Cookie:'ruspet_session='+session,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+ const scope='/api/owner';
+ assert.equal((await request(scope+'/meetings')).status,403);
+ assert.equal((await request(scope+'/controls')).status,403);
+ const admin=(await db.pool.query("SELECT * FROM users WHERE id='admin'")).rows[0];
+ const access=await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'company',undo:true});
+ assert.equal(access.status,200);
+ const {analyticsAccess}=await import('../server/analytics-scope.js');
+ assert.equal(await analyticsAccess(await access.json(),db.pool),'company');
+ assert.equal((await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'role',undo:false})).status,409);
+
+ const root=scope+'/meetings',id=randomUUID(),meeting=root+'/'+id;
+ assert.equal((await ownerRequest(root,'POST',{id,title:'План работы'})).status,201);
+ const sent:string[]=[];
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=async (url)=>{
+  sent.push(String(url));
+  if(String(url).endsWith('/transcriptions'))return Response.json({text:'Обсудили отчёт.'});
+  assert(String(url).endsWith('/chat/completions'));return Response.json({choices:[{message:{content:'Обсудили: отчёт.'}}]});
+ };
+ const part=(n:number)=>realFetch(site+meeting+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
+  headers:{Cookie:'ruspet_session='+session,'Content-Type':'audio/wav'}});
+ try{
+  assert.equal((await part(1)).status,409);
+  assert.equal((await ownerRequest(meeting+'/finish','POST',{parts:2})).status,409);
+  assert.equal((await part(0)).status,200);
+  assert.equal((await part(0)).status,200);
+  assert.equal(sent.length,1);
+  assert.equal((await request(meeting)).status,403);
+  const finished=await ownerRequest(meeting+'/finish','POST',{parts:1});
+  assert.equal(finished.status,200);assert.equal((await finished.json()).transcript,'Обсудили отчёт.');
+  assert.equal((await (await ownerRequest(meeting+'/summary','POST',{})).json()).summary,'Обсудили: отчёт.');
+  assert.equal(sent.length,2);
+  const flags=await (await ownerRequest(scope+'/controls')).json();
+  assert.equal((await ownerRequest(scope+'/controls','PUT',{...flags,meetings:false,web_voice:false})).status,200);
+  assert.equal((await ownerRequest(root,'POST',{id:randomUUID(),title:'Новое'})).status,409);
+  assert.equal((await request('/api/bot/voice')).status,200);
+  assert.equal((await (await request('/api/bot/voice')).json()).enabled,false);
+  assert.equal((await ownerRequest(meeting)).status,200);
+  const updated=await (await ownerRequest(scope+'/controls')).json();
+  assert.equal((await ownerRequest(scope+'/controls','PUT',{...updated,meetings:true,web_voice:true})).status,200);
+ }finally{globalThis.fetch=originalFetch;}
 });
 
 test('mobile voice validates audio, checks access, drafts once and writes only on confirmation',async()=>{

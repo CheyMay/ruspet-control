@@ -10,6 +10,7 @@ import {AccountSettings} from './AccountSettings.js';
 import {ReminderInbox} from './ReminderInbox.js';
 import {PersonalCalendar} from './PersonalCalendar.js';
 import {WorkspaceGuide,WorkspaceTour} from './WorkspaceGuide.js';
+import {MeetingsButton} from './Meetings.js';
 import type {TourStep} from './WorkspaceTraining.js';
 
 export function MobileWorkspace({user,refresh,items,unread,connectionNotice,calendarRefresh,analytics,onSearch}:{user:User;refresh:()=>Promise<unknown>;items:Notification[];unread:boolean;connectionNotice?:ReactNode;calendarRefresh:string;analytics?:AnalyticsAccess|null;onSearch:()=>void}){
@@ -24,6 +25,7 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
   <header className="mobile-workspace-header">
    <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<CapMark/><div><strong>РУСПЭТ</strong><small>{user.name}</small></div></div>
    <div className="mobile-workspace-links">
+    {user.root_access&&<MeetingsButton mobile/>}
     <button type="button" className="icon-button" aria-label="Команды и поиск" onClick={onSearch}><Search size={18}/></button>
     {!guide&&<a href="/?view=okb&full=1" className="icon-button" aria-label="Клиенты"><Users size={18}/></a>}
     {!guide&&analytics&&<a href="/?view=analytics" className="icon-button mobile-analytics-link" aria-label="Аналитика"><ChartNoAxesCombined size={18}/></a>}

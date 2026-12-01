@@ -17,7 +17,7 @@ const salesPerson=(u:Person)=>u.role==='sales_head'||isSalesManager(u)||
  u.departments.some(value=>salesDepartments.has(value.toLocaleLowerCase('ru-RU').trim()));
 
 export async function analyticsAccess(user:User,db:Db):Promise<AnalyticsAccess|null>{
- if(user.role==='director'||user.root_access)return 'company';
+ if(user.role==='director'||user.root_access||user.company_analytics_access)return 'company';
  if(user.sales_analytics_access||user.role==='sales_head')return 'sales';
  if(user.role==='branch_manager')return 'team';
  if(!leader(user))return null;

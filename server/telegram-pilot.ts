@@ -145,7 +145,7 @@ export async function handlePilotUpdate(update:any){
   let response:BotScreen,messageId:number|undefined;
   try{
    assert(m.from&&!m.from.is_bot&&String(m.from.id)===chat,403,'Голосовое можно прислать из своего личного чата.');
-   assert(voiceEnabled('telegram',u.id),409,'Голосовые команды пока недоступны. Можно написать боту текстом.');
+   assert(await voiceEnabled('telegram',u.id),409,'Голосовые команды пока недоступны. Можно написать боту текстом.');
    const key=String(update.update_id);
    const cached=await savedVoiceDraft(u,ch,key);
    if(cached)response=cached;

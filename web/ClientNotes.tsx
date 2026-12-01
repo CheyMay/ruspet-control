@@ -11,7 +11,7 @@ export async function transcribeVoice(audio:Blob,mode?:'task'){
  });
  const result=await res.json().catch(()=>null);
  if(!res.ok||!result)throw new Error(result?.error||'Не удалось распознать запись.');
- return result as {transcript:string;values?:Record<string,string>;assigneeId?:string;deadline?:string};
+ return result as {transcript:string;values?:Record<string,string>;assigneeId?:string;deadline?:string;fieldsToCheck?:string[]};
 }
 
 export function ClientNotes({id,taskId,name}:{id:string;taskId?:string;name?:string}){
