@@ -1,8 +1,10 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,rmdir,writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import pg from 'pg';
 import type {User} from '../shared/types.js';
 import {trainingMaterials} from '../shared/training-materials.js';
@@ -11,6 +13,7 @@ const name='ruspet_time_test_'+randomBytes(5).toString('hex');
 let admin:pg.Client,db:typeof import('../server/db.js'),server:Server,base:string;
 let owner:User,staff:User,ownerCookie:string,staffCookie:string;
 let time:typeof import('../server/owner-time.js');
+let projectDocumentsDir:string;
 
 async function http(path:string,cookie='',method='GET',body?:unknown,headers:Record<string,string>={}){
  return fetch(base+path,{method,headers:{Cookie:cookie,'Content-Type':'application/json',...headers},
@@ -36,7 +39,8 @@ before(async()=>{
  await db.pool.query("INSERT INTO telegram_runtime(id,username,last_poll_at) VALUES(1,'fixture_owner_bot',now()) ON CONFLICT(id) DO UPDATE SET username=excluded.username");
  await db.pool.query("INSERT INTO telegram_binding(chat_id,user_id) VALUES('84201',$1),('84202',$2)",[owner.id,staff.id]);
  time=await import('../server/owner-time.js');
- server=(await import('../server/app.js')).createApp().listen(0,'127.0.0.1');
+ projectDocumentsDir=await mkdtemp(join(tmpdir(),'ruspet-project-docs-'));
+ server=(await import('../server/app.js')).createApp({projectDocumentsDir}).listen(0,'127.0.0.1');
  await new Promise<void>(done=>server.once('listening',done));
  base='http://127.0.0.1:'+(server.address() as {port:number}).port;
  const login=async(username:string)=>{
@@ -50,6 +54,11 @@ after(async()=>{
  if(server)await new Promise<void>(done=>server.close(()=>done()));
  await db?.pool.end();
  if(admin){await admin.query(`DROP DATABASE IF EXISTS ${name}`);await admin.end();}
+ if(projectDocumentsDir){
+  await rm(join(projectDocumentsDir,'manifest.json'),{force:true});
+  await rm(join(projectDocumentsDir,'handbook.zip'),{force:true});
+  await rmdir(projectDocumentsDir);
+ }
 });
 
 test('planner and owner credentials are private even from a regular admin',async()=>{
@@ -82,6 +91,29 @@ test('training downloads require the owner and send only listed attachments',asy
  }
  assert.equal((await http('/api/owner/training/unknown',ownerCookie)).status,404);
  assert.equal((await http('/api/owner/training/all',ownerCookie,'GET',undefined,{'X-Ruspet-View-As':staff.id})).status,403);
+});
+
+test('project documents are listed and delivered only to the owner',async()=>{
+ const prefix='/api/owner/project-documents';
+ assert.deepEqual(await (await http(prefix,ownerCookie)).json(),[]);
+ const manifest=[{id:'handbook',file:'handbook.zip',download:'РУСПЭТ — карты.zip',title:'Карты',detail:'Комплект'}];
+ const bytes=Buffer.from('PK example document');
+ await writeFile(join(projectDocumentsDir,'handbook.zip'),bytes);
+ await writeFile(join(projectDocumentsDir,'manifest.json'),JSON.stringify(manifest));
+ for(const path of [prefix,prefix+'/handbook']){
+  assert.equal((await http(path)).status,401);
+  assert.equal((await http(path,staffCookie)).status,403);
+  assert.equal((await http(path,ownerCookie,'GET',undefined,{'X-Ruspet-View-As':staff.id})).status,403);
+ }
+ assert.deepEqual(await (await http(prefix,ownerCookie)).json(),[{id:'handbook',title:'Карты',detail:'Комплект',format:'ZIP'}]);
+ const download=await http(prefix+'/handbook',ownerCookie);
+ assert.equal(download.status,200);
+ assert.equal(download.headers.get('cache-control'),'private, no-store');
+ assert.match(download.headers.get('content-disposition')??'',/attachment/);
+ assert.deepEqual(Buffer.from(await download.arrayBuffer()),bytes);
+ assert.equal((await http(prefix+'/unknown',ownerCookie)).status,404);
+ await writeFile(join(projectDocumentsDir,'manifest.json'),JSON.stringify([{...manifest[0],file:'../handbook.zip'}]));
+ assert.equal((await http(prefix+'/handbook',ownerCookie)).status,503);
 });
 
 test('backfill hours, retain checklist, protect concurrent work and export a whole leap month',async()=>{

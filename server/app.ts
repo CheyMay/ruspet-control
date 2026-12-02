@@ -71,6 +71,7 @@ import {approvalHierarchy,setApprovalHierarchy,setApprovalWatch} from './approva
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
 import {taskWrite} from './task-write.js';
 import {trainingMaterials} from '../shared/training-materials.js';
+import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
 import type { User } from '../shared/types.js';
 declare global { namespace Express { interface Request { actor:User } } }
 const text=z.string().trim().min(1).max(4000), date=z.iso.datetime({offset:true});
@@ -85,7 +86,8 @@ const viewAsReportRead=/^\/reports\/[a-f0-9-]{36}$/i;
 const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 const accountUsername=z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/);
 const webBotChannel=(req:express.Request)=>req.query.channel==='mobile'?'mobile':'preview';
-export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
+export function createApp({managerPreview=false,projectDocumentsDir=resolve('.secrets/project-documents')}:
+ {managerPreview?:boolean;projectDocumentsDir?:string}={}) {
  const app=express(); app.disable('x-powered-by');
  const compress=compression({level:3,brotli:{params:{[zlib.BROTLI_PARAM_QUALITY]:3}}});
  const voiceInputs=new Map<string,Promise<BotScreen>>();
@@ -584,6 +586,15 @@ export function createApp({managerPreview=false}:{managerPreview?:boolean}={}) {
   const material=trainingMaterials.find(item=>item.id===req.params.id);
   assert(material,404,'Такого материала нет.');
   res.download(fileURLToPath(new URL('./training/'+material.file,import.meta.url)),material.download);
+ });
+ app.get('/api/owner/project-documents',async(req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  res.json(await listProjectDocuments(req.actor,projectDocumentsDir));
+ });
+ app.get('/api/owner/project-documents/:id',async(req,res)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  const {path,download}=await projectDocumentFile(req.actor,projectDocumentsDir,req.params.id);
+  res.download(path,download,{dotfiles:'allow',cacheControl:false});
  });
  app.use('/api',(_req,res)=>res.status(404).json({error:'Маршрут API не найден.'}));
  app.get('/time',async(req,res)=>{

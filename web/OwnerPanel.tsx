@@ -10,7 +10,8 @@ const controls=[
 ] as const;
 const links=[
  ['staff','Сотрудники и входы'],['registrations','Заявки'],['creator-views','Доступ по постановщику'],
- ['rules','Согласования и контроль'],['notices','Уведомления и Telegram'],['automation','Расписание отчётов'],['system','Обмен с Битриксом']
+ ['rules','Согласования и контроль'],['notices','Уведомления и Telegram'],['automation','Расписание отчётов'],['system','Обмен с Битриксом'],
+ ['project-documents','Документы проекта']
 ] as const;
 
 export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;refresh:()=>Promise<unknown>}){

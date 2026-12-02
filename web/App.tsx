@@ -53,6 +53,7 @@ import {WrittenRules} from './WrittenRules.js';
 import {WorkspaceGuide,WorkspaceTour} from './WorkspaceGuide.js';
 import type {TourStep} from './WorkspaceTraining.js';
 import {TrainingDownloads} from './TrainingDownloads.js';
+import {ProjectDownloads} from './ProjectDownloads.js';
 import {WorkspaceTitle} from './WorkspaceTitle.js';
 import type {WorkspaceLabelKey,WorkspaceLabels} from '../shared/workspace-labels.js';
 import type {AnalyticsSelection} from '../shared/team-analytics.js';
@@ -412,6 +413,7 @@ export function App(){
  if(sameSection)return;
  if(!next){setPage('overview');return;}
  if(next==='owner-work-log'&&data.user.root_access&&!viewingEmployee){setSettingsTarget('owner-work-log');setPage('settings');return;}
+ if(next==='project-documents'&&data.user.root_access&&!viewingEmployee){setSettingsTarget('project-documents');setPage('settings');return;}
  if(nav.some(item=>item.id===next)&&!canOpenWorkspacePage(data.user,next as Page,data.analyticsAccess)){setPage('overview');return;}if(q.get('view')==='guide'){setPage('guide');return;}if(q.get('view')==='okb'){setPage('okb');setOkbCompany(q.get('client'));return;}if(q.get('view')==='training'&&data.user.root_access){setSettingsTarget('training');setPage('settings');return;}if(q.get('view')==='registrations'&&data.user.role==='admin'){setSettingsTarget('registrations');setPage('settings');return;}if(q.get('view')==='approvals'&&canOpenWorkspacePage(data.user,'approvals')){setPage('approvals');return;}if(q.get('view')==='notifications'){setPage('notifications');return;}if(q.get('view')==='actions'){const bucket=q.get('queue')||'';setWorkEntry({bucket:Object.hasOwn(workLabels,bucket)?bucket as WorkBucket:'all',visit:0});setPage('actions');return;}if(q.get('view')==='analytics'&&data.analyticsAccess&&!viewingEmployee){setPage('analytics');return;}if(q.get('view')==='calendar'&&!viewingEmployee){setPage('calendar');return;}if(q.get('view')==='reports'){if(!q.get('report')&&!canOpenWorkspacePage(data.user,'reports'))return;setPage('reports');setReportOpen(q.get('report'));setReportPdf(q.get('format')==='pdf');return;}if(q.get('view')!=='tasks'){setPage(nav.find(item=>item.id===next)?.id??'overview');return;}setPage('tasks');if(q.get('compose')==='1'&&!viewingEmployee){const url=new URL(location.href);url.searchParams.delete('compose');history.replaceState(history.state,'',url);routeFromUrl.current=url.search;setEditor({task:null});}
  const scope=q.get('scope'),ownerParam=q.get('owner');
  if(scope==='personal'||scope==='mine'||scope==='created'||isTeamScope(scope)||scope==='company')setTaskView(scope);
@@ -769,6 +771,7 @@ export function App(){
    {id:'notices',label:'Уведомления и Telegram',content:<><NotificationSettings userId={data.user.id}/><TelegramSettings key={data.user.id} user={data.user} users={data.users}/>{company&&<ManagementPreference/>}</>},
    {id:'appearance',label:'Оформление',content:<Appearance/>},
    ...(!viewingEmployee&&data.user.root_access?[{id:'owner-controls',label:'Управление системой',content:<OwnerPanel navigate={openSettings} refresh={refresh}/>},
+    {id:'project-documents',label:'Документы проекта',content:<ProjectDownloads/>},
     {id:'training',label:'Материалы для обучения',content:<TrainingDownloads/>},
     {id:'owner-work-log',label:'Хронология работ',content:<section className="panel guide-card">
      <h2>Хронология работ</h2><p>Рабочая таблица РУСПЭТ с датами, примечаниями и отметками о проверке.</p>
