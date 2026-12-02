@@ -17,10 +17,10 @@ const reports:Location={page:'reports',anchor:'.report-presets',fallback:'.repor
 const phone:Location={page:'bot',anchor:'.bot-buttons',fallback:'.mobile-bot-nav'};
 const locations:Record<LessonId,Location>={
  priorities:{page:'overview',anchor:'.personal-metrics button:first-child'},
- accept:{page:'tasks',anchor:'.personal-task-plan',fallback:'.task-card .task-facts, .task-scope-switches',card:'info',scope:'mine'},
+ accept:{page:'tasks',anchor:'.personal-task-plan',fallback:'.task-card .task-card-summary, .task-scope-switches',card:'info',scope:'mine'},
  calendar:{page:'calendar',anchor:'.calendar-title'},
- move:{page:'tasks',anchor:'.task-card-buttons',fallback:'.task-scope-switches',card:'info',scope:'mine'},
- submit:{page:'tasks',anchor:'.task-card [data-tab="result"]',fallback:'.task-scope-switches',card:'result',scope:'mine'},
+ move:{page:'tasks',anchor:'.task-card-actions',fallback:'.task-scope-switches',card:'info',scope:'mine'},
+ submit:{page:'tasks',anchor:'.task-card [data-task-section="result"]',fallback:'.task-scope-switches',card:'result',scope:'mine'},
  place:{page:'tasks',anchor:'.heading-actions .button.primary',fallback:'.task-scope-switches'},
  created:review,
  voice:{page:'bot',anchor:'.bot-compose'},

@@ -1,9 +1,9 @@
 import {button,htmlScreen,type Payload,type ListOrigin} from './bot-ui.js';
-import {taskNumber} from '../shared/task-number.js';
+import {normalizeTaskNumber,taskNumber,taskNumberAliases} from '../shared/task-number.js';
 import {compactTaskTitle} from '../shared/task-title.js';
 import {botDue,botTaskStatus,sortBotTasks} from './bot-presentation.js';
 import {escapeHtml as h,workdayReports} from '../shared/report-links.js';
-import {activeTaskApproval,canComplete,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,canComplete,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import {workCount,workLabels,workQueue,workQueueTitle,type WorkBucket} from '../shared/work-queue.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import {businessDay,elapsedToday,taskQueue} from '../shared/queues.js';
@@ -35,7 +35,7 @@ async function taskList(u:User,ch:string,p:Payload,items:TaskListItem[],label:st
  const list:ListOrigin={op:p.op,page,filter:p.filter,owner:p.owner,query:p.query,target:p.target,team:p.team};
  const scope=approvalScope(await approvalHierarchy(db));
  const choices=slice.map(({task:t,pending})=>[button((t.assignment_pending&&t.assignee_id===u.id?'Открыть #':'#')+taskNumber(t),'task',{id:t.id,list}),
-  ...(!t.workspace_read_only&&!pending&&!t.assignment_pending&&canComplete(u,t,scope)?[button('Завершить #'+taskNumber(t),'form',{id:t.id,list,version:t.version,kind:'complete'})]:[])]);
+  ...(!t.workspace_read_only&&!pending&&!completionBlockedByAcceptance(t,t.assignment_pending,now)&&canComplete(u,t,scope)?[button('Завершить #'+taskNumber(t),'form',{id:t.id,list,version:t.version,kind:'complete'})]:[])]);
  const range=slice.length===1?String(start+1):`${start+1}–${start+slice.length}`;
  const count=pages>1?`${range} из ${items.length}`:String(items.length);
  const taskScope:PersonalTaskScope|undefined=p.op==='tasks'&&(!p.owner||p.owner===u.id)?(p.filter==='created'?'created':'mine'):undefined;
@@ -123,7 +123,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   return htmlScreen(u,ch,'<b>Поиск задач</b>\n\nНапишите номер, часть названия или имя исполнителя.',[[button('Отмена','cancel')]]);
  }
  if(p.op==='search'){
-  const query=(p.query||'').trim().replace(/^#\s*/,'').toLocaleLowerCase('ru-RU');assert(query.length>=2&&query.length<=100,400,'Для поиска введите от 2 до 100 символов.');
+  const query=normalizeTaskNumber(p.query||'').toLocaleLowerCase('ru-RU');assert(query.length>=2&&query.length<=100,400,'Для поиска введите от 2 до 100 символов.');
   const now=new Date(),tasks=await visibleTasks(u,db),grants=await creatorViews(u,db);
   if(grants.length){
    const known=new Set(tasks.map(task=>task.id));
@@ -132,8 +132,9 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   const people=(await db.query('SELECT id,name FROM users WHERE id=ANY($1)',[[...new Set(tasks.map(t=>t.assignee_id))]])).rows;
   const names=new Map<string,string>(people.map(person=>[person.id,person.name]));
   const name=(id:string)=>names.get(id)||id;
-  const list=sortBotTasks(tasks.filter(t=>taskNumber(t).toLocaleLowerCase('ru-RU').includes(query)||t.id.toLocaleLowerCase('ru-RU').includes(query)||t.title.toLocaleLowerCase('ru-RU').includes(query)||name(t.assignee_id).toLocaleLowerCase('ru-RU').includes(query)),now);
-  list.sort((a,b)=>Number(taskNumber(b).toLocaleLowerCase('ru-RU')===query)-Number(taskNumber(a).toLocaleLowerCase('ru-RU')===query));
+  const exact=(task:Task)=>taskNumberAliases(task).some(alias=>alias.toLowerCase()===query);
+  const list=sortBotTasks(tasks.filter(t=>taskNumberAliases(t).some(alias=>alias.toLowerCase().includes(query))||t.title.toLocaleLowerCase('ru-RU').includes(query)||name(t.assignee_id).toLocaleLowerCase('ru-RU').includes(query)),now);
+  list.sort((a,b)=>Number(exact(b))-Number(exact(a)));
   const pending=new Set((await db.query<{task_id:string}>("SELECT task_id FROM approvals WHERE task_id=ANY($1) AND state='pending'",[list.map(t=>t.id)])).rows.map(row=>row.task_id));
   return taskList(u,ch,p,list.map(task=>({task,pending:pending.has(task.id)})),`Поиск · ${p.query}`,now,name,db);
  }
@@ -229,7 +230,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
     const key=p.filter as WorkBucket;
     return taskList(u,ch,p,queue[key].map(item=>({
      task:item.task,hint:item.label+(key==='waiting'&&item.ownerId?' · '+name(item.ownerId):''),
-     pending:item.pendingApproval||key==='waiting'||item.needsAcceptance||!!item.action
+     pending:item.pendingApproval||key==='waiting'||completionBlockedByAcceptance(item.task,item.needsAcceptance,now)||!!item.action
     })),labels[key],now,name,db);
    }
    const earlier=queue.overdue.filter(item=>item.deadlineState==='earlier').length;

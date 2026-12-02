@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {branchCovers} from '../shared/branches.js';
 import {businessDay} from '../shared/queues.js';
 import {reportKindLabels} from '../shared/report-parameters.js';
-import {taskNumber} from '../shared/task-number.js';
+import {normalizeTaskNumber,taskNumber,taskNumberAliases} from '../shared/task-number.js';
 import type {Task,User} from '../shared/types.js';
 import {normalizeSearch,searchKinds,searchRank,searchTerms,type SearchFilters,type SearchHit,type SearchResponse} from '../shared/workspace-search.js';
 import {transaction,type Db} from './db.js';
@@ -87,10 +87,10 @@ export async function workspaceSearch(actor:User,input:z.infer<typeof workspaceS
   }
   const scoped=tasks.filter(task=>(!input.owner||task.assignee_id===input.owner)&&
    (!input.branch||branchCovers(input.branch,task.branch_id)||input.branch===task.branch_id));
-  const exact=normalizeSearch(input.q.replace(/^#\s*/u,''));
+ const exact=normalizeSearch(normalizeTaskNumber(input.q));
   if(wants('task')){
    const selected=ranked(scoped.filter(task=>inPeriod(task.created_at,input)),task=>
-    [taskNumber(task),task.id].some(id=>normalizeSearch(id)===exact)?1000:
+    taskNumberAliases(task).some(id=>normalizeSearch(id)===exact)?1000:
      searchRank(terms,task.title,task.description,taskNumber(task)));
    hits.push(...selected.map(task=>({kind:'task' as const,id:task.id,title:task.title,
     subtitle:['#'+taskNumber(task),task.branch_id].filter(Boolean).join(' · '),excerpt:excerpt(task.description,terms)})));

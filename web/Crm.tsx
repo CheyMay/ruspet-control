@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 
-type RegistryCompany={name:string;taxId:string;kpp:string|null;ogrn:string|null;legalAddress:string|null;registryStatus:string|null;branch:boolean;existingId:string|null};
+export type RegistryCompany={name:string;taxId:string;kpp:string|null;ogrn:string|null;legalAddress:string|null;registryStatus:string|null;branch:boolean;existingId:string|null};
 export function RegistryLookup({apply,open,currentId}:{apply:(row:RegistryCompany)=>void;open:(id:string)=>void;currentId?:string}){
  const [enabled,setEnabled]=useState<boolean|null>(null),[query,setQuery]=useState(''),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[rows,setRows]=useState<RegistryCompany[]|null>(null);

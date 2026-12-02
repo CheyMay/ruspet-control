@@ -1,5 +1,5 @@
 import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
-import {importantNotice} from './notifications.js';
+import {taskNotifications} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
 import {activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
@@ -28,12 +28,12 @@ import { pool, transaction, type Db } from './db.js';
 import type { Task, User, Rules, Approval, ControlRequest, Step, BitrixDiscussion, TaskApprovalProgress } from '../shared/types.js';
 import { assert, canAccess, canSee, canRequest, canManage, globalAccess, evaluate, metrics, moscowDay } from './domain.js';
 import { providers } from './providers.js';
-import {pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentReceipt,taskPersonalPlan,visiblePlanNotice} from './personal-calendar.js';
+import {pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentReceipt,taskPersonalPlan} from './personal-calendar.js';
 import {analyticsAccess,loadAnalyticsScope,type AnalyticsScope} from './analytics-scope.js';
 import {hasSplitTeams,type TeamTaskIds} from '../shared/team-scopes.js';
-import {linkedTaskNumber,resolveTaskNumber} from './task-numbers.js';
+import {displayTaskNumber,linkedTaskNumber,resolveTaskNumber} from './task-numbers.js';
 import {withTaskClients} from './task-clients.js';
-import {hasPendingTaskAcceptance,pendingTaskWorkIds,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice} from './pending-task-work.js';
+import {hasPendingTaskAcceptance,pendingTaskWorkIds} from './pending-task-work.js';
 const adapters=providers();
 const planningFindings=new Set(['planned_overdue','missing_plan_start','missing_plan_end','negative_plan','long_plan','plan_after_deadline','plan_before_creation','child_plan','parent_unavailable','child_deadline','children_unavailable']);
 export async function event(db:Db,taskId:string|null,actor:string|null,kind:string,message:string,data:object={}) {
@@ -50,6 +50,7 @@ export async function event(db:Db,taskId:string|null,actor:string|null,kind:stri
  return id;
 }
 export async function notify(db:Db,taskId:string|null,recipient:string,body:string,key:string,taskAssignment=false) {
+ if(taskId?.startsWith('L-')&&body.includes('#'+taskId))body=body.replaceAll('#'+taskId,'#'+await displayTaskNumber(taskId,db));
  await db.query('INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,task_assignment) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(dedupe_key) DO NOTHING',[randomUUID(),taskId,recipient,body,key,taskAssignment]);
 }
 export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,label='Вам поставили задачу'){
@@ -57,8 +58,7 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
  const key=`task-assignment:${task.id}:${task.version}`;
  await db.query('UPDATE outbox SET withdrawn_at=now() WHERE task_assignment AND task_id=$1 AND dedupe_key<>$2 AND withdrawn_at IS NULL',[task.id,key]);
  if(task.assignee_id===actorId&&!acceptance)return;
- const link=(await db.query<{number:string}>('SELECT external_id::text AS number FROM bitrix_task_links WHERE task_id=$1',[task.id])).rows[0];
- const number=link?.number??task.id;
+ const number=await displayTaskNumber(task.id,db);
  const body=acceptance?'У вас новая задача #'+number+' · '+task.title+'\nПодтвердите ознакомление и укажите длительность работы.':label+' #'+number+' · '+task.title;
  await notify(db,task.id,task.assignee_id,body,key,true);
 }
@@ -129,10 +129,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  teamIds,salesTeams,approvals,editRequests,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),
  events:compactWorkspace?[]:(await db.query('SELECT * FROM task_events WHERE task_id=ANY($1) OR (task_id IS NULL AND $2) ORDER BY created_at DESC LIMIT 250',[ids,globalAccess(user)])).rows,
- notifications:(await db.query(`SELECT id,task_id,recipient_id,body,state,created_at,read_at,task_notice,management_notice,task_assignment,dedupe_key LIKE 'staff-review:%' AS staff_review,
-  dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
-  COALESCE((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id) AS task_number FROM outbox o WHERE withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND recipient_id=$1 AND (task_id IS NULL OR task_id=ANY($2))
- AND ($3 OR o.personal_plan_alert_id IS NULL) AND ${visiblePlanNotice} AND ${visibleControlNotice} AND ${visibleDeadlineNotice} ORDER BY created_at DESC LIMIT 150`,[user.id,ids,includePrivate])).rows,
+ notifications:await taskNotifications(user.id,ids,db,{includePersonal:includePrivate}),
  reports:(await db.query('SELECT id,day,scope,metrics,rules_version,created_at,kind,activity,slot,formula_version,parameters,summary FROM reports WHERE scope=ANY($1) AND ($2::boolean OR kind<>\'nextday\') ORDER BY created_at DESC LIMIT 100',[reportScopes(user),!!cfg.config.showPlanning])).rows};
  });
 }

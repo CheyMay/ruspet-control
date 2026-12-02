@@ -48,7 +48,7 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task
    if(await act(path,body,'PUT',plan.needsAcceptance?'Ознакомление подтверждено, время внесено в календарь.':'План обновлён.'))setEditing(false);
   }}>
    <p className="muted">{plan.needsAcceptance?'Укажите длительность задачи или её шагов. Система подберёт свободное время до крайнего срока.':'Уточните длительность, шаги или время начала.'}</p>
-   {missedDeadline&&<p className="calendar-warning">Крайний срок прошёл. Для сохранения нового плана согласуйте перенос срока.</p>}
+   {missedDeadline&&<p className="calendar-warning">{plan.needsAcceptance?'Крайний срок прошёл. Готовую работу можно сдать в разделе «Результат».':'Крайний срок прошёл. Для сохранения нового плана согласуйте перенос срока.'}</p>}
    {!split&&<>
     <label>Длительность, мин<input type="number" min={5} max={540} required value={duration} onChange={e=>setDuration(e.target.value)}/></label>
     <label>Следующий шаг<input value={nextStep} maxLength={500} onChange={e=>setNextStep(e.target.value)}/></label>

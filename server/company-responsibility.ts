@@ -66,10 +66,12 @@ export async function resolveCompanyResponsibility(task:Task,available:User[],db
  assert(!selectedCompanyId||okbConfigured(),503,'ОКБ недоступна. Выберите исполнителя или попробуйте позже.');
  try{
   let company:Company|null=null;
+  let confirmedCompanyId:string|null=null;
   const name=importedTaskClient(task.source_fields?.['Компания']),explicitId=selectedCompanyId||task.company_id;
   if(explicitId&&okbConfigured()){
    company=(await okbPool().query<Company>('SELECT * FROM companies WHERE id=$1',[explicitId])).rows[0]??null;
    if(selectedCompanyId)assert(company,404,'Компания не найдена в ОКБ.');
+   confirmedCompanyId=company?.id??null;
   }
   if(!explicitId){
    const snapshot=(await db.query('SELECT s.raw,g.portal FROM bitrix_task_links l JOIN bitrix_task_snapshots s ON s.external_id=l.external_id CROSS JOIN bitrix_rest_gate g WHERE l.task_id=$1 AND g.id=1',[task.id])).rows[0];
@@ -79,6 +81,7 @@ export async function resolveCompanyResponsibility(task:Task,available:User[],db
    if(companies.length===1){
     if(okbConfigured())company=(await okbPool().query<Company>('SELECT * FROM companies WHERE bitrix_portal=$1 AND bitrix_id=$2',[snapshot.portal||process.env.BITRIX_PORTAL,companies[0]])).rows[0]??null;
     if(!company)return empty('Компания из Битрикс24 ещё не найдена в ОКБ. Выберите клиента или исполнителя.');
+    confirmedCompanyId=company.id;
    }
   }
   const label=company?.name||name,matches=await companyByName(label);
@@ -87,7 +90,8 @@ export async function resolveCompanyResponsibility(task:Task,available:User[],db
    company=matches[0]??null;
   }
   if(!company&&!label&&!task.company_id)return empty(okbConfigured()?'Клиент не указан. Выберите компанию или исполнителя.':'Клиент не указан. ОКБ недоступна; выберите исполнителя.');
-  return managerForCompany(task,company,label,available,await readEvidence(db,task.id),matches.length<=1);
+  const hint=managerForCompany(task,company,label,available,await readEvidence(db,task.id),matches.length<=1);
+  return {...hint,confirmedCompanyId:company?.bitrix_deleted_at?null:confirmedCompanyId};
  }catch(error){
   if(error instanceof Error&&'status' in error)throw error;
   assert(!selectedCompanyId,503,'Не удалось проверить клиента в ОКБ. Выберите исполнителя или попробуйте позже.');

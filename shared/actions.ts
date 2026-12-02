@@ -10,6 +10,9 @@ export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
  return t.status!=='completed'&&u.id===t.creator_id&&(isSelfTask(t)||
   !scope?.onlySelfDirect&&!usesCreatorApproval(t,scope)&&!scope?.assigneeIds.includes(t.assignee_id));
 }
+export function completionBlockedByAcceptance(task:Pick<Task,'deadline'>,pending:boolean|undefined,now=new Date()){
+ return !!pending&&!(task.deadline&&Date.parse(task.deadline)<=+now);
+}
 export function activeTaskApproval(task:Task,approval:Approval){
  return task.status!=='completed'&&approval.task_id===task.id&&approval.state==='pending'&&!approval.canceled_at&&approval.task_version===task.version;
 }

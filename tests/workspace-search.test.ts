@@ -76,6 +76,26 @@ test('workspace search ranks visible task numbers and rejects unauthenticated an
  assert.equal((await search({q:'елка',from:'2026-11-26',to:'2026-11-25'},director)).status,400);
 });
 
+test('local task numbers are unique, open through the old identifier and aliases, and respect task access',async()=>{
+ const {createTask}=await import('../server/workflow.js');
+ const fields={title:'Проверка локального номера',description:'',price:100,assigneeId:anna.id,
+  deadline:null,plannedStart:null,plannedEnd:null,important:null,customerRisk:null,parentId:null};
+ const [first,second]=await Promise.all([createTask(director,fields),createTask(director,fields)]);
+ const detail=(actor:User,id:string)=>fetch(base+'/api/tasks/'+encodeURIComponent(id),{headers:{Cookie:cookies.get(actor.id)!}});
+ const one=(await (await detail(anna,first.id)).json()).task;
+ const two=(await (await detail(anna,second.id)).json()).task;
+ assert.match(one.local_number,/^\d+$/);assert.notEqual(one.local_number,two.local_number);
+ const number='R'+one.local_number;
+ const byNumber=await detail(anna,'р'+one.local_number);
+ assert.equal(byNumber.status,200);assert.equal((await byNumber.json()).task.id,first.id);
+ assert.equal((await detail(ivan,number)).status,404);
+ assert.deepEqual((await search({q:'#'+number,kind:'task'},anna)).data.hits.map(hit=>hit.id),[first.id]);
+ const {botView}=await import('../server/bot.js');
+ assert.equal((await botView(anna,'fixture-number',{op:'task',id:number})).copyTaskNumber,number);
+ const linked=(await (await detail(anna,ownId)).json()).task;
+ assert.equal((await (await detail(anna,'R'+linked.local_number)).json()).task.bitrix_id,'81020');
+});
+
 test('comments and client results follow task and account scope without exposing unrelated records',async()=>{
  const comments=(await search({q:'образцы продукции',kind:'comment'},anna)).data.hits;
  assert.deepEqual(comments.map(hit=>[hit.id,hit.taskId]),[['local:'+ownComment,ownId]]);

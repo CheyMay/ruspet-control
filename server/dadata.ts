@@ -1,6 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {assert,AppError} from './domain.js';
-import {listCompanies} from './okb.js';
+import {companiesByTaxId} from './okb.js';
 import type {User} from '../shared/types.js';
 
 export const dadataConfigured=()=>!!(process.env.DADATA_API_KEY_FILE||process.env.DADATA_API_KEY);
@@ -25,9 +25,10 @@ export async function suggestCompanies(actor:User,query:string){
   });
   if(!response.ok)throw new AppError(502,'DaData недоступна. Проверьте настройку и лимит или заполните реквизиты вручную.');
   const result=await response.json() as {suggestions?:RegistryEntry[]};
-  const companies=await listCompanies(actor,query);
+  const matches=(result.suggestions??[]).filter(item=>item.value&&item.data?.inn&&(query.includes('/')||item.data.branch_type!=='BRANCH'));
+  const companies=await companiesByTaxId(actor,matches.map(item=>item.data!.inn!));
   const byInn=new Map(companies.map(company=>[company.tax_id,company.id]));
-  return (result.suggestions??[]).filter(item=>item.value&&item.data?.inn&&(query.includes('/')||item.data.branch_type!=='BRANCH')).map(({value,data})=>({
+  return matches.map(({value,data})=>({
    name:value!,taxId:data!.inn!,kpp:data!.kpp??null,ogrn:data!.ogrn??null,legalAddress:data!.address?.unrestricted_value??data!.address?.value??null,
    registryStatus:data!.state?.status??null,branch:data!.branch_type==='BRANCH',existingId:byInn.get(data!.inn!)??null
   }));

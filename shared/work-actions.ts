@@ -1,4 +1,4 @@
-import {activeTaskApproval,approvalTurn,canComplete,canForwardDeadlineToBranch,canReview} from './actions.js';
+import {activeTaskApproval,approvalTurn,canComplete,canForwardDeadlineToBranch,canReview,completionBlockedByAcceptance} from './actions.js';
 import {branchApprovalLead,branchCovers} from './branches.js';
 import type {WorkTask} from './work-queue.js';
 import type {Bootstrap} from './types.js';
@@ -11,7 +11,8 @@ export function quickWorkActions(data:Bootstrap,item:WorkTask){
  const manage=['admin','director','sales_head'].includes(user.role)||user.role==='branch_manager'&&
   (!!user.company_branch_access||branchCovers(user.branch_id,task.branch_id));
  const request=own||task.creator_id===user.id||manage;
- const finish=!blocked&&task.status==='active'&&!item.needsAcceptance&&!(data.pendingAssignmentIds??[]).includes(task.id)&&
+ const pendingAcceptance=item.needsAcceptance||task.assignment_pending||data.pendingAssignmentIds?.includes(task.id);
+ const finish=!blocked&&task.status==='active'&&!completionBlockedByAcceptance(task,pendingAcceptance,new Date(data.serverTime))&&
   approval?.type!=='completion'&&(own||canComplete(user,task,data.approvalScope))?
   canComplete(user,task,data.approvalScope)?'complete' as const:'submit' as const:null;
  const turn=approval&&approvalTurn(approval);

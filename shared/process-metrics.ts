@@ -85,7 +85,7 @@ function matches(task:Task,filter:TaskFilter,now:Date){
 export function measureTasks(tasks:Task[],config:MetricConfig,now:Date){
  const matched=tasks.filter(task=>config.filters.every(filter=>matches(task,filter,now)));
  const value=config.metric==='count'?matched.length:config.metric==='price'?
-  Math.round(matched.reduce((sum,task)=>sum+(taskPrice(task)??0)*100,0))/100:
+  Math.round(matched.filter(task=>!task.delegated_from_id).reduce((sum,task)=>sum+(taskPrice(task)??0)*100,0))/100:
   matched.reduce((sum,task)=>sum+task.transfer_count,0);
  return {value,matched};
 }

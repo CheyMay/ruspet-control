@@ -5,7 +5,7 @@ export type VoiceKind='create_task'|'comment'|'submit'|'deadline'|'accept'|'retu
 export type VoiceIntent={id?:string;lookup?:string;kind:VoiceKind;values:Record<string,string>};
 
 const taskPrefix=String.raw`(?:(?:к|по|для|в|у)\s+)?(?:(?:эту|этой)\s+)?(?:задач[ауеиё]\s*)?(?:номер\s*)?[#№]?\s*`;
-const idPattern=String.raw`(L[-– ]?[0-9a-f]{8}|\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,18})`;
+const idPattern=String.raw`(L[-– ]?[0-9a-f]{8}|[RР][ ]?\d{1,18}|\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,18})`;
 const taskId=new RegExp('^'+taskPrefix+idPattern+'(?=$|[\\s,.;:—–-])','iu');
 const months='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
 const weekdays=['понедельник','вторник','сред','четверг','пятниц','суббот','воскресень'];

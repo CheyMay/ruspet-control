@@ -1,16 +1,16 @@
 import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
 import {PilotMonitoring} from './PilotMonitoring.js';
-import {TaskId,TaskReferences} from './TaskId.js';
+import {TaskId,TaskNumbers,TaskReferences} from './TaskId.js';
 import {branchApprovalLead} from '../shared/branches.js';
 import {StaffOnboarding} from './StaffOnboarding.js';
 import {BitrixArchiveStatus} from './BitrixArchiveStatus.js';
 import {PilotReadiness} from './PilotReadiness.js';
-import {TaskBranchReview,TaskCardFields,TaskEditPanel} from './TaskCardSections.js';
+import {approvalResult,submissionState,TaskBranchReview,TaskCardDisclosure,TaskCardFields,TaskEditPanel,TaskSubmissionRecord,TaskWorkflowSummary} from './TaskCardSections.js';
 import {roleLabels as roles} from './employee-roles.js';
 import {DelegationInbox,OrgWorkspace} from './OrgWorkspace.js';
 import {TaskDelegation} from './TaskDelegation.js';
-import {taskNumber} from '../shared/task-number.js';
-import {taskRequiresResult} from '../shared/queues.js';
+import {normalizeTaskNumber,taskNumber,taskNumberAliases} from '../shared/task-number.js';
+import {taskCode,taskRequiresResult} from '../shared/queues.js';
 import {ProductCatalog} from './Crm.js';
 import {ClientNotes} from './ClientNotes.js';
 import {pushSectionStep} from './section-history.js';
@@ -77,7 +77,7 @@ import {approvalChangeLines} from '../shared/approval-changes.js';
 import { CompleteTaskDialog,ReviewActions,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
 import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
-import {activeTaskApproval,approvalTurn,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,approvalTurn,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import { History as TaskHistory } from './History.js';
 import { Operations } from './Operations.js';
 import {api,ApiError,loadWorkspace,viewAs} from './api.js';
@@ -153,6 +153,7 @@ export function App(){
  const [okbCompany,setOkbCompany]=useState<string|null>(null);
  const refreshGeneration=useRef(0),detailGeneration=useRef(0),toastTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const taskOpener=useRef<HTMLElement|null>(null),drawerClose=useRef<HTMLButtonElement>(null);
+ const taskCardBody=useRef<HTMLDivElement>(null);
  const snapshot=useRef<Awaited<ReturnType<typeof loadWorkspace>>|undefined>(undefined);
  const pendingWrites=useRef(new Map<string,string>());
  const writeRunning=useRef(false);
@@ -178,10 +179,11 @@ export function App(){
  async function refreshDetail(id:string){
   const generation=detailGeneration.current;
   const next=await api<TaskDetail>('/tasks/'+encodeURIComponent(id),'GET',undefined,{timeout:10000});
-  if(generation===detailGeneration.current){setDetail(next);setDetailError('');}
+  if(generation===detailGeneration.current){setDetail(next);setSelected(next.task.id);setDetailError('');}
  }
  async function openTask(id:string,tab='info',track=true,discussionKey?:string){
-  const task=data?.tasks.find(t=>t.bitrix_id===id)??data?.tasks.find(t=>t.id===id);
+  const number=normalizeTaskNumber(id);
+  const task=data?.tasks.find(t=>t.bitrix_id===number)??data?.tasks.find(t=>taskNumberAliases(t).includes(number));
   if(task)id=task.id;
   if(!selected&&document.activeElement instanceof HTMLElement)taskOpener.current=document.activeElement;
   const generation=++detailGeneration.current;
@@ -189,7 +191,7 @@ export function App(){
   if(track&&id!==selected){
    const url=new URL(location.href);
    const target=new URLSearchParams({task:task?taskNumber(task):id});
-   if(tab==='discussion')target.set('tab',tab);
+   if(tab!=='info')target.set('tab',tab);
    if(discussionKey)target.set('message',discussionKey);
    url.hash=target.toString();
    const previous=history.state;
@@ -212,6 +214,22 @@ export function App(){
    taskOpener.current=null;
   }
  },[selected]);
+ function revealTaskSection(section:string){
+  const body=taskCardBody.current;
+  if(!body)return;
+  const target=[...body.querySelectorAll<HTMLElement>('[data-task-section]')].find(item=>item.dataset.taskSection===section);
+  if(!target){if(section==='info')body.scrollTop=0;return;}
+  if(target instanceof HTMLDetailsElement)target.open=true;
+  body.scrollTop+=target.getBoundingClientRect().top-body.getBoundingClientRect().top-12;
+  const focus=section==='result-review'?target.querySelector<HTMLElement>('textarea'):
+   target instanceof HTMLDetailsElement?target.querySelector<HTMLElement>('summary'):target;
+  (focus??target).focus({preventScroll:true});
+ }
+ function showTaskSection(section:string){
+  if(drawerTab===section)revealTaskSection(section);
+  else setDrawerTab(section);
+ }
+ useLayoutEffect(()=>{revealTaskSection(drawerTab);},[drawerTab,detail?.task.id]);
  async function login(id:string){refreshGeneration.current++;setBusy(true);setError('');try{await api('/demo/login','POST',{userId:id});closeTask(false);setEditor(null);setTablePage(0);setSearch('');setLinkedIds(null);setWorkDay(null);setProcessDraft(null);setOkbCompany(null);pendingWrites.current.clear();snapshot.current=undefined;await refresh();showToast('Пользователь переключён. Права доступа применены.');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function logout(){
   setBusy(true);
@@ -390,7 +408,7 @@ export function App(){
  const drawer=new URLSearchParams(location.hash.slice(1));
  const taskId=drawer.get('task')??q.get('task');
  clearTask();setEditor(null);setCompletingTask(null);setBoardMove(null);setMobileMenu(false);
- if(taskId)void openTask(taskId,(drawer.get('tab')??q.get('taskTab'))==='discussion'?'discussion':'info',false,drawer.get('message')??q.get('message')??undefined);
+ if(taskId)void openTask(taskId,drawer.get('tab')??q.get('taskTab')??'info',false,drawer.get('message')??q.get('message')??undefined);
  if(sameSection)return;
  if(!next){setPage('overview');return;}
  if(next==='owner-work-log'&&data.user.root_access&&!viewingEmployee){setSettingsTarget('owner-work-log');setPage('settings');return;}
@@ -490,6 +508,8 @@ export function App(){
    <tbody>{rows.map(t=>{
     const approval=data!.approvals.find(a=>activeTaskApproval(t,a));
     const next=taskNextAction(t,approval,data!.approvalScope);
+    const pendingAcceptance=t.assignment_pending||data!.pendingAssignmentIds?.includes(t.id);
+    const blockedByAcceptance=completionBlockedByAcceptance(t,pendingAcceptance,now);
     return <tr key={t.id}>
     <td>{bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <span className="task-id"><TaskId number={taskNumber(t)}/> <span>{t.code}</span></span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</td>
@@ -505,10 +525,11 @@ export function App(){
      {!viewingEmployee&&!t.workspace_read_only&&t.assignee_id===data!.user.id&&t.assignment_pending&&<button type="button" className="button secondary" onClick={()=>void openTask(t.id)}>Ознакомиться</button>}
      {!viewingEmployee&&!t.workspace_read_only&&t.status==='review'&&canReview(data!.user,t)&&approval?.type!=='deadline'&&(!approval?.clarification_requested_at||!!approval.clarification_answered_at)&&
       <button type="button" className="button primary" disabled={busy} onClick={()=>void act(`/tasks/${t.id}/review`,{action:'accept',comment:'',expectedVersion:t.version},'POST','Результат принят, задача завершена.')}>Принять результат</button>}
-     {!viewingEmployee&&!t.workspace_read_only&&canComplete(data!.user,t,data!.approvalScope)&&approval?.type!=='completion'&&!data!.pendingAssignmentIds?.includes(t.id)&&
+     {!viewingEmployee&&!t.workspace_read_only&&canComplete(data!.user,t,data!.approvalScope)&&approval?.type!=='completion'&&!blockedByAcceptance&&
       <button type="button" className="button secondary" disabled={busy} onClick={()=>{beginCompletion(t);}}>Завершить</button>}
-     {!viewingEmployee&&!t.workspace_read_only&&t.status==='active'&&approval?.type==='deadline'&&allowedRequest(data!.user,t)&&
-      !canComplete(data!.user,t,data!.approvalScope)&&!data!.pendingAssignmentIds?.includes(t.id)&&
+     {!viewingEmployee&&!t.workspace_read_only&&t.status==='active'&&approval?.type!=='completion'&&
+      (approval?.type==='deadline'||pendingAcceptance)&&allowedRequest(data!.user,t)&&
+      !canComplete(data!.user,t,data!.approvalScope)&&!blockedByAcceptance&&
       <button type="button" className="button secondary" disabled={busy} onClick={()=>void openTask(t.id,'result')}>Сдать результат</button>}
     </div></td>
    </tr>;})}</tbody>
@@ -565,7 +586,7 @@ export function App(){
   branches={[...new Set(data.tasks.map(task=>task.branch_id).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))}
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
  if(mobileView){
-  return <><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>{commandPanel}</>;
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>{commandPanel}</TaskNumbers>;
  }
  const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
  const creatorTaskViews=viewingEmployee||trainingStep?[]:data.creatorTaskViews??[];
@@ -596,7 +617,7 @@ export function App(){
  function moveBoardTask(task:Task,deadline?:string){
   if(canMoveBoardTask(task)){setError('');setBoardMove({id:task.id,deadline});}
  }
- const matchingTasks=scopedTasks.filter(t=>inEpic(t)&&(priceFilter==='all'||priceBand(t)===priceFilter)&&(branch==='all'||t.branch_id===branch)&&(currentScope==='mine'&&!linkedIds||!selectedOwners.size||selectedOwners.has(t.assignee_id))&&(!fromDate||!!t.deadline&&businessDay(t.deadline)>=fromDate)&&(!toDate||!!t.deadline&&businessDay(t.deadline)<=toDate)&&`${t.title} ${taskNumber(t)} ${t.id} ${userById(t.assignee_id)?.name}`.toLowerCase().includes(search.trim().replace(/^#\s*/,'').toLowerCase()));
+ const matchingTasks=scopedTasks.filter(t=>inEpic(t)&&(priceFilter==='all'||priceBand(t)===priceFilter)&&(branch==='all'||t.branch_id===branch)&&(currentScope==='mine'&&!linkedIds||!selectedOwners.size||selectedOwners.has(t.assignee_id))&&(!fromDate||!!t.deadline&&businessDay(t.deadline)>=fromDate)&&(!toDate||!!t.deadline&&businessDay(t.deadline)<=toDate)&&`${t.title} ${taskNumberAliases(t).join(' ')} ${userById(t.assignee_id)?.name}`.toLowerCase().includes(normalizeTaskNumber(search).toLowerCase()));
  const unaccepted=data.tasks.filter(task=>task.assignee_id===data.user.id&&task.assignment_pending).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
  const visible=filterTasks(matchingTasks).sort((a,b)=>(showPersonalAssignments?Number(b.assignee_id===data.user.id&&!!b.assignment_pending)-Number(a.assignee_id===data.user.id&&!!a.assignment_pending):0)||(sort==='price_desc'?(taskPrice(b)??-1)-(taskPrice(a)??-1):sort==='urgency'?Number(!!b.critical)-Number(!!a.critical)||Number(b.priority==='high')-Number(a.priority==='high')||(a.deadline||'9999').localeCompare(b.deadline||'9999'):sort==='work_priority'?compareWorkPlan(a,b,workDay||businessDay(now)):sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='transfers'?b.transfer_count-a.transfer_count:(a.deadline||'9999').localeCompare(b.deadline||'9999')));
  const myWork=workQueue(data),myActionCount=workCount(myWork);
@@ -605,9 +626,32 @@ export function App(){
  const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||t.status!=='completed').length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'К ознакомлению',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'completed',label:'Завершены'}];
  const cardReadOnly=viewingEmployee||!!detail?.task.workspace_read_only;
  const cardApproval=detail?.approvals.find(a=>activeTaskApproval(detail.task,a));
- const cardCanComplete=!!detail&&!cardReadOnly&&cardApproval?.type!=='completion'&&!detail.personalPlan?.needsAcceptance&&canComplete(data.user,detail.task,detail.approvalScope);
- const cardCanSubmit=!!detail&&!cardReadOnly&&!cardCanComplete&&!detail.personalPlan?.needsAcceptance&&
+ const cardBlockedByAcceptance=!!detail&&completionBlockedByAcceptance(detail.task,detail.personalPlan?.needsAcceptance,now);
+ const cardCanComplete=!!detail&&!cardReadOnly&&cardApproval?.type!=='completion'&&!cardBlockedByAcceptance&&canComplete(data.user,detail.task,detail.approvalScope);
+ const cardCanSubmit=!!detail&&!cardReadOnly&&!cardCanComplete&&!cardBlockedByAcceptance&&
   cardApproval?.type!=='completion'&&detail.task.status==='active'&&allowedRequest(data.user,detail.task);
+ const cardTab=drawerTab==='result-review'?'result':drawerTab==='edit-approval'?'approvals':
+  ['result','approvals','discussion','history'].includes(drawerTab)?drawerTab:'info';
+ const cardApprovalTurn=cardApproval?approvalTurn(cardApproval):null;
+ const cardCanDecide=!!cardApprovalTurn&&!cardReadOnly&&cardApprovalTurn.userId===data.user.id&&
+  (cardApprovalTurn.clarification||!cardApproval?.task_change?.routeIssue);
+ const cardCanReview=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status==='review'&&canReview(data.user,detail.task,detail.approvalScope);
+ const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status!=='completed'&&allowedRequest(data.user,detail.task);
+ const cardCommentCount=detail?detail.comments.length+detail.bitrixCommentCount:0;
+ const resultFromApproval=detail?approvalResult(detail):undefined;
+ const latestSubmission=resultFromApproval?undefined:detail?.submissions[0];
+ const earlierSubmissions=detail?.submissions.slice(latestSubmission?1:0)??[];
+ const displayedApproval=cardApproval??detail?.approvals[0];
+ const earlierApprovals=detail?.approvals.filter(approval=>approval.id!==displayedApproval?.id)??[];
+ let cardAction:{label:string;run:()=>void}|undefined;
+ if(detail&&!cardReadOnly){
+  if(cardCanDecide)cardAction={label:cardTab==='approvals'?'К текущему запросу':cardApprovalTurn?.clarification?'Ответить на уточнение':'Рассмотреть запрос',run:()=>showTaskSection('approvals')};
+  else if(detail.editAccess.canDecide)cardAction={label:cardTab==='approvals'?'К запросу на правку':'Рассмотреть правку',run:()=>showTaskSection('edit-approval')};
+  else if(cardBlockedByAcceptance)cardAction={label:'Ознакомиться',run:()=>showTaskSection('plan')};
+  else if(cardCanReview)cardAction={label:'Принять результат',run:()=>beginCompletion(detail.task,'accept')};
+  else if(cardCanComplete)cardAction={label:'Завершить задачу',run:()=>beginCompletion(detail.task,'complete')};
+  else if(cardCanSubmit)cardAction={label:detail.submissions[0]?.state==='returned'?'Сдать доработку':'Сдать результат',run:()=>beginCompletion(detail.task,'submit')};
+ }
  const title=page==='guide'?'Гайд':page==='notifications'?'Уведомления':nav.find(n=>n.id===page)?.label;
  const canEditLabels=!!data.user.root_access&&!viewingEmployee;
  const labelText=(key:WorkspaceLabelKey,fallback:string)=>workspaceLabels[key]??fallback;
@@ -634,7 +678,7 @@ export function App(){
   setTour({steps,index:0,taskId});showTourStep(steps[0],taskId);
  }
  function openGuide(){go('guide');}
- return <div className="app">
+ return <TaskNumbers tasks={data.tasks} current={detail?.task}><div className="app">
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}</nav></aside>
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button><button type="button" className="button secondary guide-entry" onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={17}/> Гайд</button>{!viewingEmployee&&data.user.root_access&&<MeetingsButton/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button><div className="user-switch"><Avatar user={data.user}/>{demo?<div><label htmlFor="persona">Демонстрационная роль</label><select id="persona" value={data.user.id} disabled={busy} onChange={e=>void login(e.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></div>:<div><strong>{data.user.name}</strong><small>{data.user.root_access?'Владелец · root':data.user.position.trim()||roles[data.user.role]}</small></div>}{!demo&&!viewingEmployee&&<button className="text-button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div></div></header>
   <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Правила контроля, маршруты и состояние подключений.',notifications:'Уведомления по задачам, проверкам и решениям.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{titleEditButton}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
@@ -736,17 +780,15 @@ export function App(){
    ]:[])
   ]}/>}
   <footer className="main-footer"><span>РУСПЭТ · Контроль и согласование задач</span></footer></main></div>
-  {selected&&<div className="drawer-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeTask();}}>
+  {selected&&<div className="drawer-backdrop task-card-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeTask();}}>
    <div className="drawer task-card" role="dialog" aria-modal="true" aria-label="Карточка задачи">
-    <div className="drawer-top"><span>ЗАДАЧА <TaskId number={detail?taskNumber(detail.task):taskNumber(data.tasks.find(task=>task.id===selected)??{id:selected})}/></span>
+    <div className="drawer-top">
+     <div className="task-card-identity"><TaskId number={detail?taskNumber(detail.task):selected}/>
+      {detail&&<Badge state={taskState(detail.task)}>{taskState(detail.task)==='overdue'?'Просрочена':undefined}</Badge>}
+     </div>
      <div className="task-card-toolbar">
-      {detail&&!cardReadOnly&&<>
-       {detail.editAccess.canEdit?<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditor({task:detail.task})}><Pencil size={15}/>Редактировать</button>:
-        (detail.editAccess.canRequest||detail.editAccess.request)&&<button type="button" className="button secondary" onClick={()=>setDrawerTab('approvals')}>
-         {detail.editAccess.request?.state==='pending'?'К запросу правки':'Запросить редактирование'}
-        </button>}
-      </>}
-      {cardCanComplete&&<button type="button" className="button primary" disabled={busy} onClick={()=>{beginCompletion(detail!.task);}}>Завершить задачу</button>}
+      {detail?.editAccess.canEdit&&!cardReadOnly&&<button type="button" className="button secondary" aria-label="Редактировать задачу" disabled={busy}
+       onClick={()=>setEditor({task:detail.task})}><Pencil size={16}/><span className="task-card-edit-label">Редактировать</span></button>}
       <details key={selected} className="task-card-more" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{
        if(e.key!=='Escape'||!e.currentTarget.open)return;
        e.stopPropagation();e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();
@@ -756,6 +798,10 @@ export function App(){
         if(e.target instanceof Element&&e.target.closest('button'))e.currentTarget.parentElement?.removeAttribute('open');
        }}>
         {detail&&!cardReadOnly&&<>
+         {!detail.editAccess.canEdit&&(detail.editAccess.canRequest||detail.editAccess.request)&&
+          <button type="button" onClick={()=>showTaskSection('approvals')}><Pencil size={15}/>{detail.editAccess.request?.state==='pending'?'Запрос на правку':'Запросить правку'}</button>}
+         <button type="button" onClick={()=>showTaskSection('links')}><Link size={15}/>Связи и напоминания</button>
+         {detail.task.creator_id===data.user.id&&<button type="button" onClick={()=>showTaskSection('branch-notice')}><Bell size={15}/>Уведомить рукфила</button>}
          <button type="button" disabled={busy} onClick={()=>setEditor({task:null,copyOf:detail.task})}><Copy size={15}/>Создать копию</button>
          <button type="button" disabled={busy} onClick={()=>setEditor({task:null,parent:detail.task})}>＋ Создать подзадачу</button>
          {detail.approvalWatch?.canChange&&detail.task.status!=='completed'&&(detail.approvalWatch.byCode?
@@ -775,96 +821,45 @@ export function App(){
      </div>
     </div>
     {detail?<><div className="drawer-heading">
-     <Badge state={taskState(detail.task)}>{taskState(detail.task)==='overdue'?'Просрочена':undefined}</Badge>
      <h2>{detail.task.title}</h2>
-     <p>{[detail.task.branch_id,detail.task.code].filter(Boolean).join(' · ')}</p>
-     <TaskMeta task={detail.task}/>
+     <p>{[detail.task.branch_id,taskCode(detail.task.title).valid?detail.task.code:''].filter(Boolean).join(' · ')}</p>
      {detail.task.workspace_read_only&&<p className="muted">Просмотр задачи</p>}
      {detail.bitrixExchangeState&&<p className="muted task-exchange-state">{['blocked','uncertain'].includes(detail.bitrixExchangeState)?'Изменение в РУСПЭТ сохранено. Передача в Битрикс24 требует проверки.':detail.bitrixExchangeState==='failed'?'Изменение в РУСПЭТ сохранено. Битрикс24 пока не подтвердил передачу.':'Изменение в РУСПЭТ сохранено и ожидает передачи в Битрикс24.'}</p>}
      {(detail.task.priority==='high'||detail.task.critical)&&<div className="task-flags">{detail.task.priority==='high'&&<Badge state="pending">Высокий приоритет</Badge>}{detail.task.critical&&<Badge state="overdue">Критичная</Badge>}</div>}
     </div>
-    {detail.approvalProgress&&drawerTab!=='approvals'&&<section className="task-approval-progress" aria-label="Текущий этап согласования">
-     <GitPullRequest size={18} aria-hidden="true"/>
-     <div role="status">
-      <strong>На согласовании · {detail.approvalProgress.type==='deadline'?'перенос крайнего срока':'закрытие задачи'}</strong>
-      <p>Этап {detail.approvalProgress.step} из {detail.approvalProgress.total} · {detail.approvalProgress.label}
-       {detail.approvalProgress.approver&&<> · <b>{detail.approvalProgress.approver}</b></>}</p>
-      {detail.approvalProgress.clarificationBy
-       ?<p>Нужен ответ на уточнение · <b>{detail.approvalProgress.clarificationBy}</b></p>
-       :detail.approvalProgress.deferredUntil&&Date.parse(detail.approvalProgress.deferredUntil)>now.getTime()&&
-        <p>Решение отложено до {date(detail.approvalProgress.deferredUntil,true)}</p>}
-     </div>
-     <button type="button" className="text-button" onClick={()=>setDrawerTab('approvals')}>К согласованию</button>
-    </section>}
-    <Tabs value={drawerTab} onChange={setDrawerTab} items={[
-     {id:'info',label:'Обзор'},{id:'result',label:'Результат',count:detail.submissions.length||undefined},
-     {id:'fields',label:'Поля'},{id:'discussion',label:'Обсуждение',count:detail.comments.length+detail.bitrixCommentCount||undefined},
+    <Tabs value={cardTab} onChange={showTaskSection} items={[
+     {id:'info',label:'Задача'},
+     {id:'result',label:'Результат',count:detail.submissions.length+Number(!!resultFromApproval)||undefined},
      {id:'approvals',label:'Согласования',count:detail.approvals.length+(detail.editAccess.request?.state==='pending'?1:0)||undefined},
-     {id:'links',label:'Связи и напоминания'},{id:'history',label:'История'}
+     {id:'discussion',label:'Комментарии',count:cardCommentCount||undefined},
+     {id:'history',label:'История'}
     ]}/>
-    <div className="drawer-body" key={drawerTab} data-tab={drawerTab} role="tabpanel">
+    <div className="drawer-body" ref={taskCardBody} key={cardTab} data-tab={cardTab} role="tabpanel">
     {error&&<div className="alert error" role="alert">{error}</div>}
-    {drawerTab==='info'&&!cardReadOnly&&detail.personalPlan?.needsAcceptance&&<PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}
-     deadlineAction={cardApproval?{label:'К согласованию',run:()=>setDrawerTab('approvals')}:allowedRequest(data.user,detail.task)?{label:'Предложить новый срок',run:()=>setRequestType('deadline')}:undefined}/>}
-    {drawerTab==='info'&&<div className="task-card-overview">
-     <div>
-      {detail.editAccess.canDecide&&!cardReadOnly&&<section className="task-card-section">
-       <h3>Исполнитель просит разрешение на редактирование</h3>
-       <button type="button" className="button primary" onClick={()=>setDrawerTab('approvals')}>Рассмотреть запрос</button>
-      </section>}
-      {!cardReadOnly&&detail.task.creator_id===data.user.id&&<details className="task-card-section">
-       <summary>Уведомить рукфила</summary>
-       <form onSubmit={async e=>{
-        e.preventDefault();
-        const form=e.currentTarget,note=String(new FormData(form).get('note')??'');
-        try {
-         const result=await api<{sent:boolean;recipient:string}>('/tasks/'+encodeURIComponent(detail.task.id)+'/notify-branch-lead','POST',{note,expectedVersion:detail.task.version});
-         setToast(result.sent?'Уведомление отправлено · '+result.recipient:'Руководитель уже уведомлён · '+result.recipient);
-         form.reset();
-        }catch(error){setError((error as Error).message);}
-       }}><label>Что посмотреть<textarea name="note" rows={2} maxLength={500}/></label>
-        <button type="submit" className="button secondary">Отправить руководителю филиала</button>
-       </form>
-      </details>}
-      <section className="task-card-section"><h3>Описание задачи</h3>
-       <p className="description">{detail.task.description||'Описание задачи не заполнено.'}</p>
-      </section>
-      {data.findings.some(f=>f.task_id===selected)&&<div className="findings-box">
-       <h3><AlertCircle size={17}/>Требует внимания</h3>
-       {data.findings.filter(f=>f.task_id===selected).map(f=><p key={f.id}>{f.message}</p>)}
-      </div>}
-     </div>
-     <aside>
-      {!cardReadOnly&&detail.personalPlan&&!detail.personalPlan.needsAcceptance&&(detail.task.status==='active'||detail.personalPlan.plannedAt)&&<PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}/>}
-      <section className="task-card-section"><h3>Ответственные и срок</h3>
-       <div className="task-facts">
-        <div><span>Исполнитель</span><div className="person"><Avatar small user={userById(detail.task.assignee_id)}/><strong>{userById(detail.task.assignee_id)?.name??detail.participants?.find(person=>person.id===detail.task.assignee_id)?.name}</strong></div></div>
-        <div><span>Постановщик</span><strong>{userById(detail.task.creator_id)?.name??detail.participants?.find(person=>person.id===detail.task.creator_id)?.name}</strong></div>
-        {detail.assignmentReceipt&&(!detail.personalPlan||cardReadOnly)&&<div><span>Ознакомление</span><strong>{detail.assignmentReceipt.state==='accepted'?'Ознакомление подтверждено':'Ждёт ознакомления исполнителя'}</strong></div>}
-        <div><span>Крайний срок</span><strong className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</strong></div>
-        <div><span>Цена задачи</span><strong>{formatPrice(detail.task)}</strong><small>{priceLabels[priceBand(detail.task)]}</small>{!cardReadOnly&&canEditTaskPrice(data.user,detail.task)&&<TaskPriceEditor key={detail.task.id+':'+detail.task.version} task={detail.task} busy={busy} act={act}/>}</div>
-       </div>
-       <div className="task-card-buttons">
-        {!cardApproval&&!cardReadOnly&&detail.task.status!=='completed'&&allowedRequest(data.user,detail.task)&&
-         <button type="button" disabled={busy} className="button secondary" onClick={()=>setRequestType('deadline')}><CalendarDays size={15}/>Предложить новый срок</button>}
-        {!cardApproval&&detail.task.status==='review'&&<button type="button" className="button primary" onClick={()=>setDrawerTab('result')}>К приёмке</button>}
-        {cardCanSubmit&&
-         <button type="button" className="button secondary" onClick={()=>setDrawerTab('result')}>Сдать результат</button>}
-       </div>
-      </section>
-      <section className="task-card-section"><h3>Изменения и возвраты</h3>
-       <dl className="task-card-fields">
-        <div><dt>Переносов срока</dt><dd>{detail.task.transfer_count}</dd></div>
-        <div><dt>Отказов в согласовании</dt><dd>{detail.approvals.filter(a=>a.state==='rejected').length}</dd></div>
-        <div><dt>Возвратов с приёмки</dt><dd>{detail.submissions.filter(s=>s.state==='returned').length}</dd></div>
-       </dl>
-      </section>
-     </aside>
-    </div>}
-    {drawerTab==='fields'&&<>{!cardReadOnly&&['admin','director','sales_head'].includes(data.user.role)&&detail.task.branch_id===unassignedBranch&&
-     <TaskBranchReview key={detail.task.id} task={detail.task} users={data.users} busy={busy} act={act}/>}
-     <TaskCardFields task={detail.task} showPlanning={!!data.rules.showPlanning} date={date}/></>}
-    {drawerTab==='links'&&<section className="task-card-section">
+    {cardTab==='info'&&<>
+     <dl className="task-card-summary">
+      <div><dt>Крайний срок</dt><dd className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</dd></div>
+      <div><dt>Исполнитель</dt><dd>{userById(detail.task.assignee_id)?.name??detail.participants?.find(person=>person.id===detail.task.assignee_id)?.name??'—'}</dd></div>
+      <div><dt>Постановщик</dt><dd>{userById(detail.task.creator_id)?.name??detail.participants?.find(person=>person.id===detail.task.creator_id)?.name??'—'}</dd></div>
+      <div><dt>Цена</dt><dd>{formatPrice(detail.task)}</dd><small>{priceLabels[priceBand(detail.task)]}</small></div>
+     </dl>
+     <div className="task-card-overview">
+      <TaskWorkflowSummary detail={detail} activeApproval={cardApproval} result={resultFromApproval??detail.submissions[0]} readOnly={cardReadOnly} name={id=>userById(id)?.name}
+       date={date} now={now} open={showTaskSection}/>
+      <div className="task-overview-main">
+      <TaskMeta task={detail.task}/>
+     {detail.assignmentReceipt&&(!detail.personalPlan||cardReadOnly)&&<p className="task-card-receipt muted">{detail.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Ждёт ознакомления исполнителя'}</p>}
+     {detail.task.description&&<section className="task-card-section task-card-description"><h3>Описание</h3><p className="description">{detail.task.description}</p></section>}
+     {data.findings.some(f=>f.task_id===selected)&&<div className="findings-box">
+      <h3><AlertCircle size={17}/>Замечания по задаче</h3>
+      {data.findings.filter(f=>f.task_id===selected).map(f=><p key={f.id}>{f.message}</p>)}
+     </div>}
+     {!cardReadOnly&&detail.personalPlan&&(detail.task.status==='active'||detail.personalPlan.plannedAt)&&<div data-task-section="plan" tabIndex={-1}>
+      <PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}
+       deadlineAction={cardApproval?{label:'К согласованию',run:()=>showTaskSection('approvals')}:cardCanMove?{label:'Предложить новый срок',run:()=>setRequestType('deadline')}:undefined}/>
+     </div>}
+     <TaskCardDisclosure section="links" label="Связи, поручения и напоминания">
+       <div className="task-card-links">
      {!cardReadOnly&&detail.task.company_id&&canUseOkb(data.user)&&<CompanyReference key={detail.task.company_id} id={detail.task.company_id} open={id=>{go('okb');setOkbCompany(id);}}/>}
      {!cardReadOnly&&detail.task.client_refs?.map(client=><ClientNotes key={detail.task.id+client.id} id={client.id} name={client.name} taskId={detail.task.id}/>)}
      {!cardReadOnly&&(data.user.role==='admin'||detail.task.creator_id===data.user.id)&&<TaskGroupPicker company canCreate={data.user.role==='admin'}
@@ -882,33 +877,107 @@ export function App(){
      {!detail.task.workspace_read_only&&<><TaskDelegation readOnly={cardReadOnly} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
       onCreated={()=>{void refreshDetail(detail.task.id).catch(e=>setError(e.message));void refresh().catch(()=>{});}}/>
      <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/></>}
-    </section>}
-    {drawerTab==='result'&&<>
-     {!cardReadOnly&&(!cardApproval||detail.task.status==='active'&&cardApproval.type==='deadline')&&(detail.personalPlan?.needsAcceptance?
-      <div className="task-card-section"><p>Перед сдачей результата подтвердите ознакомление и запланируйте время.</p><button type="button" className="button secondary" onClick={()=>setDrawerTab('info')}>К ознакомлению</button></div>:
-      <ReviewActions key={detail.task.id+detail.task.version} task={detail.task} user={data.user} scope={detail.approvalScope}
-       withdrawsDeadline={cardApproval?.type==='deadline'} busy={busy} act={act}/>)}
-     {detail.submissions.length?<section className="submission-history">{detail.submissions.map(s=><article key={s.id}>
-      <strong>{s.restored_from?'Приёмка восстановлена после отмены':s.automatic?'Автоматическая сдача после приёмки поручений':'Сдача №'+s.round} · {({review:'Ожидает приёмки',returned:'Возвращена',accepted:'Принята'})[s.state]}</strong>
-      <small>{userById(s.author_id)?.name} · {date(s.submitted_at,true)}</small><p>{s.result}</p>
-      {s.remark&&<blockquote><strong>{userById(s.reviewer_id||'')?.name}: </strong>{s.remark}</blockquote>}
-     </article>)}</section>:null}
-     <TaskResults key={selected} id={selected} linked={detail.bitrixLinked} hasLocal={!!detail.submissions.length}/>
+      </div>
+     </TaskCardDisclosure>
+     <TaskCardDisclosure section="fields" label="Дополнительные данные">
+       <section className="task-card-section">
+        <dl className="task-card-fields">
+         <div><dt>Переносов срока</dt><dd>{detail.task.transfer_count}</dd></div>
+         <div><dt>Отказов в согласовании</dt><dd>{detail.approvals.filter(a=>a.state==='rejected').length}</dd></div>
+         <div><dt>Возвратов с приёмки</dt><dd>{detail.submissions.filter(s=>s.state==='returned').length}</dd></div>
+         {detail.task.code&&<div><dt>Код задачи</dt><dd>{detail.task.code}</dd></div>}
+        </dl>
+        {!cardReadOnly&&canEditTaskPrice(data.user,detail.task)&&<TaskPriceEditor key={detail.task.id+':'+detail.task.version} task={detail.task} busy={busy} act={act}/>}
+       </section>
+       {!cardReadOnly&&['admin','director','sales_head'].includes(data.user.role)&&detail.task.branch_id===unassignedBranch&&
+     <TaskBranchReview key={detail.task.id} task={detail.task} users={data.users} busy={busy} act={act}/>}
+     <TaskCardFields task={detail.task} showPlanning={!!data.rules.showPlanning} date={date}/>
+      </TaskCardDisclosure>
+      {!cardReadOnly&&detail.task.creator_id===data.user.id&&<TaskCardDisclosure section="branch-notice" label="Уведомить рукфила">
+       <form onSubmit={async e=>{
+        e.preventDefault();
+        const form=e.currentTarget,note=String(new FormData(form).get('note')??'');
+        try {
+         const result=await api<{sent:boolean;recipient:string}>('/tasks/'+encodeURIComponent(detail.task.id)+'/notify-branch-lead','POST',{note,expectedVersion:detail.task.version});
+         setToast(result.sent?'Уведомление отправлено · '+result.recipient:'Руководитель уже уведомлён · '+result.recipient);
+         form.reset();
+        }catch(error){setError((error as Error).message);}
+       }}><label>Что посмотреть<textarea name="note" rows={2} maxLength={500}/></label>
+        <button type="submit" className="button secondary">Отправить руководителю филиала</button>
+       </form>
+      </TaskCardDisclosure>}
+      </div>
+     </div>
     </>}
+    {cardTab==='result'&&<section className="task-card-panel" data-task-section="result" tabIndex={-1} aria-label="Результат и приёмка">
+     <h3 className="task-card-panel-heading">Результат и приёмка</h3>
+     {resultFromApproval&&<section className="submission-history"><article>
+      <strong>Результат из запроса на закрытие · {submissionState[resultFromApproval.state]}</strong>
+      <small>{userById(resultFromApproval.author_id)?.name} · {date(resultFromApproval.submitted_at,true)}</small>
+      <p>{resultFromApproval.result}</p>
+      {resultFromApproval.remark&&<blockquote>{resultFromApproval.remark}</blockquote>}
+      <button type="button" className="text-button" onClick={()=>showTaskSection('approvals')}>К согласованию</button>
+     </article></section>}
+     {latestSubmission&&<section className="submission-history" aria-label="Последняя сдача">
+      <TaskSubmissionRecord submission={latestSubmission} name={id=>userById(id)?.name} date={date}/>
+     </section>}
+     <TaskResults key={selected} id={selected} linked={detail.bitrixLinked} hasLocal={!!resultFromApproval||!!detail.submissions.length}/>
+     {!cardReadOnly&&(!cardApproval||detail.task.status==='active'&&cardApproval.type==='deadline')&&(cardBlockedByAcceptance?
+      <div className="task-card-section"><p>Перед сдачей результата подтвердите ознакомление.</p><button type="button" className="button secondary" onClick={()=>showTaskSection('plan')}>К ознакомлению</button></div>:
+      (detail.task.status==='active'||drawerTab==='result-review')&&<div data-task-section="result-review" tabIndex={-1}>
+       <ReviewActions key={detail.task.id+detail.task.version} task={detail.task} user={data.user} scope={detail.approvalScope}
+        withdrawsDeadline={cardApproval?.type==='deadline'} busy={busy} act={act} onCancelReturn={()=>showTaskSection('result')}/>
+      </div>)}
+     {!!earlierSubmissions.length&&<section className="task-record-history" aria-label="Предыдущие сдачи">
+      <h4>Предыдущие сдачи <small>{earlierSubmissions.length}</small></h4>
+      {earlierSubmissions.map(submission=><TaskCardDisclosure key={submission.id} label={<>
+       <span className="task-record-label"><strong>Сдача №{submission.round}</strong><small>{date(submission.submitted_at,true)} МСК</small></span>
+       <span className="task-record-state">{submissionState[submission.state]}</span>
+      </>}>
+       <TaskSubmissionRecord submission={submission} name={id=>userById(id)?.name} date={date}/>
+      </TaskCardDisclosure>)}
+     </section>}
+    </section>}
+    {cardTab==='approvals'&&<section className="task-card-panel" data-task-section="approvals" tabIndex={-1} aria-label="Согласования задачи">
+     <h3 className="task-card-panel-heading">Согласования</h3>
+     {displayedApproval&&<TaskApprovalEntry a={displayedApproval} detail={detail} data={data} busy={busy} act={act} openTask={openTask}/>}
+     {!cardReadOnly&&<div data-task-section="edit-approval" tabIndex={-1}>
+      <TaskEditPanel key={selected} task={detail.task} access={detail.editAccess} users={data.users} busy={busy} act={act}/>
+     </div>}
+     {!!earlierApprovals.length&&<section className="task-record-history" aria-label="Прошлые запросы">
+      <h4>Прошлые запросы <small>{earlierApprovals.length}</small></h4>
+      {earlierApprovals.map(approval=><TaskCardDisclosure key={approval.id} label={<>
+       <span className="task-record-label"><strong>{approval.type==='deadline'?'Перенос крайнего срока':'Закрытие задачи'}</strong>
+        <small>{date(approval.created_at,true)} МСК{approval.proposed_deadline&&` · Предложено ${date(approval.proposed_deadline,true)}`}</small>
+       </span>
+       <Badge state={approval.canceled_at?'canceled':approval.state==='pending'?'stale':approval.state}/>
+      </>}>
+       <TaskApprovalEntry a={approval} detail={detail} data={data} busy={busy} act={act} openTask={openTask}/>
+      </TaskCardDisclosure>)}
+     </section>}
+     {!!detail.deadlineHistory?.length&&<DeadlineHistory items={detail.deadlineHistory} openDiscussion={()=>showTaskSection('discussion')}/>}
+     {!detail.approvals.length&&(cardReadOnly||!detail.editAccess.request&&!detail.editAccess.canRequest)&&<p className="muted">Запросов на согласование пока нет.</p>}
+    </section>}
   {drawerTab==='discussion'&&<><TaskDiscussion key={selected} id={selected} comments={detail.comments} users={data.users} focus={discussionFocus}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<form className="comment-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form),body=String(f.get('body')),approvalId=String(f.get('approvalId')||'')||undefined;if(await act(`/tasks/${selected}/comments`,{body,approvalId}))form.reset();}}>{detail.approvals.some(a=>!a.canceled_at)&&<label>К чему относится сообщение<select name="approvalId"><option value="">К задаче в целом</option>{detail.approvals.filter(a=>!a.canceled_at).map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}</select></label>}<label>Комментарий<textarea name="body" required maxLength={4000} placeholder="Добавьте уточнение или результат работы…"/></label><button className="button primary" disabled={busy}><Send size={15}/>Отправить</button></form>}</>}
   {drawerTab==='history'&&<>{!cardReadOnly&&<UndoAction taskId={selected} refreshKey={data.user.id+data.serverTime} busy={busy} act={act}/>}
    {!cardReadOnly&&data.user.role==='admin'&&data.user.staff_undo_access&&<StaffUndo key={selected} taskId={selected} refreshKey={data.serverTime} busy={busy} error={error} act={act}/>}
    <TaskHistory showPlanning={!!data.rules.showPlanning} events={detail.events} users={data.users}/>{!cardReadOnly&&data.user.role==='admin'&&<BitrixActivity key={selected} id={selected} kind="history"/>}{demo&&!cardReadOnly&&data.user.role==='admin'&&<div className="demo-action"><p>Проверка сохранения согласования при изменении задачи</p><button className="text-button" disabled={busy} onClick={()=>void act('/tasks/'+selected+'/mock-change',{expectedVersion:detail.task.version})}>Изменить описание в mock-источнике <ArrowUpRight size={14}/></button></div>}</>}
-  {drawerTab==='approvals'&&<>{!cardReadOnly&&<TaskEditPanel key={selected} task={detail.task} access={detail.editAccess} users={data.users} busy={busy} act={act}/>}<div className='task-card-approvals'>{detail.approvals.map(a=><div key={a.id}><ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask} taskDetail={detail} inDrawer/>{detail.decisions.filter(d=>d.approval_id===a.id&&d.decision!=='clarify').map(d=><div className="decision-record" key={d.id}>{d.retracted?<History size={14}/>:d.decision==='approve'?<Check size={14}/>:d.decision==='reject'?<X size={14}/>:<Clock3 size={14}/>} <div>{userById(d.actor_id)?.name} · {({approve:'Согласовал',reject:'Отказал',later:'Вернётся позже'} as Record<string,string>)[d.decision]}<small>{d.retracted?'Отменено · ':''}{date(d.created_at,true)}{d.comment&&` · ${d.comment}`}</small></div></div>)}</div>)}{!detail.approvals.length&&<Empty>Запросить перенос крайнего срока можно в обзоре.</Empty>}</div></>}
-    </div></>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
-  {requestType&&detail&&<RequestModal type={requestType} task={detail.task} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);setDrawerTab('approvals');}}}/>}
+    </div>
+    {(cardAction||cardCanMove||cardCanReview)&&<div className="task-card-actions" aria-label="Действия по задаче">
+     {cardAction&&<button type="button" className="button primary" disabled={busy} onClick={cardAction.run}>{cardAction.label}</button>}
+     {cardCanReview&&<button type="button" className="button secondary" disabled={busy} onClick={()=>showTaskSection('result-review')}>Вернуть с замечаниями</button>}
+     {cardCanMove&&<button type="button" className={'button '+(cardAction?'secondary':'primary')} disabled={busy}
+      onClick={()=>setRequestType('deadline')}><CalendarDays size={17}/>Перенести срок</button>}
+    </div>}
+    </>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
+  {requestType&&detail&&<RequestModal type={requestType} task={detail.task} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');}}}/>}
   {boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} min={data.rules.responseMinLength} busy={busy}
    error={error} close={()=>{setBoardMove(null);setError('');}} submit={async body=>{
     if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
    }}/>}
   {commandPanel}
   {editor&&<TaskEditor key={editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)} availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error} save={async(path,body,method,message)=>{const saved=await act(path,body,method,message,editor.copyOf||editor.parent?id=>void openTask(id):undefined);if(saved)void refreshGroups().catch(()=>{});return saved;}} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
-  {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} task={completingTask} users={data.users} busy={busy} error={error}
+  {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
    close={()=>setCompletingTask(null)} save={comment=>completionMode==='accept'&&completionApproval?
     act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
@@ -916,7 +985,7 @@ export function App(){
   {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
- </div>;
+ </div></TaskNumbers>;
 }
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const transferDate=(value:string|null)=>value?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}):'Без срока';
@@ -937,6 +1006,19 @@ function DeadlineHistory({items,openDiscussion}:{items:DeadlineTransfer[];openDi
   {items.length>0&&<button type="button" className="text-button approval-history-discussion" onClick={openDiscussion}>Открыть обсуждение</button>}
  </aside>;
 }
+function TaskApprovalEntry({a,detail,data,busy,act,openTask}:{
+ a:Approval;detail:TaskDetail;data:Bootstrap;busy:boolean;act:Act;openTask:(id:string,tab?:string)=>Promise<void>;
+}){
+ return <div className="task-approval-entry">
+  <ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask} taskDetail={detail} inDrawer/>
+  {detail.decisions.filter(decision=>decision.approval_id===a.id&&decision.decision!=='clarify').map(decision=><div className="decision-record" key={decision.id}>
+   {decision.retracted?<History size={14}/>:decision.decision==='approve'?<Check size={14}/>:decision.decision==='reject'?<X size={14}/>:<Clock3 size={14}/>}
+   <div>{data.users.find(user=>user.id===decision.actor_id)?.name} · {({approve:'Согласовал',reject:'Отказал',later:'Вернётся позже'} as Record<string,string>)[decision.decision]}
+    <small>{decision.retracted?'Отменено · ':''}{date(decision.created_at,true)}{decision.comment&&` · ${decision.comment}`}</small>
+   </div>
+  </div>)}
+ </div>;
+}
 const moscowDateInput=(value:string)=>new Date(Date.parse(value)+3*3600000).toISOString().slice(0,16);
 function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  a:Approval;data:Bootstrap;busy:boolean;act:Act;openTask:(id:string,tab?:string)=>Promise<void>;inDrawer?:boolean;taskDetail?:TaskDetail;
@@ -949,11 +1031,13 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  const turn=approvalTurn(a);
  const actor=data.users.find(u=>u.id===a.route[a.current_step]?.userId);
  const nextPerson=data.users.find(u=>u.id===turn.userId)?.name;
+ const requester=data.users.find(u=>u.id===a.requester_id)?.name;
  const waiting=turn.clarification;
  const discussion=(taskDetail?.comments??data.approvalComments??[]).filter(c=>c.approval_id===a.id);
  const resultReview=a.type==='completion'&&task?.status==='review';
  const change=a.task_change;
  const active=!!task&&activeTaskApproval(task,a);
+ const shownState=a.canceled_at?'canceled':a.state==='pending'&&!active?'stale':a.state;
  const canDecide=active&&!task?.workspace_read_only&&!change?.routeIssue&&actor?.id===data.user.id&&!waiting;
  const canAnswer=active&&!task?.workspace_read_only&&waiting&&a.requester_id===data.user.id;
  const isDeadline=a.type==='deadline';
@@ -983,15 +1067,33 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  const forwardButton=canForward?<span className="approval-branch-forward"><button type="button" className="button secondary"
   disabled={busy||!branchAvailable||!!deadlineError} onClick={()=>approve(true)}>Согласовать и передать рукфилу</button>
   <small>{branchAvailable?branchLead.name:'Руководитель филиала не настроен или совпадает с участником запроса'}</small></span>:null;
+ const requestContext=<div className={`approval-context ${isDeadline?'single':''}`}><div><span>Причина</span><p>{a.reason}</p></div>
+   {!isDeadline&&<div><span>Результат работы</span><p>{a.plan}</p></div>}
+  </div>;
+ const routeStage=<div className="route-stage"><strong>Этап {a.current_step+1} из {a.route.length}: {a.route[a.current_step]?.label}</strong><span>{active?(waiting?`Уточнение ждём от ${nextPerson||'автора запроса'}`:`${a.clarification_answered_at?'Ответ получен · ':''}Решение за ${nextPerson||'согласующим'}`):stateLabels[shownState]}</span></div>;
  return <section className={`panel approval-card ${inDrawer?'in-drawer':''}`}>
-  <div className="approval-header"><div><span className="eyebrow">{a.type==='deadline'?'ПЕРЕНОС КРАЙНЕГО СРОКА':'ЗАКРЫТИЕ ЗАДАЧИ'} · <TaskId number={task?taskNumber(task):a.task_id}/></span>{!inDrawer&&<button className="approval-title" onClick={()=>void openTask(a.task_id,'approvals')}>{task?.title}<ArrowUpRight size={16}/></button>}</div><Badge state={a.canceled_at?'canceled':a.state==='pending'&&!active?'stale':a.state}/></div>
-  <div className="approval-task-meta">
+  <div className="approval-header">
+   <div><span className="eyebrow">{isDeadline?'ПЕРЕНОС КРАЙНЕГО СРОКА':'ЗАКРЫТИЕ ЗАДАЧИ'}
+    {!inDrawer&&<> · <TaskId number={task?taskNumber(task):a.task_id}/></>}
+   </span>{!inDrawer&&<button className="approval-title" onClick={()=>void openTask(a.task_id,'approvals')}>{task?.title}<ArrowUpRight size={16}/></button>}</div>
+   <Badge state={shownState}/>
+  </div>
+  {inDrawer?<div className="approval-request-meta">
+   {requester&&<span>Запросил <strong>{requester}</strong></span>}
+   <time dateTime={a.created_at}>{date(a.created_at,true)} МСК</time>
+   {task&&<span>Цена задачи <strong>{formatPrice(task)}</strong></span>}
+  </div>:<div className="approval-task-meta">
    {task&&<TaskPeople task={task} users={data.users}/>}
    <p>Цена задачи <strong>{task?formatPrice(task):'—'}</strong></p>
-  </div>
+  </div>}
   {task&&!inDrawer&&<div className="approval-task-facts"><TaskMeta task={task}/></div>}
   <div className="approval-body"><div className="approval-main">
-  {isDeadline&&<div className="deadline-change"><div><span>Текущий крайний срок</span><strong>{date(task?.deadline||null,true)}</strong></div><ArrowRight size={20}/><div><span>Предложенный крайний срок</span><strong>{date(a.proposed_deadline,true)}</strong></div><small>МСК</small></div>}
+  {isDeadline&&<div className="deadline-change">
+   {(!inDrawer||active)&&<><div><span>Текущий крайний срок</span><strong>{date(task?.deadline||null,true)}</strong></div><ArrowRight size={20}/></>}
+   <div><span>Предложенный крайний срок</span><strong>{date(a.proposed_deadline,true)}</strong></div><small>МСК</small>
+  </div>}
+  {inDrawer&&requestContext}
+  {inDrawer&&routeStage}
   {editDeadlineInline&&<div className="approval-deadline-editor">
    <label>Итоговый крайний срок · МСК
     <input type="datetime-local" value={finalDate} min={moscowDateInput(new Date().toISOString())}
@@ -1017,10 +1119,8 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
    {change.routeChanged&&<p>Маршрут пересчитан. Запрос снова на первом этапе.</p>}
    {change.routeIssue&&a.state==='pending'&&<p>Нужен другой согласующий. Проверьте участников и маршрут задачи.</p>}
   </aside>}
-  <div className={`approval-context ${isDeadline?'single':''}`}><div><span>Причина</span><p>{a.reason}</p></div>
-   {!isDeadline&&<div><span>Результат работы</span><p>{a.plan}</p></div>}
-  </div>
-  <div className="route-stage"><strong>Этап {a.current_step+1} из {a.route.length}: {a.route[a.current_step]?.label}</strong><span>{waiting?`Уточнение ждём от ${nextPerson||'автора запроса'}`:a.state==='pending'?`${a.clarification_answered_at?'Ответ получен · ':''}Решение за ${nextPerson||'согласующим'}`:a.canceled_at?'Отменено':stateLabels[a.state]}</span></div>
+  {!inDrawer&&requestContext}
+  {!inDrawer&&routeStage}
   {a.route.length>1&&<div className="route">{a.route.map((s,i)=><div key={i} className={i<a.current_step||a.state==='approved'?'done':i===a.current_step?'current':''}><span>{i<a.current_step||a.state==='approved'?<Check size={13}/>:i+1}</span><div><strong>{s.label}</strong><small>{data.users.find(u=>u.id===s.userId)?.name}</small></div>{i<a.route.length-1&&<ChevronRight size={14}/>}</div>)}</div>}
 
   {a.deferred_until&&a.state==='pending'&&<p className="inline-note"><Clock3 size={14}/> Решение отложено до {date(a.deferred_until,true)} МСК</p>}
@@ -1030,7 +1130,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
    {discussion.map(c=><article className="comment" key={c.id}><div><strong>{data.users.find(u=>u.id===c.author_id)?.name}<small>{date(c.created_at,true)}</small></strong><p>{c.body}</p></div></article>)}
    {a.clarification_question&&!discussion.some(c=>c.kind==='clarification'&&c.body==='Уточнение по согласованию: '+a.clarification_question)&&<p>Уточнение по согласованию: {a.clarification_question}</p>}
    {a.clarification_answer&&!discussion.some(c=>c.kind==='clarification'&&c.body==='Ответ на уточнение: '+a.clarification_answer)&&<p>Ответ на уточнение: {a.clarification_answer}</p>}
-   {!viewingEmployee&&(canAnswer?<div className="decision-form">
+   {!viewingEmployee&&!task?.workspace_read_only&&(canAnswer?<div className="decision-form">
     <textarea aria-label="Ответ на уточнение" placeholder="Ответьте на вопрос согласующего…" value={answer} onChange={e=>setAnswer(e.target.value)} maxLength={4000}/>
     <button type="button" className="button primary" disabled={busy||answer.trim().length<5} onClick={async()=>{
      if(await act(`/approvals/${a.id}/clarification`,{answer,expectedRevision:a.action_revision},'POST','Ответ добавлен. Запрос вернулся тому же согласующему.'))setAnswer('');
@@ -1048,14 +1148,14 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
    }}>Уточнить</button><button className="text-button" disabled={busy} onClick={()=>void act(`/approvals/${a.id}/decision`,{decision:'later',comment,expectedRevision:a.action_revision,expectedStep:a.current_step,remindMinutes:60})}><Clock3 size={15}/>Напомнить через час</button></div></div>}
 
 
- </div><DeadlineHistory items={transfers} openDiscussion={()=>void openTask(a.task_id,'discussion')}/></div>
+ </div>{!inDrawer&&<DeadlineHistory items={transfers} openDiscussion={()=>void openTask(a.task_id,'discussion')}/>}</div>
  </section>;
 }
 function ExplanationForm({min,busy,submit}: {min:number;busy:boolean;submit:(body:unknown)=>Promise<boolean>}){return <form className="explanation-form" onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);await submit({reason:f.get('reason'),progress:f.get('progress'),plan:f.get('plan')});}}><h3>Ответ по результатам проверки</h3><p>Каждое поле — минимум {min} символов. Это проверка полноты, содержание оценивает руководитель.</p>{[{id:'reason',label:'Что помешало выполнить задачу?'},{id:'progress',label:'Что уже сделано?'},{id:'plan',label:'Что будете делать дальше?'}].map(f=><label key={f.id}>{f.label}<textarea name={f.id} required minLength={min} maxLength={4000}/></label>)}<button disabled={busy} className="button primary">Сохранить объяснение</button></form>;}
 function RequestModal({type,task,initialDeadline,min,busy,error,close,submit}:{
  type:'deadline'|'completion';task:Task;initialDeadline?:string;min:number;busy:boolean;error:string;close:()=>void;submit:(body:unknown)=>Promise<void>;
 }){
- return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" aria-label="Новый запрос" onSubmit={event=>{
+ return <div className="modal-backdrop"><form className="modal task-action-dialog" role="dialog" aria-modal="true" aria-label="Новый запрос" onSubmit={event=>{
   event.preventDefault();
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};

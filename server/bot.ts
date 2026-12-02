@@ -13,7 +13,8 @@ import {responsibilityLabels} from '../shared/company-responsibility.js';
 export type {BotScreen} from './bot-ui.js';
 import {lastUndo,undoLastAction} from './undo.js';
 import {saveTaskPlan,taskPlanInput} from './personal-calendar.js';
-import {linkedTaskNumber} from './task-numbers.js';
+import {displayTaskNumber,resolveTaskNumber} from './task-numbers.js';
+import {taskNumber} from '../shared/task-number.js';
 import {moscowClock} from '../shared/personal-calendar.js';
 import {workQueueTitle} from '../shared/work-queue.js';
 import {formatPrice,priceBand,priceLabels,parsePrice,taskPrice} from '../shared/pricing.js';
@@ -46,6 +47,7 @@ function nextMissing(dialog:Dialog){
 }
 export async function clearBotDraft(u:User,ch:string){await transaction(async db=>{await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[u.id+':'+ch]);await db.query('DELETE FROM bot_sessions WHERE actor_id=$1 AND channel=$2',[u.id,ch]);await db.query("UPDATE bot_buttons SET revoked=true WHERE actor_id=$1 AND channel=$2 AND receipt IS NULL AND payload->>'op' IN ('confirm','cancel')",[u.id,ch])})}
 export async function botView(u:User,ch:string,p:Payload={op:'home'}):Promise<BotScreen>{
+ if(p.id&&(taskScreens.includes(p.op)||p.op==='task_reminders'))p={...p,id:await resolveTaskNumber(p.id)};
  const result=await renderView(u,ch,p);
  if(p.id&&(taskScreens.includes(p.op)||p.op==='task_reminders'))await saveDialog(pool,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);
  if(p.op==='home'&&process.env.PUBLIC_ORIGIN)result.links=[...(result.links||[]),{text:'Открыть мобильную версию',url:new URL('/mobile',process.env.PUBLIC_ORIGIN).href},{text:'Клиенты',url:new URL('/?view=okb&full=1',process.env.PUBLIC_ORIGIN).href}];
@@ -84,13 +86,13 @@ async function renderView(u:User,ch:string,p:Payload):Promise<BotScreen>{
   if(p.op==='delegate_preview'||automatic){
    const person=people.find(person=>person.id===(automatic?responsibility.managerId:p.target));
    assert(person,403,'Выберите подчинённого из доступного списка.');
-   return screen(u,ch,`Создать поручение по задаче #${p.id} для ${person.name}?${automatic?'\nМенеджер клиента «'+responsibility.companyName+'» · '+responsibilityLabels[responsibility.source!]:''}\nПосле приёмки всех поручений основная задача закроется автоматически. Бюджет и крайний срок основной задачи сохранятся.`,[
+   return screen(u,ch,`Создать поручение по задаче #${await displayTaskNumber(p.id!)} для ${person.name}?${automatic?'\nМенеджер клиента «'+responsibility.companyName+'» · '+responsibilityLabels[responsibility.source!]:''}\nПосле приёмки всех поручений основная задача закроется автоматически. Бюджет и крайний срок основной задачи сохранятся.`,[
     [button('Создать поручение','confirm',{kind:'delegate',id:p.id,list:p.list,version,target:person.id,values:automatic?{...chosen,assignment:'auto',responsibilityToken:responsibility.token!}:chosen})],
     [button('Другой сотрудник','delegate_list',{id:p.id,list:p.list,filter:'manual',values:chosen}),button('К задаче','task',{id:p.id,list:p.list})]
    ]);
   }
   const page=Math.max(0,Math.min(p.page||0,Math.ceil(people.length/8)-1));
-  return screen(u,ch,people.length?(responsibility.reason?responsibility.reason+'\n':'')+'Кому делегировать задачу #'+p.id+'?':'В вашей области нет доступных подчинённых.',[
+  return screen(u,ch,people.length?(responsibility.reason?responsibility.reason+'\n':'')+'Кому делегировать задачу #'+await displayTaskNumber(p.id!)+'?':'В вашей области нет доступных подчинённых.',[
    ...people.slice(page*8,page*8+8).map(person=>[button(person.name,'delegate_preview',{id:p.id,list:p.list,target:person.id,values:chosen})]),
    [...(page?[button('← Назад','delegate_list',{id:p.id,page:page-1,filter:'manual',values:chosen})]:[]),...((page+1)*8<people.length?[button('Далее →','delegate_list',{id:p.id,page:page+1,filter:'manual',values:chosen})]:[])],
    ...(people.length&&!responsibility.companyId?[[button('Найти клиента в ОКБ','form',{id:p.id,kind:'delegate_client'})]]:[]),
@@ -100,16 +102,16 @@ async function renderView(u:User,ch:string,p:Payload):Promise<BotScreen>{
  if(p.op==='reminder_days'){
   await detail(u,p.id!);const selected=(p.query||'').split(',').filter(Boolean).map(Number),names=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
   const choices=names.map((name,i)=>button((selected.includes(i+1)?'✓ ':'')+name,'reminder_days',{id:p.id,query:(selected.includes(i+1)?selected.filter(d=>d!==i+1):[...selected,i+1]).join(',')}));
-  return screen(u,ch,'Выберите дни напоминания по задаче #'+p.id+' · время московское',[choices.slice(0,4),choices.slice(4),...(selected.length?[[button('Далее: время и недели','form',{id:p.id,kind:'reminder',values:{days:selected.join(',')}})]]:[]),[button('К задаче','task',{id:p.id,list:p.list})]]);
+  return screen(u,ch,'Выберите дни напоминания по задаче #'+await displayTaskNumber(p.id!)+' · время московское',[choices.slice(0,4),choices.slice(4),...(selected.length?[[button('Далее: время и недели','form',{id:p.id,kind:'reminder',values:{days:selected.join(',')}})]]:[]),[button('К задаче','task',{id:p.id,list:p.list})]]);
  }
  if(p.op==='task_reminders'){
   const state=await listTaskReminders(u,p.id!),active=state.schedules.filter(r=>r.enabled);
   const people=active.length?(await pool.query('SELECT id,name FROM users WHERE id=ANY($1)',[active.map(r=>r.recipient_id)])).rows:[];
   const name=(id:string)=>people.find(person=>person.id===id)?.name||id;
-  return screen(u,ch,'Напоминания по задаче #'+p.id+'\n'+(active.map(r=>`${name(r.recipient_id)}: дни ${r.days.join(', ')} · ${r.times.join(', ')} МСК · ${r.weeks} нед.`).join('\n')||'Расписаний нет.')+'\nБез подтверждения бот напомнит ещё раз через 30 минут.',[[button('Разовое напоминание','form',{id:p.id,kind:'reminder_once'}),button('По расписанию','reminder_days',{id:p.id})],...state.oneTime.map(r=>[button('Отменить '+date(r.due_at),'confirm',{kind:'reminder_cancel_once',id:p.id,target:r.id})]),...active.map(r=>[button('Выключить: '+r.times.join(', '),'confirm',{kind:'reminder_cancel',id:p.id,target:r.id})]),[button('К задаче','task',{id:p.id,list:p.list}),button('Ожидают подтверждения','alerts')]]);
+  return screen(u,ch,'Напоминания по задаче #'+await displayTaskNumber(p.id!)+'\n'+(active.map(r=>`${name(r.recipient_id)}: дни ${r.days.join(', ')} · ${r.times.join(', ')} МСК · ${r.weeks} нед.`).join('\n')||'Расписаний нет.')+'\nБез подтверждения бот напомнит ещё раз через 30 минут.',[[button('Разовое напоминание','form',{id:p.id,kind:'reminder_once'}),button('По расписанию','reminder_days',{id:p.id})],...state.oneTime.map(r=>[button('Отменить '+date(r.due_at),'confirm',{kind:'reminder_cancel_once',id:p.id,target:r.id})]),...active.map(r=>[button('Выключить: '+r.times.join(', '),'confirm',{kind:'reminder_cancel',id:p.id,target:r.id})]),[button('К задаче','task',{id:p.id,list:p.list}),button('Ожидают подтверждения','alerts')]]);
  }
  if(p.op==='alerts'){const alerts=(await userAlerts(u)).filter(a=>!a.acknowledged_at&&!a.canceled_at&&Date.parse(a.due_at)<=Date.now()&&Date.parse(a.expires_at)>Date.now());return screen(u,ch,'Напоминания, ожидающие подтверждения: '+alerts.length, [...alerts.slice(0,15).map(a=>[button('ОК · '+(a.task_id?'#'+a.task_id:a.kind),'confirm',{kind:'alert_ack',target:a.id})]),[button('Меню','home')]]);}
- if(p.op==='edit'){const d=await detail(u,p.id!);assert(d.editAccess.canEdit,403,'Нет права редактировать задачу. Исполнитель может запросить разрешение.');return screen(u,ch,'Редактирование #'+d.task.id+' · '+compactTaskTitle(d.task.title),[[button('Название','form',{kind:'edit_title',id:p.id,version:d.task.version})],[button('Описание','form',{kind:'edit_description',id:p.id,version:d.task.version})],[button('Цена задачи','form',{kind:'edit_price',id:p.id,version:d.task.version})],[button('Исполнитель','assignee_list',{id:p.id,version:d.task.version})],[button('Крайний срок через согласование','form',{kind:'deadline',id:p.id,version:d.task.version})],[button('К задаче','task',{id:p.id,list:p.list})]]);}
+ if(p.op==='edit'){const d=await detail(u,p.id!);assert(d.editAccess.canEdit,403,'Нет права редактировать задачу. Исполнитель может запросить разрешение.');return screen(u,ch,'Редактирование #'+taskNumber(d.task)+' · '+compactTaskTitle(d.task.title),[[button('Название','form',{kind:'edit_title',id:p.id,version:d.task.version})],[button('Описание','form',{kind:'edit_description',id:p.id,version:d.task.version})],[button('Цена задачи','form',{kind:'edit_price',id:p.id,version:d.task.version})],[button('Исполнитель','assignee_list',{id:p.id,version:d.task.version})],[button('Крайний срок через согласование','form',{kind:'deadline',id:p.id,version:d.task.version})],[button('К задаче','task',{id:p.id,list:p.list})]]);}
  if(p.op==='assignee_list'){const d=await detail(u,p.id!);assert(d.editAccess.canEdit,403,'Нет права редактировать задачу.');const people=await taskAssignees(u,p.id!);const page=Math.max(0,Math.min(p.page||0,Math.ceil(people.length/8)-1));return screen(u,ch,'Выберите исполнителя · страница '+(page+1),[...people.slice(page*8,page*8+8).map(person=>[button(person.name,'assignee_prepare',{id:p.id,version:d.task.version,target:person.id})]),[...(page?[button('← Назад','assignee_list',{id:p.id,page:page-1})]:[]),...((page+1)*8<people.length?[button('Далее →','assignee_list',{id:p.id,page:page+1})]:[])],[button('К задаче','task',{id:p.id,list:p.list})]]);}
  if(p.op==='brief'){
   assert(u.role!=='employee',403,'Сводка команды доступна руководителям.');
@@ -129,11 +131,11 @@ async function renderView(u:User,ch:string,p:Payload):Promise<BotScreen>{
    .filter(row=>row.unfinished).sort((a,b)=>b.overdue-a.overdue||b.today-a.today);
   const lines=breakdown.slice(0,6).map(row=>row.person.name+': '+row.overdue+' просрочено · '+row.today+' сегодня · '+row.unfinished+' открыто');
   const summary=`Открыто: ${s.unfinished} · Завершено: ${s.completed}\nПросрочено: ${s.overdue} · Срок сегодня: ${s.today}\nЖдёт приёмки: ${s.review} · Без срока: ${s.no_deadline}\nСогласований: ${paused.size}`;
-  const priority=urgent.map(t=>`#${t.id} · ${compactTaskTitle(t.title,105)}\n${name(t.assignee_id)} · ${date(t.deadline)}`).join('\n\n');
+  const priority=urgent.map(t=>`#${taskNumber(t)} · ${compactTaskTitle(t.title,105)}\n${name(t.assignee_id)} · ${date(t.deadline)}`).join('\n\n');
   const result=await screen(u,ch,[reportViewLabel(u,view)+' · '+date(data.serverTime)+' МСК',summary,lines.join('\n'),
    breakdown.length>6?'Ещё исполнителей: '+(breakdown.length-6):'',priority].filter(Boolean).join('\n\n'),[
    [button('Отчёты','reports',{filter:view}),...(isTeamScope(view)?[button('По сотрудникам','team',{team:data.salesTeams?view:undefined})]:[])],
-   ...urgent.map(t=>[button('Открыть #'+t.id,'task',{id:t.id,list:{op:'brief',filter:view}})]),[button('Меню','home')]
+   ...urgent.map(t=>[button('Открыть #'+taskNumber(t),'task',{id:t.id,list:{op:'brief',filter:view}})]),[button('Меню','home')]
   ]);
   if(view==='company')result.links=[{text:'Аналитика компании на сайте',url:new URL('/?view=overview',publicOrigin()).href}];
   return result;
@@ -152,17 +154,12 @@ function missingLabel(d:Dialog){
 }
 async function prompt(u:User,ch:string,d:Dialog,db:Db){
  const deadlineComment=d.payload.kind==='approve_with_deadline'&&d.fields[d.index]?.key==='comment';
- const acceptance=d.payload.kind==='accept_assignment'?(await db.query<{deadline:string|null;bitrix_id:string|null}>(`SELECT deadline,${linkedTaskNumber} FROM tasks t WHERE id=$1`,[d.payload.id])).rows[0]:null;
- const heading=d.payload.id?'Задача #'+(acceptance?.bitrix_id??d.payload.id):'Новая задача';
+ const acceptance=d.payload.kind==='accept_assignment'?(await db.query<{deadline:string|null}>('SELECT deadline FROM tasks WHERE id=$1',[d.payload.id])).rows[0]:null;
+ const heading=d.payload.id?'Задача #'+await displayTaskNumber(d.payload.id,db):'Новая задача';
  if(acceptance?.deadline&&Date.parse(acceptance.deadline)<=Date.now()){
-  const {task,approvalProgress}=await detail(u,d.payload.id!,db);
-  await db.query('DELETE FROM bot_sessions WHERE actor_id=$1 AND channel=$2',[u.id,ch]);
-  const expired='Крайний срок прошёл '+date(acceptance.deadline)+' МСК.';
-  return screen(u,ch,heading+'\n'+expired+' '+(approvalProgress?'Запрос уже на согласовании.':'Запросите перенос, чтобы выбрать плановое время.'),[
-   approvalProgress?[button('К согласованию','task_approval',{id:task.id,list:d.payload.list})]:
-    canRequest(u,task)?[deadlineProposalButton(task,d.payload.list)]:[],
-   [button('К задаче','task',{id:task.id,list:d.payload.list})]
-  ],db);
+  await saveDialog(db,u,ch,{payload:{op:'context',id:d.payload.id},fields:[],index:0,values:{}},15);
+  const card=await renderBotTask(u,ch,{op:'task',id:d.payload.id,list:d.payload.list},db);
+  return {...card,text:'Крайний срок прошёл '+date(acceptance.deadline)+' МСК.\n\n'+card.text};
  }
  const limit=acceptance?.deadline?'\nНе позднее '+date(acceptance.deadline)+' МСК — крайний срок задачи.':'';
  return screen(u,ch,heading+(deadlineComment?'\nИтоговый крайний срок: '+date(d.values.deadline)+' МСК':'')+'\n'+missingLabel(d)+limit,
@@ -194,7 +191,7 @@ async function draftSummary(d:Dialog,db:Db){
 async function confirmation(u:User,ch:string,d:Dialog,db:Db,heading?:string,offerResult=false){
  const summary=await draftSummary(d,db);
  const action=d.payload.kind==='accept_assignment'?'Запланировать время':d.payload.kind==='answer'?'Сохранить объяснение':d.payload.kind==='deadline'?'Запросить перенос':d.payload.kind==='approve_with_deadline'?'Согласовать с новым сроком':d.payload.kind==='complete'?'Завершить задачу':'Проверьте перед отправкой';
- const title=heading??(d.payload.id?action+' · #'+d.payload.id:'Проверьте новую задачу');
+ const title=heading??(d.payload.id?action+' · #'+await displayTaskNumber(d.payload.id,db):'Проверьте новую задачу');
  const redo={...d.payload,values:d.payload.kind==='reminder'?{days:d.values.days}:undefined};
  const withdrawsDeadline=(d.payload.kind==='submit'||d.payload.kind==='complete')&&d.payload.id&&
   (await db.query("SELECT 1 FROM approvals WHERE task_id=$1 AND type='deadline' AND state='pending' AND canceled_at IS NULL",[d.payload.id])).rowCount;
@@ -236,7 +233,7 @@ async function voiceActionDraft(u:User,ch:string,intent:VoiceIntent,db:Db,at:Dat
   try{values[f.key]=await normalizeActionField(u,payload,f,value,db,at);}
   catch(error){if(!(error instanceof AppError)||error.status!==400)throw error;}
  }
- const heading=voiceLabels[kind]+(payload.id?' · #'+payload.id+'\n'+title.slice(0,180):'')+client;
+ const heading=voiceLabels[kind]+(payload.id?' · #'+await displayTaskNumber(payload.id,db)+'\n'+title.slice(0,180):'')+client;
  await db.query('DELETE FROM bot_sessions WHERE actor_id=$1 AND channel=$2',[u.id,ch]);
  await db.query("UPDATE bot_buttons SET revoked=true WHERE actor_id=$1 AND channel=$2 AND receipt IS NULL AND payload->>'op' IN ('confirm','cancel')",[u.id,ch]);
  nextMissing(draft);
@@ -273,11 +270,11 @@ async function chooseVoiceTask(u:User,ch:string,selection:VoiceSelection,db:Db,p
  await saveDialog(db,u,ch,{payload:{op:'voice_lookup'},fields:[],index:0,values:{},voice:selection},15);
  const label=voiceLabels[intent.kind];
  const listing=rows.map(({task,company,pending})=>
-  '#'+task.id+' · '+compactTaskTitle(task.title,128)+'\n'+[company.slice(0,65),botTaskStatus(task,now,pending),task.status==='completed'?'':botDue(task,now)].filter(Boolean).join(' · ')).join('\n\n');
+  '#'+taskNumber(task)+' · '+compactTaskTitle(task.title,128)+'\n'+[company.slice(0,65),botTaskStatus(task,now,pending),task.status==='completed'?'':botDue(task,now)].filter(Boolean).join(' · ')).join('\n\n');
  const help=query?'По «'+query+'» подходящих задач не нашёл. Напишите название клиента, часть названия задачи или её номер.':
   'Напишите название клиента, часть названия задачи или её номер.';
  return screen(u,ch,label+'\n\n'+(rows.length?'Выберите задачу'+(found.length>5?' · '+(page*5+1)+'–'+(page*5+rows.length)+' из '+found.length:'')+'\n\n'+listing+'\n\nМожно уточнить поиск сообщением.':help),[
-  ...rows.map(({task})=>[button('#'+task.id+' · '+compactTaskTitle(task.title,39),'voice_select',{id:task.id,target:key})]),
+  ...rows.map(({task})=>[button('#'+taskNumber(task)+' · '+compactTaskTitle(task.title,39),'voice_select',{id:task.id,target:key})]),
   [...(page>0?[button('← Назад','voice_page',{target:key,page:page-1})]:[]),
    ...((page+1)*5<found.length?[button('Дальше →','voice_page',{target:key,page:page+1})]:[])],
   [button('Отмена','cancel')]
@@ -379,16 +376,16 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    return screen(u,ch,'Ввод отменён. Изменения не отправлены.',[[...(p.id?[button('К задаче','task',{id:p.id,list:p.list})]:[]),button('Меню','home')]],db);
   }
   if(p.op==='assignee_prepare'){const d=await detail(u,p.id!,db);assert(d.editAccess.canEdit,403,'Нет права редактировать задачу.');const person=(await db.query('SELECT name FROM users WHERE id=$1',[p.target])).rows[0];assert(person,400,'Исполнитель не найден.');return screen(u,ch,'Назначить исполнителем: '+person.name+'?',[[button('Указать причину','form',{kind:'edit_assignee',id:p.id,version:p.version,target:p.target})],[button('Отмена','cancel')]],db);}
-  if(p.op==='accept_prepare')return screen(u,ch,`Принять результат по задаче #${p.id} без комментария?`,[[button('Да, принять результат','confirm',{kind:'accept',id:p.id,list:p.list,version:p.version,values:{comment:''}})],[button('Отмена','cancel')]],db);
-  if(p.op==='approval_deadline_prepare')return screen(u,ch,`${p.values?.forwardToBranch==='true'?'Согласовать перенос и передать руководителю филиала':'Согласовать перенос'} задачи #${p.id} на ${date(p.values?.deadline??null)} МСК?`,[
+  if(p.op==='accept_prepare')return screen(u,ch,`Принять результат по задаче #${await displayTaskNumber(p.id!,db)} без комментария?`,[[button('Да, принять результат','confirm',{kind:'accept',id:p.id,list:p.list,version:p.version,values:{comment:''}})],[button('Отмена','cancel')]],db);
+  if(p.op==='approval_deadline_prepare')return screen(u,ch,`${p.values?.forwardToBranch==='true'?'Согласовать перенос и передать руководителю филиала':'Согласовать перенос'} задачи #${await displayTaskNumber(p.id!,db)} на ${date(p.values?.deadline??null)} МСК?`,[
    [button(p.values?.forwardToBranch==='true'?'Да, передать рукфилу':'Да, согласовать','confirm',{...p,op:'confirm',values:{...p.values,comment:''}})],
    [button('К согласованию','task_approval',{id:p.id,list:p.list})]
   ],db);
-  if(p.op==='approval_accept_prepare')return screen(u,ch,`Принять результат по задаче #${p.id} без комментария?`,[
+  if(p.op==='approval_accept_prepare')return screen(u,ch,`Принять результат по задаче #${await displayTaskNumber(p.id!,db)} без комментария?`,[
    [button('Да, принять результат','confirm',{...p,op:'confirm',values:{comment:''}})],
    [button('К согласованию','task_approval',{id:p.id,list:p.list})]
   ],db);
-  if(p.op==='undo_prepare'){const last=await lastUndo(u,p.id,db);assert(last&&last.id===p.target,409,'Отмена недоступна: действие изменилось или прошло пять минут.');return screen(u,ch,`Отменить «${last.label}» по задаче #${last.task_id}? История сохранится, участники получат уточнение.`,[[button('Да, отменить действие','confirm',{kind:'undo',id:last.task_id,list:p.list,target:last.id})],[button('Оставить действие','cancel')]],db);}
+  if(p.op==='undo_prepare'){const last=await lastUndo(u,p.id,db);assert(last&&last.id===p.target,409,'Отмена недоступна: действие изменилось или прошло пять минут.');return screen(u,ch,`Отменить «${last.label}» по задаче #${await displayTaskNumber(last.task_id,db)}? История сохранится, участники получат уточнение.`,[[button('Да, отменить действие','confirm',{kind:'undo',id:last.task_id,list:p.list,target:last.id})],[button('Оставить действие','cancel')]],db);}
   if(p.op==='form'){
    const min=(await config(db)).config.responseMinLength;
    if(p.kind?.startsWith('edit_')&&p.kind!=='edit_personal_plan'){const d=await detail(u,p.id!,db);assert(d.editAccess.canEdit||p.kind==='edit_price'&&canEditTaskPrice(u,d.task),403,'Нет права редактировать задачу.');}
@@ -398,7 +395,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    const values={...p.values};
    if(p.kind==='deadline')delete values.plan;
    const d:Dialog={payload:p,fields,index:0,values};nextMissing(d);
-   if(d.index===fields.length)return confirmation(u,ch,d,db,p.kind==='permission_approve'?'Разрешить одно редактирование задачи #'+p.id+'?':undefined,skipResult);
+   if(d.index===fields.length)return confirmation(u,ch,d,db,p.kind==='permission_approve'?'Разрешить одно редактирование задачи #'+await displayTaskNumber(p.id!,db)+'?':undefined,skipResult);
    await saveDialog(db,u,ch,d);return prompt(u,ch,d,db);
   }
   const v=p.values||{};let result='Действие сохранено.',resultTask:string|undefined;
@@ -410,7 +407,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    const integration=(await db.query<{number:string|null}>(`SELECT CASE WHEN state='sent' THEN created_external_id::text END AS number FROM bitrix_operations
     WHERE task_id=$1 AND payload->>'kind'='created' AND state<>'canceled' LIMIT 1`,[created.id])).rows[0];
    result=integration&&!integration.number?'Задача поставлена. Номер появится после подтверждения в Битрикс24.':
-    'Задача #'+(integration?.number??created.id)+' поставлена.';
+    'Задача #'+(integration?.number??await displayTaskNumber(created.id,db))+' поставлена.';
   }
   else if(p.kind==='notify_branch_lead'){
    const notice=await notifyTaskBranchLead(u,p.id!,p.version!,v.note);
@@ -426,7 +423,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   else if(p.kind==='delegate'){
    const copy=await delegateTask(u,p.id!,{...(v.assignment==='auto'?{responsibilityToken:v.responsibilityToken}:{assigneeId:v.assignee||p.target!}),
     companyId:v.companyId,expectedVersion:p.version!,instruction:v.instruction||undefined});
-   resultTask=copy.id;result='Поручение #'+copy.id+' создано. После приёмки всех поручений основная задача закроется автоматически.';
+   resultTask=copy.id;result='Поручение #'+await displayTaskNumber(copy.id,db)+' создано. После приёмки всех поручений основная задача закроется автоматически.';
   }
   else if(p.kind==='comment'){await addComment(u,p.id!,v.comment,p.target);result='Комментарий сохранён в обсуждении задачи и доступен руководителю.'}
   else if(p.kind==='reminder'){await saveTaskReminder(u,p.id!,{recipientId:u.id,days:v.days.split(',').map(Number),times:v.times.split(',').map(s=>s.trim()),weeks:Number(v.weeks)},true);result='Напоминание сохранено. Время московское. Для доставки привяжите свой чат в панели.'}

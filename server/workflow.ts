@@ -4,6 +4,7 @@ import {queueDeadlineHistories} from './deadline-history.js';
 import {cancelTaskApproval,editedApprovalFields,keepTaskApprovals} from './approval-updates.js';
 import {canEditTaskPrice} from '../shared/task-edit.js';
 import {taskPrice} from '../shared/pricing.js';
+import {plannedInterval} from '../shared/analytics.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
@@ -88,14 +89,18 @@ export async function createTaskCopy(actor:User,id:string,requestId:string,input
 async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task},performer=u){
  const delegated=origin?.kind==='delegation'?origin.task:null,copy=origin?.kind==='copy'?origin.task:null;
  if(!delegated||input.deadline!==delegated.deadline)validateDeadlinePolicy(input.deadline,input.deadlineReason);
- if(input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
+ if((!delegated||input.deadline!==delegated.deadline)&&input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
  if(input.companyId&&!delegated&&input.companyId!==copy?.company_id)await getCompany(u,input.companyId);
  const owner=delegated?(await db.query<User>('SELECT * FROM users WHERE id=$1',[input.assigneeId])).rows[0]:await validateTaskAssignment(db,u,input),id='L-'+randomUUID().slice(0,8);
- assert(input.price!==undefined&&Number.isFinite(input.price)&&input.price>=0,400,'Цена новой задачи обязательна.');
- const branch=await resolveTaskBranch(db,u,owner,input.branchId,copy);
- const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??delegated?.result_required??true,input.critical??copy?.critical??false])).rows[0];
+ assert(delegated||input.price!==undefined&&Number.isFinite(input.price)&&input.price>=0,400,'Цена новой задачи обязательна.');
+ const branch=delegated?.branch_id??await resolveTaskBranch(db,u,owner,input.branchId,copy);
+ const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,delegated?.code??input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price??null,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??true,input.critical??copy?.critical??false])).rows[0];
  if(input.groupId)await groupTask(u,id,input.groupId,db,task);
  if(input.companyEpicId)await groupCompanyTask(u,id,input.companyEpicId,db,task);
+ if(delegated){
+  await db.query('INSERT INTO company_task_epic_items(task_id,epic_id) SELECT $1,epic_id FROM company_task_epic_items WHERE task_id=$2',[id,delegated.id]);
+  await db.query('INSERT INTO task_group_items(user_id,task_id,group_id) SELECT user_id,$1,group_id FROM task_group_items WHERE task_id=$2 AND user_id=$3',[id,delegated.id,u.id]);
+ }
  const message=delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
  await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,1)',[id,JSON.stringify(task)]);await refreshTaskFindings(db,task,u);
  await event(db,id,performer.id,'created',message,{after:task,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
@@ -182,9 +187,11 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
   const instruction=input.instruction?.trim()??'';
   const deadline=input.deadline===undefined?source.deadline:input.deadline;
   if(source.deadline)assert(deadline&&Date.parse(deadline)<=Date.parse(source.deadline),400,'Срок поручения должен быть в пределах срока исходной задачи.');
+  const plan=plannedInterval(source);
   const copy=await insertTask(db,manager,{title:source.title,description:instruction?[source.description,'Уточнение руководителя: '+instruction].filter(Boolean).join('\n\n'):source.description,
-   assigneeId:target.id,price:0,deadline,deadlineReason:input.deadlineReason,plannedStart:null,plannedEnd:null,important:source.important,
-   customerRisk:null,parentId:source.id,companyId:source.company_id||responsibility?.companyId||null,customFields:source.custom_fields},
+   assigneeId:target.id,price:taskPrice(source)??undefined,deadline,deadlineReason:input.deadlineReason,plannedStart:plan.start,plannedEnd:plan.end,
+   important:source.important,customerRisk:source.customer_risk,priority:source.priority,critical:source.critical,resultRequired:source.result_required,
+   parentId:source.parent_id??null,companyId:source.company_id??responsibility?.confirmedCompanyId??null,customFields:source.custom_fields},
    {kind:'delegation',task:source},actor);
   await event(db,source.id,actor.id,'task_delegated','Создано поручение #'+copy.id+' для '+target.name,
    {delegatedTaskId:copy.id,assigneeId:target.id,instruction,onBehalfOf:manager.id,responsibility});

@@ -56,15 +56,22 @@ export async function notifyTaskBranchLead(actor:User,id:string,version:number,n
 
 export async function personalNotifications(user:User,unread=false,db:Db=pool){
  const tasks=(await visibleTasks(user,db)).map(task=>task.id);
- return (await db.query<Notification>(`SELECT o.id,o.task_id,o.recipient_id,CASE WHEN o.task_assignment AND o.body LIKE 'У вас новая задача #%'
-   THEN replace(o.body,'#'||o.task_id||' ·','#'||coalesce((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id)||' ·')
-   ELSE o.body END AS body,o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,o.task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
+ return taskNotifications(user.id,tasks,db,{unread});
+}
+export async function taskNotifications(userId:string,tasks:string[],db:Db,{unread=false,includePersonal=true}={}){
+ return (await db.query<Notification>(`SELECT o.id,o.task_id,o.recipient_id,
+   CASE WHEN t.local_number IS NOT NULL THEN replace(o.body,'#'||o.task_id,'#'||number.display)
+    WHEN o.task_assignment THEN replace(o.body,'#'||o.task_id||' ·','#'||number.display||' ·') ELSE o.body END AS body,
+   o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,o.task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
    o.dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
-   COALESCE((SELECT l.external_id::text FROM bitrix_task_links l WHERE l.task_id=o.task_id),o.task_id) AS task_number
-  FROM outbox o WHERE recipient_id=$1 AND withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND ${visiblePlanNotice}
+   number.display AS task_number
+  FROM outbox o LEFT JOIN tasks t ON t.id=o.task_id LEFT JOIN bitrix_task_links l ON l.task_id=o.task_id
+  CROSS JOIN LATERAL (SELECT coalesce(l.external_id::text,'R'||t.local_number,o.task_id) AS display) number
+  WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND ${visiblePlanNotice}
    AND ${visibleControlNotice} AND ${visibleDeadlineNotice}
-   AND (task_id IS NULL OR task_id=ANY($2)) AND (NOT $3 OR read_at IS NULL)
-  ORDER BY created_at DESC,id DESC LIMIT 150`,[user.id,tasks,unread])).rows;
+   AND (o.task_id IS NULL OR o.task_id=ANY($2)) AND (NOT $3 OR o.read_at IS NULL)
+   AND ($4 OR o.personal_plan_alert_id IS NULL)
+  ORDER BY o.created_at DESC,o.id DESC LIMIT 150`,[userId,tasks,unread,includePersonal])).rows;
 }
 
 export async function readNotifications(user:User,ids:string[]){

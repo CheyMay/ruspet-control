@@ -59,6 +59,11 @@ export async function listCompanies(actor:User,query:string,scopeFilter:'mine'|'
    OR manager_id=ANY($3) OR EXISTS (SELECT 1 FROM jsonb_each_text(xlsx_source) AS field WHERE strpos(${russianLower('field.value')},$5)>0))
   ORDER BY lower(name),id LIMIT 100`,[query.slice(0,250),scope,matchingManagers,scopeFilter==='unassigned',needle])).rows;
 }
+export async function companiesByTaxId(actor:User,taxIds:string[]){
+ if(!taxIds.length)return [];
+ return (await okbPool().query<{id:string;tax_id:string}>(`SELECT id,tax_id FROM companies
+  WHERE tax_id=ANY($1) AND bitrix_deleted_at IS NULL AND ($2::text[] IS NULL OR manager_id=ANY($2))`,[taxIds,await clientScope(actor)])).rows;
+}
 export async function saveCompany(actor:User,input:unknown,id?:string){
  const elevated=globalAccess(actor);
  const value=companyInput.parse(input);

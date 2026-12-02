@@ -4,7 +4,7 @@ import {TaskGroupPicker} from './TaskGroups.js';
 import {VoiceRecorder} from './VoiceRecorder.js';
 import {transcribeVoice} from './ClientNotes.js';
 import {deadlinePolicy} from '../shared/deadline-policy.js';
-import {CompanyPicker,TaskHints,TaskTemplates,deadlineShortcut,type TemplateContent} from './TaskComposeTools.js';
+import {CompanyPicker,ParentTaskPicker,TaskHints,TaskTemplates,deadlineShortcut,type TemplateContent} from './TaskComposeTools.js';
 import {taskPrice} from '../shared/pricing.js';
 import {api} from './api.js';
 import {useEffect,useState} from 'react';
@@ -14,7 +14,7 @@ import {TaskPeople} from './TaskPeople.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {unassignedBranch} from '../shared/branches.js';
-import {taskRequiresResult} from '../shared/queues.js';
+import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const deadlineWithdrawalNote='Запрос на перенос снимется. Крайний срок останется прежним.';
 export function TaskPriceEditor({task,busy,act}:{task:Task;busy:boolean;act:Act}){
@@ -32,26 +32,48 @@ export function TaskPriceEditor({task,busy,act}:{task:Task;busy:boolean;act:Act}
   </div>
  </form>;
 }
-export function ReviewActions({task,user,busy,act,scope,withdrawsDeadline=false}: {task:Task;user:User;busy:boolean;act:Act;scope?:ApprovalScope|null;withdrawsDeadline?:boolean}){
+export function ReviewActions({task,user,busy,act,scope,withdrawsDeadline=false,onCancelReturn}: {
+ task:Task;user:User;busy:boolean;act:Act;scope?:ApprovalScope|null;withdrawsDeadline?:boolean;onCancelReturn:()=>void;
+}){
  const [comment,setComment]=useState('');
  const submit=user.id===task.assignee_id||user.id===task.creator_id||['admin','director','sales_head','branch_manager'].includes(user.role);
  const reviewer=canReview(user,task,scope);
- if(canComplete(user,task,scope)||task.status==='completed'||task.status==='active'&&!submit||task.status==='review'&&!reviewer)return null;
- const requiresResult=taskRequiresResult(task);
- return <section className="review-actions"><h3>{task.status==='review'?'Принять результат работы':'Сдать работу на приёмку'}</h3><p>{task.status==='review'?'Примите результат или верните задачу исполнителю с замечаниями.':requiresResult?'Укажите выполненный результат. Задача перейдёт в отдельную очередь приёмки.':'Передайте выполненную задачу постановщику. При необходимости добавьте комментарий.'}</p>{withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}<label>{task.status==='review'?'Комментарий (при возврате обязателен)':requiresResult?'Результат работы':'Результат или комментарий · необязательно'}<textarea value={comment} maxLength={4000} onChange={e=>setComment(e.target.value)} placeholder="Что выполнено, где результат или что нужно исправить…"/></label><div className="drawer-actions">{(task.status==='review'?['accept','return']:['submit']).map(action=><button key={action} className={`button ${action==='return'?'secondary':'primary'}`} disabled={busy||((action==='return'||action==='submit'&&requiresResult)&&comment.trim().length<5)} onClick={()=>void act(`/tasks/${task.id}/review`,{action,comment,expectedVersion:task.version}).then(ok=>{if(ok)setComment('');})}>{({submit:'Передать на приёмку',accept:'Принять и завершить',return:'Вернуть в работу'} as Record<string,string>)[action]}</button>)}</div></section>;
+ if(task.status==='completed'||task.status==='active'&&(!submit||canComplete(user,task,scope))||task.status==='review'&&!reviewer)return null;
+ const returning=task.status==='review';
+ const required=returning||taskRequiresResult(task);
+ return <form className="review-actions" onSubmit={async event=>{
+  event.preventDefault();
+  if(busy||required&&comment.trim().length<5)return;
+  if(await act(`/tasks/${task.id}/review`,{action:returning?'return':'submit',comment,expectedVersion:task.version})){
+   setComment('');
+   if(returning)onCancelReturn();
+  }
+ }}>
+  <h3>{returning?'Вернуть на доработку':'Сдать работу на приёмку'}</h3>
+  {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
+  <label>{returning?'Что исправить':required?'Результат работы':'Результат или комментарий · необязательно'}
+   <textarea required={required} minLength={required?5:undefined} value={comment} maxLength={4000} onChange={e=>setComment(e.target.value)}
+    placeholder={returning?'Укажите, что нужно доработать…':'Опишите, что выполнено, и укажите, где найти результат…'}/>
+  </label>
+  <div className="drawer-actions">
+   {returning&&<button type="button" className="button secondary" disabled={busy} onClick={onCancelReturn}>Отмена</button>}
+   <button type="submit" className="button primary" disabled={busy||required&&comment.trim().length<5}>{returning?'Вернуть в работу':'Передать на приёмку'}</button>
+  </div>
+ </form>;
 }
-export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete'}:{
- task:Task;users:User[];busy:boolean;error:string;save:(comment:string)=>Promise<boolean>;close:()=>void;withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';
+export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result}:{
+ task:Task;users:User[];busy:boolean;error:string;save:(comment:string)=>Promise<boolean>;close:()=>void;withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;
 }){
  const [comment,setComment]=useState('');
  const requiresResult=action!=='accept'&&taskRequiresResult(task);
  const title=action==='accept'?'Принять результат':action==='submit'?'Сдать результат':'Завершить задачу';
- return <div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-labelledby="complete-task-heading"
+ return <div className="modal-backdrop"><form className="modal task-editor task-action-dialog" role="dialog" aria-modal="true" aria-labelledby="complete-task-heading"
   onSubmit={async event=>{event.preventDefault();if(await save(comment))close();}}>
   <div className="panel-heading"><h2 id="complete-task-heading">{title}</h2>
    <button className="icon-button" type="button" disabled={busy} onClick={close} aria-label="Закрыть">✕</button></div>
   <p className="eyebrow"><TaskId number={taskNumber(task)}/></p><h3>{task.title}</h3>
   <TaskPeople task={task} users={users}/>
+  {action==='accept'&&result&&<blockquote className="task-action-result">{result}</blockquote>}
   {action==='submit'&&<p className="muted">Результат будет передан постановщику на приёмку.</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
   <label>{requiresResult?'Результат работы · обязательно':'Результат или комментарий · необязательно'}<textarea required={requiresResult} minLength={requiresResult?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
@@ -88,7 +110,11 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):''));
  const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??localDate(copyOf?.deadline));
  const [branch,setBranch]=useState(draft.branch??(initial&&initial.branch_id!==unassignedBranch?initial.branch_id:''));
- const [companyId,setCompanyId]=useState(draft.companyId===undefined?initial?.company_id??initialCompany??parent?.company_id??null:draft.companyId);
+ const [companyId,setCompanyId]=useState(()=>{
+  if(draft.companyId!==undefined&&(!parent||draft.extra?.companyChosen||draft.companyId!==parent.company_id))return draft.companyId;
+  return initial?.company_id??initialCompany??null;
+ });
+ const [companySaving,setCompanySaving]=useState(false);
  const [important,setImportant]=useState(draft.important===undefined?initial?.important??null:draft.important);
  const [risk,setRisk]=useState(draft.risk===undefined?initial?.customer_risk??null:draft.risk);
  const [mode,setMode]=useState(draft.mode==='conditional'&&!onConditional?'once':draft.mode??'once'),[fields,setFields]=useState(draft.fields??initial?.custom_fields??[]);
@@ -127,43 +153,51 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const branches=[...new Set(users.map(person=>person.branch_id).filter(id=>id&&id!==unassignedBranch))].sort((a,b)=>a.localeCompare(b,'ru'));
  const ownerAllowed=!!assignees?.some(person=>person.id===owner);
  const assignedToCreator=mode!=='conditional'&&owner===(task?.creator_id??user.id);
+ const codeRequiresResult=resultRequiredByCode(title);
+ const resultRequired=(extra.resultRequired??String(initial?.result_required??true))==='true';
+ const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
+ const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';
+ const taskLinks=parent&&!availableTasks.some(item=>item.id===parent.id)?[parent,...availableTasks]:availableTasks;
  const heading=task?'Редактировать задачу':copyOf?'Копия задачи':parent?'Новая подзадача':'Новая задача';
  return <div className="modal-backdrop"><form className="modal task-editor task-compose-editor" role="dialog" aria-modal="true" aria-label={heading}
   onChangeCapture={()=>setEdited(true)}
   onInvalid={event=>{const section=(event.target as HTMLElement).closest('details');if(section)section.open=true;}}
   onSubmit={async e=>{
   e.preventDefault();
-  if(!ownerAllowed)return;
+  if(!ownerAllowed||companySaving||policy==='excessive')return;
   const f=new FormData(e.currentTarget);
   const date=(key:string,original?:string|null)=>{
    const value=f.get(key);
    return value?original&&localDate(original)===value?original:new Date(String(value)+':00+03:00').toISOString():null;
   };
-  const common={price:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
+  const common={price:task&&price===''?undefined:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
-   critical:(extra.critical??String(initial?.critical??false))==='true',resultRequired:(extra.resultRequired??String(initial?.result_required??true))==='true',...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
+   critical:(extra.critical??String(initial?.critical??false))==='true',resultRequired:resultRequired,
+   ...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
-   parentId:String(f.get('parentId')||'').trim()||null,...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
-  if(mode==='conditional'&&onConditional){storeDraft(draftKey);onConditional(common);return;}
+   parentId:(extra.parentId??parent?.id??initial?.parent_id) || null,
+   ...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),
+   ...(!task&&mode==='once'&&extra.companyEpicId?{companyEpicId:extra.companyEpicId}:{}),
+   ...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
+  if(mode==='conditional'&&onConditional){storeDraft(draftKey);onConditional({...common,price:Number(price)});return;}
   const success=mode==='repeat'?await save('/work-design/schedules',{
    template:body,frequency:f.get('frequency'),every:Number(f.get('every')),startsAt:date('startsAt'),
    deadlineHours:f.get('deadlineHours')?Number(f.get('deadlineHours')):null
   },'POST','Расписание сохранено'):await save(task?`/tasks/${encodeURIComponent(task.id)}`:copyOf?`/tasks/${encodeURIComponent(copyOf.id)}/copy`:'/tasks',body,task?'PUT':'POST',copyOf?'Копия создана':undefined);
   if(success){storeDraft(draftKey);close();}
  }}>
-  <div className="panel-heading"><div><h2>{heading}</h2>{parent&&<p>Родительская задача <TaskId number={taskNumber(parent)}/> · {parent.title}</p>}{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/>. Проверьте поля перед созданием.</p>}</div><button type="button" className="icon-button" onClick={close} aria-label="Закрыть">✕</button></div>
+  <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
   <div className="task-compose-body">
   {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
-  {!initial&&<fieldset className="task-mode"><legend>Когда создавать</legend><div>
-   {([{id:'once',label:'Разовая',detail:'Поставить сейчас'},{id:'repeat',label:'Регулярная',detail:'По расписанию'},
-    ...(onConditional?[{id:'conditional',label:'По условию',detail:'При событии в процессе'}]:[])]).map(item=><label key={item.id}>
+  {!initial&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
+   {([{id:'once',label:'Разовая'},{id:'repeat',label:'По расписанию'},
+    ...(onConditional?[{id:'conditional',label:'По условию'}]:[])]).map(item=><label key={item.id}>
     <input type="radio" name="createMode" value={item.id} checked={mode===item.id} onChange={()=>setMode(item.id)}/>
-    <span><strong>{item.label}</strong><small>{item.detail}</small></span>
+    <span>{item.label}</span>
    </label>)}
   </div></fieldset>}
-  {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}
   {voice&&!initial&&<div className="task-voice-draft">
    <div className="drawer-actions"><VoiceRecorder label="Заполнить голосом" hint="Например: «Поставь мне задачу сверить договор до пятницы в 16:00. Цена 1500»." disabled={busy} onSend={async audio=>{
     const draft=await transcribeVoice(audio,'task'),values=draft.values??{};
@@ -180,8 +214,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    {voiceTranscript&&<details><summary>Что распозналось</summary><p>{voiceTranscript}</p></details>}
   </div>}
   <label>Название<input autoFocus name="title" required minLength={3} maxLength={500} value={title} onChange={e=>setTitle(e.target.value)}/></label>
-  <label>Описание<textarea name="description" maxLength={10000} value={description} onChange={e=>setDescription(e.target.value)}/></label>
-  <div className="editor-grid">
+  <div className="editor-grid compose-core">
    <div>
     <EmployeeFilter caption="Исполнитель" label="Исполнитель задачи" value={owner} people={allowedOwners} disabled={!assignees} onChange={value=>{
      setEdited(true);setOwner(value);setBranch(value===initial?.assignee_id&&initial.branch_id!==unassignedBranch?initial.branch_id:'');
@@ -190,40 +223,54 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
      <small className="muted" role="status">Загружаем сотрудников…</small>)}
     {assignees&&!ownerAllowed&&<small className="muted">Выберите доступного исполнителя.</small>}
    </div>
-   <label>Цена задачи · ₽<input name="price" type="number" required min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
+   {task?<div className="compose-deadline"><label>Крайний срок · МСК<input type="datetime-local" readOnly value={localDate(task.deadline)}/></label>
+    <small className="muted">Перенос через согласование</small></div>:
+    mode==='once'?<div className="compose-deadline">
+     <label>Крайний срок · МСК<input type="datetime-local" name="deadline" value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
+     <div className="compose-deadline-shortcuts" aria-label="Быстрые сроки">{[[0,'Сегодня'],[1,'Завтра'],[7,'Через неделю']].map(([days,label])=>
+      <button className="text-button" key={days} type="button" title="В 18:00 МСК" disabled={new Date(deadlineShortcut(Number(days))+':00+03:00')<=new Date()}
+       onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days)));}}>{label} · 18:00</button>)}</div>
+     {deadline&&new Date(deadline+':00+03:00')<new Date()&&<small className="muted">Этот срок уже прошёл</small>}
+    </div>:mode==='repeat'&&<label>Первый запуск · МСК<input type="datetime-local" name="startsAt" required value={schedule.startsAt??''} onChange={e=>setSchedule({...schedule,startsAt:e.target.value})}/></label>}
   </div>
-  {canSetBranch&&mode!=='conditional'&&<label>Филиал или подразделение задачи<select value={branch} onChange={e=>setBranch(e.target.value)}>
-   <option value="">По умолчанию · {initial?.assignee_id===owner?initial.branch_id:allowedOwners.find(person=>person.id===owner)?.branch_id??unassignedBranch}</option>
-   {branch&&!branches.includes(branch)&&<option value={branch}>{branch}</option>}
-   {branches.map(id=><option key={id} value={id}>{id}</option>)}
-  </select></label>}
-  <div className="editor-grid">
-   <label>Приоритет<select value={extra.priority??initial?.priority??'normal'} onChange={e=>setExtra({...extra,priority:e.target.value})}><option value="normal">Обычный</option><option value="high">Высокий</option></select></label>
-   <label>Критичность<select value={extra.critical??String(initial?.critical??false)} onChange={e=>setExtra({...extra,critical:e.target.value})}><option value="false">Обычная</option><option value="true">Критичная</option></select></label>
-   {(!task||task.creator_id===user.id||user.role==='admin')&&<label>Результат при завершении<select disabled={assignedToCreator} value={assignedToCreator?'false':extra.resultRequired??String(initial?.result_required??true)} onChange={e=>setExtra({...extra,resultRequired:e.target.value})}><option value="true">Обязателен</option><option value="false">{assignedToCreator?'Необязателен для задачи себе':'Необязателен'}</option></select></label>}
+  {policy==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea name="deadlineReason" required minLength={12} maxLength={1000} rows={2}
+   value={extra.deadlineReason??''} onChange={e=>setExtra({...extra,deadlineReason:e.target.value})}/></label>}
+  {policy==='excessive'&&<p className="alert error" role="alert">Выберите срок в пределах шести месяцев.</p>}
+  <label>Описание<textarea name="description" rows={3} maxLength={10000} placeholder="Что нужно сделать и какой результат ожидается" value={description} onChange={e=>setDescription(e.target.value)}/></label>
+  <div className="editor-grid compose-core">
+   <label>Цена задачи · ₽<input name="price" type="number" required={!task||taskPrice(task)!==null} min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
+   {canSetBranch&&mode!=='conditional'&&<label>Филиал или подразделение<select value={branch} onChange={e=>setBranch(e.target.value)}>
+    <option value="">По умолчанию · {initial?.assignee_id===owner?initial.branch_id:allowedOwners.find(person=>person.id===owner)?.branch_id??unassignedBranch}</option>
+    {branch&&!branches.includes(branch)&&<option value={branch}>{branch}</option>}
+    {branches.map(id=><option key={id} value={id}>{id}</option>)}
+   </select></label>}
   </div>
-  {!task&&mode==='once'&&<TaskGroupPicker value={extra.groupId??''} onChange={id=>{setEdited(true);setExtra(current=>({...current,groupId:id}));}}/>}
-  {canLink&&<CompanyPicker value={companyId} onChange={value=>{setEdited(true);setCompanyId(value);}}/>}
-  {!task&&mode==='once'&&<><label>Крайний срок · МСК<input type="datetime-local" name="deadline" value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
-   <div className="task-quick-actions">{[[0,'Сегодня, 18:00'],[1,'Завтра, 18:00'],[7,'Через неделю']].map(([days,label])=><button className="button secondary" key={days} type="button" disabled={new Date(deadlineShortcut(Number(days))+':00+03:00')<=new Date()} onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days)));}}>{label}</button>)}</div>
-   {deadlinePolicy(deadline&&deadline+':00+03:00')==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea name="deadlineReason" required minLength={12} maxLength={1000} rows={2}/></label>}
-   {deadlinePolicy(deadline&&deadline+':00+03:00')==='excessive'&&<p className="alert error">Выберите срок в пределах шести месяцев.</p>}
-   {deadline&&new Date(deadline+':00+03:00')<new Date()&&<p className="muted">Этот срок уже прошёл. Проверьте дату перед сохранением.</p>}
-  </>}
-  {!initial&&<TaskHints title={title} description={description} companyId={companyId} tasks={availableTasks} users={users} owner={owner}/>}
-  {mode==='repeat'&&<div className="editor-grid">
-   <label>Первый запуск · МСК<input type="datetime-local" name="startsAt" required value={schedule.startsAt??''} onChange={e=>setSchedule({...schedule,startsAt:e.target.value})}/></label>
+  {mode!=='conditional'&&<fieldset className="compose-flags"><legend className="visually-hidden">Параметры задачи</legend>
+   <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
+   <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
+   {canChooseResult&&<label><input type="checkbox" disabled={assignedToCreator||codeRequiresResult!==undefined} checked={!assignedToCreator&&(codeRequiresResult??resultRequired)}
+    onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>{assignedToCreator?'Для задачи себе результат необязателен':codeRequiresResult!==undefined?(codeRequiresResult?'Результат обязателен по коду':'По коду результат необязателен'):'Требовать результат'}</label>}
+  </fieldset>}
+  {mode==='repeat'&&<div className="editor-grid compose-core">
    <label>Повторять<select name="frequency" value={schedule.frequency??'daily'} onChange={e=>setSchedule({...schedule,frequency:e.target.value})}><option value="daily">По дням</option><option value="weekly">По неделям</option><option value="monthly">По месяцам</option></select></label>
    <label>Интервал<input name="every" type="number" required min="1" max="30" value={schedule.every??'1'} onChange={e=>setSchedule({...schedule,every:e.target.value})}/></label>
    <label>Срок после запуска · часов<input name="deadlineHours" type="number" min="1" max="8760" placeholder="Без срока" value={schedule.deadlineHours??''} onChange={e=>setSchedule({...schedule,deadlineHours:e.target.value})}/></label>
   </div>}
-  {task&&<p className="muted">Крайний срок меняется через запрос переноса. Открытое согласование сохранится и покажет, какие поля изменились.</p>}
-  <details className="compose-extra"><summary>Дополнительные параметры{fields.length?' · '+fields.length+' полей':''}</summary>
+  <div className="editor-grid compose-links">
+   {canLink&&<CompanyPicker value={companyId} allowRegistry disabled={busy} onSaving={setCompanySaving} onChange={value=>{setEdited(true);setCompanyId(value);setExtra(current=>({...current,companyChosen:'true'}));}}/>}
+   {mode!=='conditional'&&<ParentTaskPicker tasks={taskLinks} taskId={task?.id} value={extra.parentId??parent?.id??initial?.parent_id??''}
+    onChange={id=>{setEdited(true);setExtra(current=>({...current,parentId:id}));}}/>}
+  </div>
+  {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}
+  <details className="compose-extra"><summary>Дополнительные параметры{fields.length?' · '+fields.length+' доп. полей':''}</summary>
   {mode!=='conditional'&&<>
-   <div className="editor-grid">{showPlanning&&mode==='once'&&<><label>Плановое начало · МСК<input name="plannedStart" type="datetime-local" value={extra.plannedStart??localDate(plan.start)} onChange={e=>setExtra({...extra,plannedStart:e.target.value})}/></label><label>Плановое окончание · МСК<input name="plannedEnd" type="datetime-local" value={extra.plannedEnd??localDate(plan.end)} onChange={e=>setExtra({...extra,plannedEnd:e.target.value})}/></label></>}
+   <div className="editor-grid compose-core">{showPlanning&&mode==='once'&&<><label>Плановое начало · МСК<input name="plannedStart" type="datetime-local" value={extra.plannedStart??localDate(plan.start)} onChange={e=>setExtra({...extra,plannedStart:e.target.value})}/></label><label>Плановое окончание · МСК<input name="plannedEnd" type="datetime-local" value={extra.plannedEnd??localDate(plan.end)} onChange={e=>setExtra({...extra,plannedEnd:e.target.value})}/></label></>}
     {[{name:'important',label:'Важная задача',value:important,set:setImportant},{name:'customerRisk',label:'Риск потери клиента',value:risk,set:setRisk}].map(v=><label key={v.name}>{v.label}<select name={v.name} value={v.value===true?'yes':v.value===false?'no':'unknown'} onChange={e=>v.set(e.target.value==='unknown'?null:e.target.value==='yes')}><option value="unknown">Не указано</option><option value="yes">Да</option><option value="no">Нет</option></select></label>)}
    </div>
-   <label>ID родительской задачи<input name="parentId" value={extra.parentId??parent?.id??initial?.parent_id??''} onChange={e=>setExtra({...extra,parentId:e.target.value})} placeholder="Необязательно"/></label>
+   {!task&&mode==='once'&&<div className="editor-grid compose-core">
+    <TaskGroupPicker value={extra.groupId??''} onChange={id=>{setEdited(true);setExtra(current=>({...current,groupId:id}));}}/>
+    <TaskGroupPicker company value={extra.companyEpicId??''} canCreate={user.role==='admin'} onChange={id=>{setEdited(true);setExtra(current=>({...current,companyEpicId:id}));}}/>
+   </div>}
   </>}
   <fieldset className="task-custom-fields"><legend>Дополнительные поля</legend>
    {fields.map((field,index)=><div className="field-row" key={index}>
@@ -234,8 +281,9 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    <button className="text-button" type="button" disabled={fields.length>=12} onClick={()=>{setEdited(true);setFields([...fields,{label:'',value:''}]);}}>+ Добавить поле</button>
   </fieldset>
   </details>
+  {!initial&&<TaskHints title={title} description={description} companyId={companyId} tasks={availableTasks} users={users} owner={owner}/>}
   {task&&<label>Причина изменения<textarea name="reason" required minLength={5} maxLength={4000} placeholder="Что меняется и почему" value={extra.reason??''} onChange={e=>setExtra({...extra,reason:e.target.value})}/></label>}
   </div>
-  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" onClick={close}>Отмена</button><button disabled={busy||!ownerAllowed} className="button primary">{mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
+  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" disabled={companySaving} onClick={close}>Отмена</button><button disabled={busy||companySaving||!ownerAllowed||policy==='excessive'} className="button primary">{mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
  </form></div>;
 }

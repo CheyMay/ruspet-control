@@ -29,7 +29,10 @@ test('ordinary assignees get close and deadline shortcuts for overdue and today 
  for(const item of [queue.overdue[0],queue.today[0]]){const quick=quickWorkActions(state,item);assert.equal(quick.finish,'submit');assert(quick.deadline);}
  const self=task('self','worker',today,{creator_id:'worker'}),own=data(worker,{tasks:[self]});
  assert.equal(quickWorkActions(own,workQueue(own).today[0]).finish,'complete');
- const awaiting=data(worker,{tasks,pendingAssignmentIds:['late']});assert.equal(quickWorkActions(awaiting,workQueue(awaiting).overdue[0]).finish,null);
+ const awaiting=data(worker,{tasks,pendingAssignmentIds:['late','today']});
+ const awaitingQueue=workQueue(awaiting);
+ assert.equal(quickWorkActions(awaiting,awaitingQueue.overdue[0]).finish,'submit');
+ assert.equal(quickWorkActions(awaiting,awaitingQueue.today[0]).finish,null);
  const readonly=data(worker,{tasks:[{...tasks[0],workspace_read_only:true}]});
  const row={...queue.overdue[0],task:readonly.tasks[0]};assert.equal(quickWorkActions(readonly,row).finish,null);assert.equal(quickWorkActions(readonly,row).deadline,false);
 });

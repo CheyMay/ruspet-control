@@ -2,9 +2,10 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {AppError,assert,canSee} from './domain.js';
 import {pool,transaction,type Db} from './db.js';
-import {linkedTaskNumber} from './task-numbers.js';
+import {displayTaskNumber,linkedTaskNumber} from './task-numbers.js';
 import {event} from './service.js';
 import {businessDay} from '../shared/queues.js';
+import {completionBlockedByAcceptance} from '../shared/actions.js';
 import {compactTaskTitle} from '../shared/task-title.js';
 import {canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type PlanStep,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import type {Task,User} from '../shared/types.js';
@@ -59,7 +60,7 @@ export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null
 
 export async function requireTaskAcceptance(user:User,task:Task,db:Db){
  if(user.id===task.assignee_id)
-  assert(!(await taskPersonalPlan(user,task,db))?.needsAcceptance,409,'Ознакомьтесь с задачей и укажите длительность для календаря.');
+  assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и укажите длительность для календаря.');
 }
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
  if(!taskIds.length)return [];
@@ -135,7 +136,7 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
    const lead=+when-now>30*minute?30:+when-now>10*minute?10:0;
    const due=new Date(+when-lead*minute),expires=new Date(+when+60*minute);
    const time=planReminderTime.format(when),step=steps.find(item=>item.plannedAt===upcoming&&!item.completedAt)?.title??nextStep;
-   const body=`Ваш план на ${time} МСК\n#${id} · ${compactTaskTitle(task.title,160)}${step?'\nСледующий шаг: '+step:''}`;
+   const body=`Ваш план на ${time} МСК\n#${await displayTaskNumber(id,db)} · ${compactTaskTitle(task.title,160)}${step?'\nСледующий шаг: '+step:''}`;
    await db.query(`INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at,personal_plan_epoch)
     VALUES($1,$2,$3,$4,'task',$5,$6,$7,$8)`,[randomUUID(),`personal-plan:${id}:${current.epoch}:${row.revision}`,
     user.id,id,body,due.toISOString(),expires.toISOString(),current.epoch]);
@@ -203,11 +204,11 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=$1 AND status<>'completed'
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[user.id,first])).rows
-  .filter(task=>canSee(user,task)).map(({id,bitrix_id,title,deadline,status})=>({id,bitrix_id,title,deadline,status}));
+  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
  const canLogWork=canLogStaffWork(user);
  const work=canLogWork?(await db.query<StaffWorkDay>(`SELECT work_date date,worked_minutes minutes,note,revision FROM staff_work_days
   WHERE user_id=$1 AND work_date >= $2 AND work_date < $2::date+interval '1 month' ORDER BY work_date`,[user.id,first])).rows:[];
- const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
+ const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
  const scheduled=plans.filter(p=>p.planned_at).flatMap(p=>{
   const task=compact(p);
   return p.steps.length?p.steps.filter(step=>businessDay(new Date(step.plannedAt)).startsWith(month)).map(step=>({

@@ -69,13 +69,11 @@ main select:disabled { opacity:.6; }
 @media(max-width:620px) { .process-flow { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
 .task-quick-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0 12px; }
-.task-hints,.task-template-library,.task-company-picker { margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:7px; background:var(--theme-surface-soft); }
+.task-hints,.task-template-library { margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:7px; background:var(--theme-surface-soft); }
 .task-template-library summary { cursor:pointer; font-weight:600; }
 .task-hints p,.task-template-library p { margin:5px 0; }
 .task-hints ul { padding-inline-start:18px; margin:4px 0; }
 .task-hints button,.task-company-link button { white-space:normal; text-align:left; }
-.task-company-picker select { width:100%; }
-.task-company-picker label { margin-bottom:8px; }
 .task-template-library .task-share-template { display:flex; flex-direction:row; align-items:center; gap:8px; }
 .okb-related { margin-top:18px; }
 .okb-contact-history p { overflow-wrap:anywhere; white-space:pre-wrap; }

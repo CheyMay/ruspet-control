@@ -561,22 +561,25 @@ test('pricing controls deadline approvals and only the creator accepts completio
 });
 
 test('mobile Tasks switches between assigned and created without changing who can see them',async()=>{
+ const {displayTaskNumber}=await import('../server/task-numbers.js');
  const withMe=await makeTask('Список только исполнителя',at('2000-01-03','12:00'));
  const fromMe=await makeTask('Список только постановщика',at('2000-01-03','13:00'),other);
  const foreign=await makeTask('Задача другого сотрудника',at('2000-01-03','14:00'),other);
+ const [assignedNumber,createdNumber,foreignNumber]=await Promise.all([withMe,fromMe,foreign].map(id=>displayTaskNumber(id)));
+ const hasNumber=(text:string,number:string)=>new RegExp('#'+number+'\\b').test(text);
  await db.pool.query('UPDATE tasks SET creator_id=$2 WHERE id=$1',[fromMe,worker.id]);
  await login(worker);
  const open=(scope?:'mine'|'created')=>api(worker,'/bot/screen?channel=mobile','POST',{screen:'tasks',scope});
  const assigned=await open();
  assert.equal(assigned.status,200);
  assert.equal(assigned.body.taskScope,'mine');
- assert.match(assigned.body.text,new RegExp('#'+withMe));
- assert(!assigned.body.text.includes('#'+fromMe)&&!assigned.body.text.includes('#'+foreign));
+ assert(hasNumber(assigned.body.text,assignedNumber));
+ assert(!hasNumber(assigned.body.text,createdNumber)&&!hasNumber(assigned.body.text,foreignNumber));
  const created=await open('created');
  assert.equal(created.status,200);
  assert.equal(created.body.taskScope,'created');
- assert.match(created.body.text,new RegExp('#'+fromMe));
- assert(!created.body.text.includes('#'+withMe)&&!created.body.text.includes('#'+foreign));
+ assert(hasNumber(created.body.text,createdNumber));
+ assert(!hasNumber(created.body.text,assignedNumber)&&!hasNumber(created.body.text,foreignNumber));
  assert.equal((await open('mine')).body.taskScope,'mine');
 });
 
@@ -682,8 +685,9 @@ test('clearing existing assignments leaves the task active without recording acc
  assert.equal((await service.detail(manager,next)).personalPlan?.needsAcceptance,true);
 });
 
-test('Telegram asks for duration, saves an assignment slot and keeps expired assignments pending',async()=>{
+test('Telegram plans new assignments and can submit expired work directly from an old assignment button',async()=>{
  const bot=await import('../server/bot.js'),service=await import('../server/service.js');
+ const {displayTaskNumber}=await import('../server/task-numbers.js');
  const manager={...other,id:'acceptance-manager',position:'Тестовый менеджер'};
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
  await login(manager);
@@ -705,7 +709,8 @@ test('Telegram asks for duration, saves an assignment slot and keeps expired ass
  const screen=await notices.taskNoticeScreen(manager,channel,notice,paired);
  assert.match(screen.text,/У вас новая задача к ознакомлению/);
  assert.doesNotMatch(screen.text,/Фикстура уведомлений|Крайний срок/);
- const first=screen.buttons.flat().find(button=>button.text==='Ознакомлен #'+assigned);
+ const assignedNumber=await displayTaskNumber(assigned);
+ const first=screen.buttons.flat().find(button=>button.text==='Ознакомлен #'+assignedNumber);
  assert(first);
  const prompt=await bot.botClick(manager,channel,first.token);
  assert.match(prompt.text,/минут/);
@@ -730,17 +735,26 @@ test('Telegram asks for duration, saves an assignment slot and keeps expired ass
  const expiredNotice=await notices.claimTelegramTaskNotice(manager,chatId,at('2035-03-13','10:15'));
  assert(expiredNotice);
  const expiredScreen=await notices.taskNoticeScreen(manager,channel,expiredNotice,paired);
- const expiredAccept=expiredScreen.buttons.flat().find(item=>item.text==='Ознакомлен #'+expired);
+ const expiredNumber=await displayTaskNumber(expired);
+ const expiredAccept=expiredScreen.buttons.flat().find(item=>item.text==='Ознакомлен #'+expiredNumber);
  assert(expiredAccept);
  // A previously delivered button follows the current deadline policy.
  await db.pool.query("UPDATE bot_buttons SET payload=jsonb_set(payload,'{op}','\"form\"') WHERE token=$1",[expiredAccept.token]);
  const expiredPrompt=await bot.botClick(manager,channel,expiredAccept.token);
  assert.match(expiredPrompt.text,/Крайний срок прошёл/);
- assert(!expiredPrompt.buttons.flat().some(item=>item.text==='Сдать результат'));
+ const submit=expiredPrompt.buttons.flat().find(item=>item.text==='Сдать результат');assert(submit);
  const expiredDetail=await service.detail(manager,expired);
  assert.equal(expiredDetail.personalPlan?.plannedAt,null);
  assert(expiredDetail.personalPlan?.needsAcceptance);
- await assert.rejects(()=>workflow.reviewTask(manager,expired,'submit','Готовый результат задачи',expiredDetail.task.version),/Ознакомьтесь/);
+ await bot.botClick(manager,channel,submit.token);
+ const draftResult=await bot.botText(manager,channel,'Готовый результат просроченной задачи','expired-task-result');
+ const send=draftResult.buttons.flat().find(item=>item.text==='Подтвердить и отправить');assert(send);
+ assert.match((await bot.botClick(manager,channel,send.token)).text,/Результат передан на приёмку/);
+ const reviewed=await service.detail(manager,expired);
+ assert.equal(reviewed.task.status,'review');
+ assert.equal(reviewed.task.deadline,expiredDetail.task.deadline);
+ assert.equal(reviewed.task.transfer_count,expiredDetail.task.transfer_count);
+ assert.equal(reviewed.personalPlan?.acceptedAt,null);
 });
 
 test('web acknowledgement requires a plan and cannot schedule beyond the task deadline',async()=>{
@@ -759,10 +773,21 @@ test('web acknowledgement requires a plan and cannot schedule beyond the task de
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,revision:input.revision+1})).status,409);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,accept:false})).status,409);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,durationMinutes:undefined})).status,400);
+  const review={action:'submit',comment:'Готовый результат задачи',expectedVersion:before.task.version};
+  if(!deadline||+deadline>Date.now())assert.equal((await api(manager,path+'/review','POST',review)).status,409);
   const acknowledged=await api(manager,path+'/personal-plan','PUT',input);
   if(deadline&&+deadline<Date.now()){
    assert.equal(acknowledged.status,409);
    assert((await service.detail(manager,id)).personalPlan?.needsAcceptance);
+   assert.equal((await api(manager,path+'/review','POST',{...review,action:'complete'})).status,403);
+   assert.equal((await api(manager,path+'/review','POST',review)).status,200);
+   assert.equal((await api(director,path+'/review','POST',{action:'accept',comment:'',expectedVersion:before.task.version+1})).status,200);
+   const completed=await service.detail(manager,id);
+   assert.equal(completed.task.status,'completed');
+   assert.equal(completed.task.deadline,before.task.deadline);
+   assert.equal(completed.task.transfer_count,before.task.transfer_count);
+   assert.equal(completed.personalPlan?.acceptedAt,null);
+   assert(!completed.events.some(event=>event.kind==='assignment_accepted'));
    continue;
   }
   assert.equal(acknowledged.status,200);

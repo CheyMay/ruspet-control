@@ -95,7 +95,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{
   </div></div>)}
   {show&&<div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}>
    <div className="panel-heading"><div><h2>Делегировать задачу</h2><p><TaskId number={task.id}/> · {task.title}</p></div><button type="button" className="text-button" disabled={busy} onClick={()=>setShow(false)}>Закрыть</button></div>
-   <p className="muted">Руководитель принимает поручение менеджера. После приёмки всех поручений исходная задача закрывается автоматически. Её бюджет и крайний срок сохраняются.</p>
+   <p className="muted">Поручение получит поля исходной задачи. Руководитель принимает результат. После приёмки всех поручений исходная задача закроется автоматически.</p>
    {error&&<p className="alert error" role="alert">{error}</p>}
    {!targets&&!error&&<p role="status">Загружаем подчинённых…</p>}
    {targets?.people.length===0&&<p>В вашей области нет доступных подчинённых.</p>}

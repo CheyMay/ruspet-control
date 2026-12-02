@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 import pg from 'pg';
 import type {User} from '../shared/types.js';
+import {taskNumber} from '../shared/task-number.js';
 
 const name='ruspet_creator_views_'+randomBytes(6).toString('hex');
 let admin:pg.Client,server:Server,origin:string,db:typeof import('../server/db.js'),service:typeof import('../server/service.js');
@@ -17,7 +18,7 @@ async function api(user:User,path:string,method='GET',body?:unknown){
 }
 
 before(async()=>{
- const url=new URL(JSON.parse(await readFile('.local/connection.json','utf8')).url);
+ const url=new URL(process.env.DATABASE_URL??JSON.parse(await readFile('.local/connection.json','utf8')).url);
  assert.equal(url.hostname,'127.0.0.1');
  admin=new pg.Client({connectionString:url.toString()});await admin.connect();await admin.query('CREATE DATABASE '+name);
  url.pathname='/'+name;process.env.DATABASE_URL=url.toString();process.env.DEMO_AUTH='true';
@@ -94,7 +95,7 @@ test('creator views include completed tasks by that creator only and grant read 
  await assert.rejects(()=>bot.botView(viewer,'telegram:fixture-creator-view',{op:'tasks',owner:assignee.id}),/вне доступной команды/);
  const screen=await bot.botClick(viewer,'telegram:fixture-creator-view',entry.token);
  assert(screen.buttons.flat().some(item=>item.text==='К задачам команды'));
- const open=screen.buttons.flat().find(item=>item.text==='#'+task.id);
+ const open=screen.buttons.flat().find(item=>item.text==='#'+taskNumber(detail.body.task));
  assert(open);
  const card=await bot.botClick(viewer,'telegram:fixture-creator-view',open.token);
  assert.match(card.text,/Описание для чтения/);

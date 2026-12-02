@@ -67,6 +67,33 @@ test('company manager drives delegation through shared API; a changed recommenda
  assert.equal((await request(director,'/tasks/'+id2+'/delegate',{expectedVersion:1})).status,403);
 });
 
+test('a delegated task inherits its business fields and links with fresh execution state',async()=>{
+ const client=await company(),parentId=await source();
+ const fromNow=(hours:number)=>new Date(Date.now()+hours*3600000).toISOString();
+ const sharedEpic=(await (await import('../server/task-groups.js')).createTaskGroup(admin,'Тестовый общий эпик',true)).id;
+ const original=(await workflow.createTask(director,{...input(lead.id,client.id),parentId,companyEpicId:sharedEpic,
+  deadline:fromNow(48),plannedStart:fromNow(24),plannedEnd:fromNow(25),priority:'high',critical:true,
+  important:true,customerRisk:true,resultRequired:false,customFields:[{label:'Тестовый заказ',value:'123'}]})).id;
+ const before=await row(original);
+ await assert.rejects(()=>workflow.delegateTask(lead,original,{assigneeId:anna.id,expectedVersion:before.version,
+  deadline:fromNow(12)}),/план должен завершиться до крайнего срока/iu);
+ const created=await workflow.delegateTask(lead,original,{assigneeId:anna.id,expectedVersion:before.version});
+ const delegated=await row(created.id);
+ for(const field of ['title','description','branch_id','price','deadline','planned_start','planned_end','priority','critical',
+  'important','customer_risk','result_required','custom_fields','company_id','parent_id'] as const){
+  assert.deepEqual(delegated[field],before[field],field);
+ }
+ assert.equal(delegated.assignee_id,anna.id);assert.equal(delegated.creator_id,lead.id);
+ assert.equal(delegated.delegated_from_id,original);assert.equal(delegated.transfer_count,0);
+ assert.equal((await db.pool.query('SELECT epic_id FROM company_task_epic_items WHERE task_id=$1',[delegated.id])).rows[0].epic_id,sharedEpic);
+ const {measureTasks}=await import('../shared/process-metrics.js');
+ assert.equal(measureTasks([before,delegated],{metric:'price',filters:[],operator:'>=',threshold:0},new Date()).value,12000);
+ const imported=await source();
+ await db.pool.query('UPDATE tasks SET price=NULL WHERE id=$1',[imported]);
+ const withoutPrice=await workflow.delegateTask(lead,imported,{assigneeId:anna.id,expectedVersion:1});
+ assert.equal((await row(withoutPrice.id)).price,null);
+});
+
 test('imports and current client work supply a manager and allow explicit client selection',async()=>{
  const imported=await okb.saveCompany(director,{name:'Импорт Тест-ОКБ',taxId:null,status:'active',contact:'',notes:''});
  await okb.okbPool().query("UPDATE companies SET xlsx_source=$2 WHERE id=$1",[imported.id,JSON.stringify({manager:anna.name.split(' ').reverse().join(' ').toUpperCase()})]);
@@ -88,6 +115,11 @@ test('imports and current client work supply a manager and allow explicit client
  await workflow.createTask(director,input(anna.id,working.id));
  assert.match((await workflow.delegationTargets(lead,local)).responsibility.reason!,/несколько менеджеров/);
  await assert.rejects(()=>workflow.delegateTask(lead,local,{expectedVersion:1,responsibilityToken:hint.token!}),/Ответственный компании изменился/);
+ const autoSource=await source();
+ await db.pool.query('UPDATE tasks SET source_fields=$2 WHERE id=$1',[autoSource,JSON.stringify({'Компания':imported.name})]);
+ const auto=await workflow.delegateTask(lead,autoSource,{expectedVersion:1});
+ assert.equal((await row(auto.id)).assignee_id,anna.id);
+ assert.equal((await row(auto.id)).company_id,null);
 });
 
 test('CRM snapshots preserve all fields, map external managers, keep business status and support dry-run and repeat sync',async()=>{
@@ -322,7 +354,8 @@ test('DaData fills a focused set of registry fields and keeps its key on the ser
  process.env.DADATA_API_KEY='fixture-api-token';
  globalThis.fetch=async(input,init)=>{
   if(!String(input).startsWith('https://suggestions.dadata.ru/'))return fetchBefore(input,init);
-  assert(String(input).endsWith('/findById/party'));
+  const {query}=JSON.parse(String(init?.body));
+  assert(String(input).endsWith(query==='9990000002'?'/findById/party':'/suggest/party'));
   assert.equal(new Headers(init?.headers).get('Authorization'),'Token fixture-api-token');
   return Response.json({suggestions:[{value:'Тестовое предприятие',data:{inn:'9990000002',kpp:'999001001',
    ogrn:'1234567890123',address:{value:'Тестовый адрес'},state:{status:'ACTIVE'},management:{name:'Не нужен для карточки'}}}]});
@@ -337,5 +370,9 @@ test('DaData fills a focused set of registry fields and keeps its key on the ser
   assert.equal(saved.status,201);
   assert.equal(saved.data.manager_id,anna.id);
   assert.equal(saved.data.kpp,'999001001');
+  const matched=await request(director,'/okb/registry/search',{query:'Название из нового реестра'});
+  assert.equal(matched.data[0].existingId,saved.data.id);
+  const restricted=await request(ivan,'/okb/registry/search',{query:'Название из нового реестра'});
+  assert.equal(restricted.data[0].existingId,null);
  }finally{globalThis.fetch=fetchBefore;delete process.env.DADATA_API_KEY;}
 });

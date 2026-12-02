@@ -10,7 +10,7 @@ import {compactTaskTitle} from '../shared/task-title.js';
 import {escapeHtml as h} from '../shared/report-links.js';
 import {formatPrice,priceBand,priceLabels} from '../shared/pricing.js';
 import {canRequest} from './domain.js';
-import {activeTaskApproval,canComplete,canSetApprovedDeadline,canReview,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import {discussionMessages} from '../shared/task-discussion.js';
 import {detail,config,taskBitrixDiscussion,taskBitrixResults} from './service.js';
 import {canDelegateTask} from './workflow.js';
@@ -49,7 +49,8 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   return result;
  }
  const form=(label:string,kind:string,target?:string,step?:number)=>button(label,'form',{...extra,kind,version:t.version,target,step,revision:target===pending?.id?pending?.action_revision:undefined});
- const resultButton=t.status==='active'&&pending?.type!=='completion'&&!d.personalPlan?.needsAcceptance&&canRequest(u,t)?
+ const blockedByAcceptance=completionBlockedByAcceptance(t,d.personalPlan?.needsAcceptance,now);
+ const resultButton=t.status==='active'&&pending?.type!=='completion'&&!blockedByAcceptance&&canRequest(u,t)?
   canComplete(u,t,d.approvalScope)?form('Завершить задачу','complete'):
    form(last?.state==='returned'?'Отправить доработку':'Сдать результат','submit'):null;
  const waiting=!!pending?.clarification_requested_at&&!pending.clarification_answered_at;
@@ -177,7 +178,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const rows:ReturnType<typeof button>[][]=[];
  const planningRows:ReturnType<typeof button>[][]=[];
  const plan=d.personalPlan;
- if(plan&&t.status==='active'){
+ if(plan&&t.status==='active'&&(!plan.needsAcceptance||blockedByAcceptance)){
   if(plan.needsAcceptance)context.push('Подтвердите ознакомление и укажите длительность. Бот подберёт рабочее время.');
   (plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedAt?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
    {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
