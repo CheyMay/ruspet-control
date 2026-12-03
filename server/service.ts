@@ -29,6 +29,7 @@ import type { Task, User, Rules, Approval, ControlRequest, Step, BitrixDiscussio
 import { assert, canAccess, canSee, canRequest, canManage, globalAccess, evaluate, metrics, moscowDay } from './domain.js';
 import { providers } from './providers.js';
 import {pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentReceipt,taskPersonalPlan} from './personal-calendar.js';
+import {ownerPetProgress} from './owner-pet.js';
 import {analyticsAccess,loadAnalyticsScope,type AnalyticsScope} from './analytics-scope.js';
 import {hasSplitTeams,type TeamTaskIds} from '../shared/team-scopes.js';
 import {displayTaskNumber,linkedTaskNumber,resolveTaskNumber} from './task-numbers.js';
@@ -123,10 +124,12 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const selection={total:available.length,included:tasks.length,checklist:available.filter(t=>exclusionReason(t)==='checklist').length,unfinishedAnalysis:available.filter(t=>exclusionReason(t)==='unfinished_analysis').length};
  const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
- return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,
+ const now=new Date();
+ const pet=includePrivate&&user.root_access?await ownerPetProgress(db,user.id,tasks,now):undefined;
+ return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,pet,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
- teamIds,salesTeams,approvals,editRequests,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
+ teamIds,salesTeams,approvals,editRequests,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),
  events:compactWorkspace?[]:(await db.query('SELECT * FROM task_events WHERE task_id=ANY($1) OR (task_id IS NULL AND $2) ORDER BY created_at DESC LIMIT 250',[ids,globalAccess(user)])).rows,
  notifications:await taskNotifications(user.id,ids,db,{includePersonal:includePrivate}),

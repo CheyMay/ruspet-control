@@ -1,12 +1,12 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,rmdir,writeFile} from 'node:fs/promises';
 import type {Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import pg from 'pg';
-import type {User} from '../shared/types.js';
+import type {Task,User} from '../shared/types.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 
 const name='ruspet_time_test_'+randomBytes(5).toString('hex');
@@ -166,4 +166,64 @@ test('21:00 Moscow claims one owner prompt, and a late reply goes to the origina
  assert.equal((await http('/api/time/reminders',ownerCookie,'PUT',{enabled:false})).status,200);
  await time.sendOwnerTimePrompt(new Date('2024-03-02T18:00:00Z'),send);
  assert.equal(sent.length,1);
+});
+
+test('only root receives pet progress and can plan their own tasks without an acceptance gate',async()=>{
+ const {defaultRules}=await import('../server/domain.js');
+ await db.pool.query('INSERT INTO rule_versions(config,author_id) VALUES($1,$2)',[defaultRules,owner.id]);
+ const create=async(id:string,assignee:string,creator:string,status:Task['status'],plan:string|null=null)=>
+  (await db.pool.query<Task>(`INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,planned_end,status,priority,code)
+   VALUES($1,$1,'','',$2,$3,$4,$5,'normal','') RETURNING *`,[id,assignee,creator,plan,status])).rows[0];
+ const accessTask=await create('pet-plan',owner.id,staff.id,'active');
+ const detail=await (await http('/api/tasks/pet-plan',ownerCookie)).json();
+ assert.equal(detail.personalPlan.needsAcceptance,false);
+ const plannedAt=new Date(Date.now()+60*60_000).toISOString();
+ const plan={epoch:accessTask.assignment_epoch,revision:0,plannedAt,durationMinutes:30,accept:false};
+ assert.equal((await http('/api/tasks/pet-plan/personal-plan',staffCookie,'PUT',plan)).status,403);
+ assert.equal((await http('/api/tasks/pet-plan/personal-plan',ownerCookie,'PUT',plan)).status,200);
+
+ const dayPlan='2026-03-05T13:00:00+03:00';
+ const submitted=await create('pet-submitted',owner.id,staff.id,'review',dayPlan);
+ const open=await create('pet-open',owner.id,owner.id,'active',dayPlan);
+ const past=await create('pet-past',owner.id,owner.id,'completed',dayPlan);
+ const reviewed=await create('pet-reviewed',staff.id,owner.id,'completed',dayPlan);
+ const neighbor=await create('pet-neighbor',staff.id,staff.id,'active',dayPlan);
+ const log=async(task:Task,actor:string,kind:string,status:Task['status'],at:string)=>{
+  const id=randomUUID();
+  await db.pool.query('INSERT INTO task_events(id,task_id,actor_id,kind,message,data,created_at) VALUES($1,$2,$3,$4,$4,$5,$6)',
+   [id,task.id,actor,kind,{before:{...task,status,deadline:dayPlan}},at]);
+  return id;
+ };
+ const morning='2026-03-05T02:00:00Z';
+ await log(submitted,owner.id,'review_submitted','active',morning);
+ await log(submitted,owner.id,'review_submitted','active','2026-03-05T03:00:00Z');
+ await log(past,owner.id,'task_completed','active','2026-03-04T20:59:59Z');
+ await log(reviewed,owner.id,'task_completed','review',morning);
+ await log(neighbor,staff.id,'review_submitted','active',morning);
+ const retracted=await log(open,owner.id,'task_completed','active',morning);
+ const undoId=randomUUID();
+ await db.pool.query(`INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state,undone_at)
+  VALUES($1,$2,$3,'Тест','{}','{}',now())`,[undoId,open.id,owner.id]);
+ await db.pool.query('INSERT INTO event_retractions(event_id,undo_id) VALUES($1,$2)',[retracted,undoId]);
+
+ const {ownerPetProgress}=await import('../server/owner-pet.js');
+ const pet=await ownerPetProgress(db.pool,owner.id,[submitted,open,past,reviewed,neighbor],new Date(morning));
+ assert.equal(pet.day,'2026-03-05');
+ assert.deepEqual(pet.plan.map(({id,done})=>[id,done]),[['pet-open',false],['pet-submitted',true]]);
+ assert.deepEqual(pet.achievements.tenTasks,{count:2,earnedAt:null});
+ assert.equal(pet.achievements.onTime.count,2);
+ assert.equal(pet.achievements.reviewer.count,1);
+ assert.equal(pet.achievements.firstTask.earnedAt,'2026-03-04T20:59:59.000Z');
+
+ const snapshot=async(cookie:string,headers?:Record<string,string>)=>{
+  const response=await http('/api/bootstrap?view=workspace',cookie,'GET',undefined,headers);
+  assert.equal(response.status,200);
+  return response.json();
+ };
+ const rootWorkspace=await snapshot(ownerCookie);
+ const staffWorkspace=await snapshot(staffCookie);
+ const preview=await snapshot(ownerCookie,{'X-Ruspet-View-As':staff.id});
+ assert.equal(rootWorkspace.pet.achievements.onTime.count,2);
+ assert.equal(Object.hasOwn(staffWorkspace,'pet'),false);
+ assert.equal(Object.hasOwn(preview,'pet'),false);
 });

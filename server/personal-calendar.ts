@@ -47,10 +47,10 @@ async function assignmentPlanRow(task:Task,db:Db){
   [task.id,taskEpoch(task),task.assignee_id])).rows[0];
 }
 export async function taskPersonalPlan(user:User,task:Task,db:Db=pool){
- if(task.assignee_id!==user.id||user.root_access)return null;
+ if(task.assignee_id!==user.id)return null;
  const row=await assignmentPlanRow(task,db);
  const plan=row?ownPlan(row):emptyPlan(task);
- return task.status==='active'?plan:{...plan,needsAcceptance:false};
+ return task.status==='active'&&!user.root_access?plan:{...plan,needsAcceptance:false};
 }
 export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null,db:Db){
  const row=plan??await assignmentPlanRow(task,db).then(value=>value?ownPlan(value):null);
@@ -63,7 +63,7 @@ export async function requireTaskAcceptance(user:User,task:Task,db:Db){
   assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и укажите длительность для календаря.');
 }
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
- if(!taskIds.length)return [];
+ if(user.root_access||!taskIds.length)return [];
  return (await db.query<{id:string}>(`SELECT t.id FROM personal_task_plans p
   JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
   WHERE p.user_id=$1 AND t.id=ANY($2) AND t.status='active' AND p.requires_acceptance AND p.accepted_at IS NULL ORDER BY t.id`,
@@ -216,7 +216,7 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
   })):[task];
  }).sort((a,b)=>Date.parse(a.plan.plannedAt!)-Date.parse(b.plan.plannedAt!));
  return {today:businessDay(now),canLogWork,work,deadlines,scheduled,
-  awaiting:plans.filter(p=>p.status==='active'&&p.requires_acceptance&&!p.accepted_at).map(compact)};
+  awaiting:user.root_access?[]:plans.filter(p=>p.status==='active'&&p.requires_acceptance&&!p.accepted_at).map(compact)};
 }
 
 export async function saveStaffWork(user:User,date:string,input:z.infer<typeof staffWorkInput>){

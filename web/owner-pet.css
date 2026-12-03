@@ -1,0 +1,238 @@
+.owner-pet,
+.pet-corner,
+.pet-floating {
+  --pet-accent: var(--theme-accent, #2d7966);
+  --pet-text: var(--theme-text, #25332e);
+  --pet-muted: var(--theme-text-secondary, #53665e);
+  --pet-border: var(--theme-border, #dce5df);
+  --pet-surface: var(--theme-surface, #fff);
+  --pet-soft: var(--theme-surface-soft, #f3f7f4);
+  color: var(--pet-text);
+}
+
+.owner-pet {
+  margin-bottom: 20px;
+  padding: clamp(14px, 2.2vw, 24px);
+}
+.pet-main { display: grid; grid-template-columns: minmax(88px, 128px) minmax(0, 1fr); gap: clamp(14px, 2.5vw, 25px); }
+.pet-scene {
+  display: grid;
+  place-items: center;
+  min-height: 108px;
+  border: 1px solid var(--pet-border);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 50% 70%, color-mix(in srgb, var(--pet-accent) 15%, var(--pet-soft)), var(--pet-soft) 72%);
+}
+.pet-plan { display: grid; align-content: center; gap: 8px; min-width: 0; }
+.pet-title, .pet-progress, .pet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+.pet-title { justify-content: space-between; }
+.pet-progress { gap: 4px 12px; }
+.pet-progress > strong { font-size: 30px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.pet-progress small { font-size: 15px; font-weight: 600; color: var(--pet-muted); }
+.pet-progress > span, .pet-time { color: var(--pet-muted); }
+.pet-meter {
+  display: block;
+  width: 100%;
+  height: 7px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: var(--pet-soft);
+  accent-color: var(--pet-accent);
+  overflow: hidden;
+}
+.pet-meter::-webkit-progress-bar { background: var(--pet-soft); }
+.pet-meter::-webkit-progress-value { background: var(--pet-accent); border-radius: 4px; transition: width 420ms ease; }
+.pet-meter::-moz-progress-bar { background: var(--pet-accent); border-radius: 4px; }
+.pet-link, .pet-icon, .pet-corner-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+}
+.pet-link { color: var(--pet-accent); font-weight: 650; font-size: .92em; padding: 3px 0; }
+.pet-link:hover { text-decoration: underline; }
+.pet-link:focus-visible, .pet-icon:focus-visible, .pet-corner-button:focus-visible { outline: 2px solid var(--pet-accent); outline-offset: 3px; }
+.pet-next { min-width: 0; max-width: 100%; }
+.pet-next > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pet-icon { padding: 3px; color: var(--pet-muted); }
+.pet-message {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--pet-border);
+  border-radius: 8px;
+  background: var(--pet-surface);
+  color: var(--pet-text);
+  font-size: 12px;
+}
+.pet-message[data-mood="important"], .pet-message[data-mood="overdue"] { border-color: color-mix(in srgb, #cc934d 54%, var(--pet-border)); }
+.pet-message[data-mood="achievement"], .pet-message[data-mood="goal"] { border-color: var(--pet-accent); }
+.pet-message > p { flex: 1; min-width: 0; line-height: 1.4; margin: 0; overflow-wrap: anywhere; }
+.pet-message svg, .pet-message button { flex-shrink: 0; }
+.pet-error { color: var(--theme-danger, #ad4840); font-size: 12px; }
+
+.pet-achievements { border-top: 1px solid var(--pet-border); margin-top: 16px; padding-top: 12px; }
+.pet-achievements summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  color: var(--pet-accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+.pet-achievements summary::-webkit-details-marker { display: none; }
+.pet-achievements summary::after { content: '⌄'; margin-left: auto; }
+.pet-achievements[open] summary::after { transform: rotate(180deg); }
+.pet-achievements ul {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.pet-achievements li {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid var(--pet-border);
+  border-radius: 8px;
+  padding: 8px;
+}
+.pet-medal { display: grid; place-items: center; border-radius: 6px; height: 30px; color: var(--pet-muted); background: var(--pet-soft); }
+.pet-achievements li[data-earned="true"] .pet-medal { color: var(--pet-accent); background: color-mix(in srgb, var(--pet-accent) 14%, var(--pet-soft)); }
+.pet-achievements h3 { font-size: 13px; margin: 0; }
+.pet-achievements p { color: var(--pet-muted); font-size: 12px; margin: 2px 0 0; }
+.pet-achievements small { color: var(--pet-muted); font-size: 11px; }
+
+.pet-corner {
+  position: fixed;
+  z-index: 20;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+  width: min(320px, calc(100vw - 28px));
+  pointer-events: none;
+}
+.pet-corner > * { pointer-events: auto; }
+.pet-corner .pet-message, .pet-corner-button { box-shadow: 0 5px 18px #12211b25; }
+.pet-corner-button {
+  gap: 3px;
+  padding: 1px 9px 1px 3px;
+  min-height: 40px;
+  color: var(--pet-text);
+  background: var(--pet-surface);
+  border: 1px solid var(--pet-border);
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.pet-corner .pet-bottle-stage { width: 24px; height: 36px; }
+.owner-pet-window { margin: 0; padding: 0; font: 14px/1.35 "Segoe UI", Arial, sans-serif; background: #101914; }
+.pet-floating {
+  --pet-accent: #99d9bd;
+  --pet-text: #e7f2eb;
+  --pet-muted: #b6c8bd;
+  --pet-border: #41544a;
+  --pet-surface: #202f27;
+  --pet-soft: #314238;
+  padding: 11px;
+}
+.pet-mini-content { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; align-items: center; }
+.pet-mini-content .pet-bottle-stage { width: 44px; height: 66px; }
+.pet-mini-content strong { font-size: 17px; }
+.pet-mini-content p { margin: 1px 0 5px; font-size: 12px; color: var(--pet-muted); }
+.pet-mini-content .pet-meter { height: 5px; margin-bottom: 3px; }
+.pet-floating .pet-message { margin-top: 8px; }
+
+.pet-bottle-stage { display: inline-block; width: 64px; height: 96px; }
+.pet-bottle { display: block; position: relative; width: 100%; height: 100%; transform-origin: 50% 90%; }
+.pet-bottle > img { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.pet-bottle-interior {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(37.5% 25%, 62.5% 25%, 78% 39%, 78% 89%, 72% 92%, 59% 92%, 53% 89%, 44% 89%, 37.5% 92%, 25% 92%, 19% 89%, 19% 40%);
+}
+.pet-bottle-water {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--pet-fill);
+  background: #41b19a;
+  border-top: 2px solid #a6e2cf;
+  transition: height 550ms cubic-bezier(.2,.8,.2,1);
+}
+.pet-bottle-eyes {
+  position: absolute;
+  left: 34.375%;
+  top: 54.1667%;
+  width: 6.25%;
+  height: 4.1667%;
+  color: #23322c;
+  background: currentColor;
+  animation: pet-blink 11s step-end infinite;
+}
+.pet-bottle-eyes::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  transform: translateX(350%);
+}
+.pet-bottle-signal { position: absolute; inset: 0; pointer-events: none; }
+.pet-bottle-signal i, .pet-bottle-water i { position: absolute; display: block; width: 7%; aspect-ratio: 1; opacity: 0; background: #eac57b; }
+.pet-bottle-signal i:nth-child(1) { left: 7%; top: 30%; }
+.pet-bottle-signal i:nth-child(2) { right: 4%; top: 18%; }
+.pet-bottle-signal i:nth-child(3) { right: 16%; top: 4%; }
+.pet-bottle-water i { top: 55%; left: 34%; background: #d3fff2; }
+.pet-bottle-water i:nth-child(2) { top: 73%; left: 61%; }
+.pet-bottle-water i:nth-child(3) { top: 91%; left: 47%; }
+.pet-bottle[data-mood="progress"] { animation: pet-nod 620ms ease; }
+.pet-bottle[data-mood="goal"] { animation: pet-celebrate 880ms cubic-bezier(.2,.6,.35,1); }
+.pet-bottle[data-mood="goal"] .pet-bottle-water i { animation: pet-bubble 1000ms steps(6, end) 2; }
+.pet-bottle[data-mood="achievement"] { animation: pet-celebrate 770ms cubic-bezier(.2,.7,.35,1) 2; }
+.pet-bottle[data-mood="achievement"] .pet-bottle-signal i { animation: pet-spark 1100ms steps(5, end) .15s 1 both; }
+.pet-bottle[data-mood="notice"] { animation: pet-peek 650ms ease; }
+.pet-bottle[data-mood="important"] { animation: pet-attention 900ms ease; }
+.pet-bottle[data-mood="important"] .pet-bottle-signal i:nth-child(2) { animation: pet-spark 780ms steps(4, end) 2; }
+.pet-bottle[data-mood="overdue"] { animation: pet-sigh 1s ease; }
+.pet-bottle[data-mood="overdue"] .pet-bottle-eyes { animation: pet-side-eye 1.6s steps(2, end); }
+
+@keyframes pet-blink { 0%, 62%, 64%, 100% { transform: scaleY(1); } 63% { transform: scaleY(.35); } }
+@keyframes pet-nod { 0%, 100% { transform: none; } 45% { transform: translateY(3%) scaleY(.94); } }
+@keyframes pet-celebrate {
+  0%, 100% { transform: none; }
+  16% { transform: scale(1.09, .89); }
+  48% { transform: translateY(-14%) rotate(-7deg); }
+  74% { transform: translateY(-3%) rotate(5deg); }
+}
+@keyframes pet-bubble { from { opacity: .8; transform: translateY(0); } to { opacity: 0; transform: translateY(-320%); } }
+@keyframes pet-spark { 0%, 100% { opacity: 0; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-110%); } }
+@keyframes pet-peek { 0%, 100% { transform: none; } 43% { transform: rotate(-8deg) translateX(-6%); } }
+@keyframes pet-attention { 0%, 100% { transform: none; } 27% { transform: translateY(-8%) rotate(5deg); } 59% { transform: rotate(-3deg); } }
+@keyframes pet-sigh { 0%, 100% { transform: none; } 40%, 68% { transform: translateY(3%) rotate(8deg) scaleY(.96); } }
+@keyframes pet-side-eye { 0%, 100% { transform: none; } 25%, 75% { transform: translateX(70%) scaleY(.73); } }
+
+@media (max-width: 560px) {
+  .pet-main { grid-template-columns: 68px minmax(0, 1fr); }
+  .pet-scene { min-height: 82px; align-self: start; }
+  .pet-scene .pet-bottle-stage { width: 48px; height: 72px; }
+  .pet-title > h2 { font-size: 15px; }
+  .pet-progress > strong { font-size: 24px; }
+  .pet-message { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-bottle, .pet-bottle *, .pet-meter::-webkit-progress-value { animation: none !important; transition: none !important; }
+}

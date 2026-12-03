@@ -41,6 +41,7 @@ import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingsButton} from './Meetings.js';
 import {OwnerPanel} from './OwnerPanel.js';
+import {OwnerPet,petPictureInPicture} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
 import {ImportantNotices,NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {syncDeviceNotifications} from './DeviceNotifications.js';
@@ -375,7 +376,8 @@ export function App(){
   if(!data)return;
   let polling=false;
   const refreshVisible=()=>{
-   if(document.visibilityState!=='visible'||polling||writeRunning.current||!navigator.onLine)return;
+   const floating=data.user.root_access&&petPictureInPicture()?.window;
+   if((document.visibilityState!=='visible'&&!floating)||polling||writeRunning.current||!navigator.onLine)return;
    polling=true;
    void refresh().catch(()=>{}).finally(()=>{polling=false;});
   };
@@ -587,8 +589,13 @@ export function App(){
  const commandPanel=commandOpen&&!tour&&<CommandPanel key={data.user.id} userId={data.user.id} commands={commands}
   branches={[...new Set(data.tasks.map(task=>task.branch_id).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))}
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
+ const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'&&data.user.root_access?data.pet:undefined;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>{commandPanel}</TaskNumbers>;
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+   {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} obstructed={commandOpen}
+    openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
+    openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):openCommandPage(area)}/>}
+   {commandPanel}</TaskNumbers>;
  }
  const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
  const creatorTaskViews=viewingEmployee||trainingStep?[]:data.creatorTaskViews??[];
@@ -696,6 +703,9 @@ export function App(){
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
   {page==='bot'&&<BotConversation key={data.user.id} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
+  {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
+   obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
+   openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):go(area)}/>}
   {page==='overview'&&!viewingEmployee&&<ImportantNotices items={data.notifications} open={openTask}/>}
   {page==='overview'&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>go('actions',undefined,undefined,bucket)} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
    complete={viewingEmployee?undefined:task=>{beginCompletion(task);}} busy={busy}
@@ -703,7 +713,10 @@ export function App(){
    sales={data.salesTeams?()=>go('tasks','all','sales'):undefined} calendar={viewingEmployee?undefined:()=>go('calendar')}/>}
 
 
-  {!viewingEmployee&&page==='calendar'&&(data.user.root_access?<section className="panel"><div className="panel-heading"><h2>Личный планер</h2><a className="button primary" href="/time">Открыть планер</a></div></section>:<PersonalCalendar open={id=>void openTask(id)} refreshKey={data.serverTime}/>)}
+  {!viewingEmployee&&page==='calendar'&&<>
+   {data.user.root_access&&<section className="panel"><div className="panel-heading"><h2>Учёт времени</h2><a className="button secondary" href="/time">Открыть личный планер</a></div></section>}
+   <PersonalCalendar open={id=>void openTask(id)} refreshKey={data.serverTime}/>
+  </>}
   {page==='analytics'&&!viewingEmployee&&data.analyticsAccess&&<WorkspaceSection label="Загружаем аналитику…"><TeamAnalytics key={data.user.id} splitTeams={!!data.salesTeams} renderTitle={renderTitle} editButton={titleEditButton}
    onTasks={params=>{go('tasks','all',defaultTaskView,'all',true,params);linkHandler.current();}}/></WorkspaceSection>}
 
