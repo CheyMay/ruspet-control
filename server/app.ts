@@ -348,7 +348,8 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  });
  app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor)));
  app.post('/api/owner/meetings',async(req,res)=>{
-  const {id,title}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200)}).strict().parse(req.body);
+  const {id,title,ownerId}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional()}).strict().parse(req.body);
+  assert(ownerId===undefined||ownerId===req.actor.id,403,'Войдите под владельцем, который записал это совещание.');
   res.status(201).json(await createMeeting(req.actor,id,title));
  });
  app.get('/api/owner/meetings/:id',async(req,res)=>res.json(await meetingDetail(req.actor,z.uuid().parse(req.params.id))));

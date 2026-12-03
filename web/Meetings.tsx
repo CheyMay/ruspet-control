@@ -1,65 +1,109 @@
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
-import {AudioLines,Mic,Square,X} from 'lucide-react';
+import {AudioLines,Download,Mic,Square,X} from 'lucide-react';
 import {meetingMaxParts,meetingPartMs,type Meeting,type MeetingListItem} from '../shared/meetings.js';
-import {api} from './api.js';
+import {ApiError,api} from './api.js';
+import {
+ countMeetingParts,listMeetingDrafts,lockMeetingDraft,readMeetingPart,removeMeetingDraft,
+ saveMeetingChunk,saveMeetingDraft,type MeetingDraft,
+} from './meeting-drafts.js';
 import './meetings.css';
 
 type Capture={
- id:string; stream:MediaStream; recorder?:MediaRecorder; timer?:number;
- parts:Blob[]; sent:number; stopped:boolean; busy:boolean;
+ draft:MeetingDraft; unlock:()=>void; stream?:MediaStream; recorder?:MediaRecorder; timer?:number;
+ ready:number; sent:number; stopped:boolean; busy:boolean; meeting?:Meeting;
+ unsaved?:{part:number;audio:Blob};
 };
 type MeetingsIndex={items:MeetingListItem[];enabled:boolean};
 const path='/owner/meetings';
 const mimeTypes=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'];
 const date=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
 
-function release(capture:Capture){
+function releaseMicrophone(capture:Capture){
  window.clearTimeout(capture.timer);
- capture.stream.getTracks().forEach(track=>track.stop());
+ capture.stream?.getTracks().forEach(track=>track.stop());
+ capture.stream=undefined;
 }
 
 async function uploadPart(id:string,part:number,audio:Blob){
- const result=await fetch('/api'+path+'/'+id+'/parts/'+part,{
-  method:'PUT',credentials:'same-origin',headers:{'Content-Type':audio.type},body:audio,signal:AbortSignal.timeout(45000),
- });
- if(!result.ok){
+ try{
+  const result=await fetch('/api'+path+'/'+id+'/parts/'+part,{
+   method:'PUT',credentials:'same-origin',headers:{'Content-Type':audio.type},body:audio,signal:AbortSignal.timeout(45000),
+  });
   const body=await result.json().catch(()=>null);
-  throw new Error(body?.error||'Не удалось отправить часть записи.');
+  if(!result.ok)throw new ApiError(body?.error||'Не удалось отправить часть записи.',result.status);
+  const received:number=body?.received;
+  if(!Number.isInteger(received)||received<=part||received>meetingMaxParts){
+   throw new ApiError('Сервис не подтвердил получение части записи. Повторите отправку.');
+  }
+  return received;
+ }catch(error){
+  if(error instanceof ApiError)throw error;
+  throw new ApiError('Связь прервалась или сервис не ответил. Повторите отправку записи.');
  }
 }
 
-export function MeetingsButton({mobile=false}:{mobile?:boolean}){
+async function openServerMeeting(draft:MeetingDraft){
+ try{return await api<Meeting>(path+'/'+draft.id,'GET',undefined,{timeout:12000});}
+ catch(error){
+  if(!(error instanceof ApiError)||error.status!==404)throw error;
+  return api<Meeting>(path,'POST',{id:draft.id,title:draft.title,ownerId:draft.ownerId},{timeout:12000});
+ }
+}
+const audioPart=(capture:Capture,part:number)=>capture.unsaved?.part===part?capture.unsaved.audio:readMeetingPart(capture.draft.id,part);
+const extension=(audio:Blob)=>audio.type.includes('mp4')?'m4a':audio.type.includes('ogg')?'ogg':'webm';
+
+export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:boolean}){
  const [open,setOpen]=useState(false),[index,setIndex]=useState<MeetingsIndex|null>(null);
+ const [drafts,setDrafts]=useState<MeetingDraft[]|null>(null);
  const [current,setCurrent]=useState<Meeting|null>(null),[title,setTitle]=useState('');
- const [recording,setRecording]=useState(false),[waiting,setWaiting]=useState(false),[summarizing,setSummarizing]=useState(false);
- const [elapsed,setElapsed]=useState(0),[received,setReceived]=useState(0),[error,setError]=useState('');
- const session=useRef<Capture|null>(null),started=useRef(0);
+ const [recording,setRecording]=useState(false),[stopping,setStopping]=useState(false);
+ const [waiting,setWaiting]=useState(false),[uploading,setUploading]=useState(false),[summarizing,setSummarizing]=useState(false);
+ const [elapsed,setElapsed]=useState(0),[stored,setStored]=useState(0),[received,setReceived]=useState(0),[error,setError]=useState('');
+ const session=useRef<Capture|null>(null),started=useRef(0),mounted=useRef(false);
 
  useEffect(()=>{
-  const blocked=(event:BeforeUnloadEvent)=>{if(session.current){event.preventDefault();event.returnValue='';}};
-  window.addEventListener('beforeunload',blocked);
-  return()=>{
-   window.removeEventListener('beforeunload',blocked);
-   const active=session.current;session.current=null;
-   if(active){
-    if(active.recorder?.state==='recording')active.recorder.stop();
-    release(active);
-   }
+  mounted.current=true;
+  const blocked=(event:BeforeUnloadEvent)=>{
+   const active=session.current;
+   if(active&&(active.recorder||active.unsaved)){event.preventDefault();event.returnValue='';}
   };
- },[]);
+  const online=()=>{const active=session.current;if(active?.ready)void flush(active);};
+  window.addEventListener('beforeunload',blocked);
+  window.addEventListener('online',online);
+  return()=>{
+   mounted.current=false;
+   window.removeEventListener('beforeunload',blocked);
+   window.removeEventListener('online',online);
+   const active=session.current;session.current=null;
+   if(!active)return;
+   active.stopped=true;
+   if(active.recorder?.state==='recording')active.recorder.stop();
+   releaseMicrophone(active);
+   if(!active.busy&&!active.recorder)active.unlock();
+  };
+ },[ownerId]);
  useEffect(()=>{
   if(!recording)return;
   const timer=window.setInterval(()=>setElapsed(Math.floor((Date.now()-started.current)/1000)),1000);
   return()=>window.clearInterval(timer);
  },[recording]);
 
- const load=()=>api<MeetingsIndex>(path).then(setIndex);
+ const load=()=>api<MeetingsIndex>(path,'GET',undefined,{timeout:12000}).then(setIndex);
+ const loadDrafts=()=>listMeetingDrafts(ownerId).then(setDrafts);
  function show(){
-  setOpen(true);setError('');void load().catch(e=>setError(e.message));
+  setOpen(true);setError('');
+  void loadDrafts().catch(()=>setError('Не удалось открыть хранилище записей в браузере.'));
+  void load().catch(e=>setError(e.message));
+ }
+ function detach(active:Capture){
+  session.current=null;
+  if(!active.busy&&!active.recorder)active.unlock();
  }
  function close(){
-  if(session.current||waiting||summarizing)return;
+  const active=session.current;
+  if(active&&(active.recorder||active.busy||active.unsaved)||waiting||summarizing)return;
+  if(active){detach(active);void loadDrafts().catch(()=>{});}
   setOpen(false);
  }
  async function summary(id:string){
@@ -69,72 +113,157 @@ export function MeetingsButton({mobile=false}:{mobile?:boolean}){
   finally{setSummarizing(false);}
  }
  async function flush(active:Capture){
-  if(active.busy||session.current!==active)return;
-  active.busy=true;setError('');
+  if(active.busy||session.current!==active||!active.ready&&!active.stopped)return;
+  if(!active.ready){setError('В черновике пока нет звука.');return;}
+  if(!navigator.onLine){setError('Нет связи. Запись можно отправить после восстановления интернета.');return;}
+  active.busy=true;setUploading(true);setError('');
   try{
-   while(active.sent<active.parts.length){
-    await uploadPart(active.id,active.sent,active.parts[active.sent]);
-    active.parts[active.sent]=new Blob();
-    setReceived(++active.sent);
-   }
-   if(active.stopped&&!active.recorder){
-    if(!active.sent)throw new Error('В записи нет звука. Можно закрыть её и попробовать снова.');
-    const saved=await api<Meeting>(path+'/'+active.id+'/finish','POST',{parts:active.sent});
+   const meeting=active.meeting??=await openServerMeeting(active.draft);
+   active.sent=Math.max(active.sent,meeting.part_count);
+   if(session.current!==active)return;
+   setReceived(active.sent);
+   while(session.current===active&&active.sent<active.ready){
+    const audio=await audioPart(active,active.sent);
+    if(!audio)throw new Error('В браузере отсутствует часть записи. Доступное аудио можно скачать.');
     if(session.current!==active)return;
-    session.current=null;setWaiting(false);setCurrent(saved);
-    if(saved.transcript)void summary(saved.id);
-    void load().catch(()=>{});
+    active.sent=await uploadPart(active.draft.id,active.sent,audio);
+    if(session.current===active)setReceived(active.sent);
    }
+   if(session.current!==active||!active.stopped||active.recorder)return;
+   const saved=await api<Meeting>(path+'/'+active.draft.id+'/finish','POST',{parts:active.ready},{timeout:15000});
+   if(!saved.finished_at||saved.part_count!==active.ready){
+    throw new Error('На сервере завершена другая версия записи. Скачайте аудио из браузера.');
+   }
+   const removed=await removeMeetingDraft(active.draft.id).then(()=>true,()=>false);
+   if(session.current!==active)return;
+   setUploading(false);detach(active);setCurrent(saved);
+   if(saved.transcript)void summary(saved.id);
+   if(!removed)setError('Расшифровка сохранена. Локальную копию можно удалить из списка черновиков.');
+   void loadDrafts().catch(()=>{});void load().catch(()=>{});
   }catch(e){if(session.current===active)setError((e as Error).message);}
-  finally{active.busy=false;}
+  finally{
+   active.busy=false;
+   if(session.current===active)setUploading(false);
+   else if(!active.recorder)active.unlock();
+  }
  }
  function stop(active:Capture){
-  active.stopped=true;setRecording(false);setWaiting(true);
+  if(active.stopped)return;
+  active.stopped=true;setRecording(false);setStopping(!!active.recorder);
   window.clearTimeout(active.timer);
   if(active.recorder?.state==='recording')active.recorder.stop();
-  else if(!active.recorder){release(active);void flush(active);}
+  else if(!active.recorder){releaseMicrophone(active);void flush(active);}
  }
  function segment(active:Capture){
   try{
    const mime=mimeTypes.find(type=>MediaRecorder.isTypeSupported(type));
-   const recorder=new MediaRecorder(active.stream,{...(mime?{mimeType:mime}:{}),audioBitsPerSecond:32000});
+   const recorder=new MediaRecorder(active.stream!,{...(mime?{mimeType:mime}:{}),audioBitsPerSecond:32000});
    active.recorder=recorder;
-   const chunks:Blob[]=[];
-   recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+   const part=active.ready,chunks:Blob[]=[];
+   let writing=Promise.resolve(),failed=false;
+   recorder.ondataavailable=({data})=>{
+    if(!data.size)return;
+    const sequence=chunks.push(data)-1;
+    writing=writing.then(async()=>{
+     if(failed)return;
+     try{
+      await saveMeetingChunk({id:active.draft.id,part,sequence,mime:recorder.mimeType||data.type||'audio/webm',audio:data});
+      if(session.current===active)setStored(part+1);
+     }catch{
+      failed=true;
+      if(session.current===active)stop(active);
+     }
+    });
+   };
    recorder.onerror=()=>stop(active);
-   recorder.onstop=()=>{
-    if(session.current!==active)return;
+   recorder.onstop=async()=>{
     window.clearTimeout(active.timer);
+    await writing;
     active.recorder=undefined;
-    if(chunks.length)active.parts.push(new Blob(chunks,{type:recorder.mimeType||chunks[0]?.type||'audio/webm'}));
-    if(active.parts.length>=meetingMaxParts){active.stopped=true;setRecording(false);setWaiting(true);}
-    if(active.stopped)release(active);
+    if(chunks.length){
+     active.ready=part+1;
+     if(failed)active.unsaved={part,audio:new Blob(chunks,{type:recorder.mimeType||chunks[0].type||'audio/webm'})};
+    }
+    if(session.current!==active){
+     releaseMicrophone(active);
+     if(!active.busy)active.unlock();
+     return;
+    }
+    if(active.ready>=meetingMaxParts){active.stopped=true;setRecording(false);}
+    if(active.stopped){releaseMicrophone(active);setStopping(false);}
     else segment(active);
     void flush(active);
    };
-   recorder.start(1000);
+   recorder.start(2000);
    active.timer=window.setTimeout(()=>{if(recorder.state==='recording')recorder.stop();},meetingPartMs);
   }catch{
    active.recorder=undefined;
-   stop(active);setError('Не удалось продолжить запись. Уже отправленные части сохранены.');
+   stop(active);setError('Запись с микрофона прервалась. Собранные части доступны в черновике.');
   }
  }
  async function start(){
+  if(session.current)return;
   setError('');setWaiting(true);
-  let stream:MediaStream|undefined;
+  let stream:MediaStream|undefined,unlock:(()=>void)|undefined;
   try{
    if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia)throw new Error('Запись с микрофона недоступна в этом браузере.');
    stream=await navigator.mediaDevices.getUserMedia({audio:true});
-   const created=await api<Meeting>(path,'POST',{id:crypto.randomUUID(),title:title.trim()||'Совещание '+date.format(new Date())});
-   const active:Capture={id:created.id,stream,parts:[],sent:0,stopped:false,busy:false};
+   const draft={id:crypto.randomUUID(),ownerId,title:title.trim()||'Совещание '+date.format(new Date()),createdAt:new Date().toISOString()};
+   unlock=await lockMeetingDraft(draft.id);
+   await saveMeetingDraft(draft).catch(()=>{throw new Error('Не удалось открыть хранилище аудио. Разрешите браузеру сохранять данные сайта.');});
+   if(!mounted.current){stream.getTracks().forEach(track=>track.stop());unlock();return;}
+   const active:Capture={draft,unlock,stream,ready:0,sent:0,stopped:false,busy:false};
    session.current=active;
-   stream.getAudioTracks().forEach(track=>track.addEventListener('ended',()=>{if(session.current===active&&!active.stopped)stop(active);}));
-   setCurrent(created);setReceived(0);setElapsed(0);started.current=Date.now();
-   setWaiting(false);setRecording(true);segment(active);
+   stream.getAudioTracks().forEach(track=>track.addEventListener('ended',()=>{if(session.current===active)stop(active);}));
+   setTitle('');setCurrent(null);setReceived(0);setStored(0);setElapsed(0);started.current=Date.now();
+   setRecording(true);segment(active);
   }catch(e){
    stream?.getTracks().forEach(track=>track.stop());
-   setWaiting(false);setError(e instanceof DOMException&&e.name==='NotAllowedError'?'Разрешите доступ к микрофону.':(e as Error).message);
-  }
+   unlock?.();setError(e instanceof DOMException&&e.name==='NotAllowedError'?'Разрешите доступ к микрофону.':(e as Error).message);
+  }finally{setWaiting(false);}
+ }
+ async function resume(draft:MeetingDraft){
+  setWaiting(true);setError('');
+  let unlock:(()=>void)|undefined;
+  try{
+   unlock=await lockMeetingDraft(draft.id);
+   const ready=await countMeetingParts(draft.id);
+   if(!ready)throw new Error('В черновике пока нет звука.');
+   if(!mounted.current){unlock();return;}
+   const active:Capture={draft,unlock,ready,sent:0,stopped:true,busy:false};
+   session.current=active;
+   setCurrent(null);setStored(ready);setReceived(0);
+   void flush(active);
+  }catch(e){unlock?.();setError((e as Error).message);}
+  finally{setWaiting(false);}
+ }
+ async function download(draft:MeetingDraft,active?:Capture){
+  setWaiting(true);
+  try{
+   const count=active?.ready??await countMeetingParts(draft.id);
+   const files:Record<string,Uint8Array>={};
+   for(let part=0;part<count;part++){
+    const audio=await (active?audioPart(active,part):readMeetingPart(draft.id,part));
+    if(audio)files[String(part+1).padStart(3,'0')+'.'+extension(audio)]=new Uint8Array(await audio.arrayBuffer());
+   }
+   if(!Object.keys(files).length)throw new Error('В черновике пока нет звука.');
+   const {zipSync}=await import('fflate');
+   const url=URL.createObjectURL(new Blob([new Uint8Array(zipSync(files,{level:0}))],{type:'application/zip'}));
+   const link=document.createElement('a');
+   link.href=url;link.download='meeting-'+draft.createdAt.slice(0,10)+'-'+draft.id.slice(0,8)+'.zip';
+   link.click();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+  }catch(e){setError((e as Error).message);}
+  finally{setWaiting(false);}
+ }
+ async function discard(draft:MeetingDraft){
+  if(!window.confirm('Удалить аудио этого черновика из браузера?'))return;
+  setWaiting(true);setError('');
+  let unlock:(()=>void)|undefined;
+  try{
+   unlock=await lockMeetingDraft(draft.id);
+   await removeMeetingDraft(draft.id);await loadDrafts();
+  }catch(e){setError((e as Error).message);}
+  finally{unlock?.();setWaiting(false);}
  }
  async function read(id:string){
   setError('');
@@ -148,49 +277,59 @@ export function MeetingsButton({mobile=false}:{mobile?:boolean}){
   }catch(e){setError((e as Error).message);}
   finally{setWaiting(false);}
  }
- async function discardUnsent(active:Capture){
-  if(active.busy||!window.confirm('Закрыть запись? На сервере останется только уже распознанный текст.'))return;
-  release(active);session.current=null;setWaiting(false);setError('');void read(active.id);void load().catch(()=>{});
- }
  async function remove(meeting:Meeting){
   if(!window.confirm('Удалить расшифровку и тезисы этого совещания?'))return;
   try{await api(path+'/'+meeting.id,'DELETE');setCurrent(null);await load();}
   catch(e){setError((e as Error).message);}
  }
  const active=session.current;
+ const disabled=waiting||uploading||summarizing;
+ const visibleDrafts=drafts?.filter(draft=>draft.id!==active?.draft.id);
  return <>
   <button type="button" className={mobile?'icon-button meeting-trigger':'button secondary meeting-trigger'}
    aria-label="Совещание" onClick={show}><Mic size={17}/>{!mobile&&<span>Совещание</span>}</button>
   {open&&createPortal(<div className="voice-overlay">
    <section role="dialog" aria-modal="true" aria-labelledby="meeting-title" className="voice-sheet meeting-sheet">
-    <div className="voice-heading"><h2 id="meeting-title">Совещание</h2><button type="button" disabled={!!active||waiting||summarizing}
+    <div className="voice-heading"><h2 id="meeting-title">Совещание</h2><button type="button" disabled={recording||stopping||disabled||!!active?.unsaved}
      className="icon-button" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
-    {!active&&!waiting&&!summarizing&&<div className="meeting-start">
+    {!active&&!disabled&&<div className="meeting-start">
      {index?.enabled?<><label>Название<input value={title} maxLength={200} onChange={event=>setTitle(event.target.value)} placeholder="Например, продажи и сроки"/></label>
       <button type="button" className="button primary" onClick={()=>void start()}><Mic size={17}/> Начать запись</button></>:index&&<p>Запись выключена в настройках или не подключён Groq.</p>}
     </div>}
     {recording&&active&&<div role="status" className="voice-live"><AudioLines size={22}/> Идёт запись <strong>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</strong>
      <button type="button" className="button secondary" onClick={()=>stop(active)}><Square size={16}/> Остановить</button></div>}
-    {active&&<p role="status">Сохранено частей: {received}. {waiting&&!error?'Заканчиваем обработку.':''}</p>}
+    {active&&<p role="status">В браузере сохранено {stored} · Распознано {received}. {stopping?'Сохраняем последнюю часть.':uploading?'Отправляем запись.':''}</p>}
+    {active?.unsaved&&<p className="alert error" role="alert">Браузер не смог сохранить последнюю часть. Оставьте вкладку открытой до отправки или скачайте аудио.</p>}
     {error&&<p className="alert error" role="alert">{error}</p>}
-    {active&&error&&<div className="drawer-actions">
-     <button type="button" className="button secondary" onClick={()=>void flush(active)}>Повторить отправку</button>
-     {active.stopped&&<button type="button" className="text-button" onClick={()=>void discardUnsent(active)}>Оставить сохранённый текст</button>}
+    {active&&!recording&&!stopping&&!uploading&&<div className="drawer-actions">
+     <button type="button" className="button primary" disabled={waiting||!active.ready} onClick={()=>void flush(active)}>Повторить отправку</button>
+     <button type="button" className="button secondary" disabled={waiting||!active.ready} onClick={()=>void download(active.draft,active)}><Download size={16}/> Скачать аудио</button>
     </div>}
-    {!active&&waiting&&<p role="status">Подготавливаем запись…</p>}
+    {active&&recording&&error&&<button type="button" className="button secondary" disabled={uploading} onClick={()=>void flush(active)}>Повторить отправку</button>}
     {summarizing&&<p role="status">Составляем тезисы…</p>}
+    {!active&&!!visibleDrafts?.length&&<section className="meeting-drafts">
+     <h3>Записи на этом устройстве</h3>
+     <ul>{visibleDrafts.map(draft=><li key={draft.id}>
+      <strong>{draft.title}</strong><small>{date.format(new Date(draft.createdAt))}</small>
+      <div className="drawer-actions">
+       <button type="button" className="button secondary" disabled={disabled} onClick={()=>void resume(draft)}>Продолжить обработку</button>
+       <button type="button" className="text-button" disabled={disabled} onClick={()=>void download(draft)}>Скачать аудио</button>
+       <button type="button" className="text-button" disabled={disabled} onClick={()=>void discard(draft)}>Удалить черновик</button>
+      </div>
+     </li>)}</ul>
+    </section>}
     {current&&!active&&<article className="meeting-detail">
      <h3>{current.title}</h3>
      {current.summary&&<><h4>Тезисы</h4><div className="meeting-text">{current.summary}</div></>}
      {current.transcript&&<><h4>Расшифровка</h4><div className="meeting-text">{current.transcript}</div></>}
      {!current.transcript&&<p>Распознанного текста пока нет.</p>}
      <div className="drawer-actions">
-      {!current.finished_at&&current.part_count>0&&<button type="button" className="button secondary" disabled={waiting} onClick={()=>void finishSaved(current)}>Завершить по сохранённым частям</button>}
-      {current.finished_at&&current.transcript&&!current.summary&&<button type="button" className="button secondary" disabled={summarizing} onClick={()=>void summary(current.id)}>Составить тезисы</button>}
-      <button type="button" className="text-button" disabled={waiting||summarizing} onClick={()=>void remove(current)}>Удалить</button>
+      {!current.finished_at&&current.part_count>0&&drafts&&!drafts.some(draft=>draft.id===current.id)&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void finishSaved(current)}>Завершить по сохранённым частям</button>}
+      {current.finished_at&&current.transcript&&!current.summary&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void summary(current.id)}>Составить тезисы</button>}
+      <button type="button" className="text-button" disabled={disabled||drafts?.some(draft=>draft.id===current.id)} onClick={()=>void remove(current)}>Удалить</button>
      </div>
     </article>}
-    {!active&&!waiting&&!summarizing&&!!index?.items.length&&<details className="meeting-library"><summary>Прошлые совещания</summary>
+    {!active&&!disabled&&!!index?.items.length&&<details className="meeting-library"><summary>Прошлые совещания</summary>
      <ul>{index.items.map(meeting=><li key={meeting.id}><button type="button" className="text-button" onClick={()=>void read(meeting.id)}>{meeting.title} · {date.format(new Date(meeting.created_at))}</button></li>)}</ul>
     </details>}
    </section>

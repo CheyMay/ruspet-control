@@ -55,12 +55,14 @@ test('owner can change company analytics and create a private meeting with an or
  assert.equal((await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'role',undo:false})).status,409);
 
  const root=scope+'/meetings',id=randomUUID(),meeting=root+'/'+id;
- assert.equal((await ownerRequest(root,'POST',{id,title:'План работы'})).status,201);
+ assert.equal((await ownerRequest(root,'POST',{id,title:'План работы',ownerId:'another-owner'})).status,403);
+ assert.equal((await ownerRequest(root,'POST',{id,title:'План работы',ownerId:owner})).status,201);
  const sent:string[]=[];
+ let providerUnavailable=true;
  const originalFetch=globalThis.fetch;
  globalThis.fetch=async (url)=>{
   sent.push(String(url));
-  if(String(url).endsWith('/transcriptions'))return Response.json({text:'Обсудили отчёт.'});
+  if(String(url).endsWith('/transcriptions'))return providerUnavailable?new Response(null,{status:503}):Response.json({text:'Обсудили отчёт.'});
   assert(String(url).endsWith('/chat/completions'));return Response.json({choices:[{message:{content:'Обсудили: отчёт.'}}]});
  };
  const part=(n:number)=>realFetch(site+meeting+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
@@ -68,14 +70,17 @@ test('owner can change company analytics and create a private meeting with an or
  try{
   assert.equal((await part(1)).status,409);
   assert.equal((await ownerRequest(meeting+'/finish','POST',{parts:2})).status,409);
+  assert.equal((await part(0)).status,502);
+  assert.equal((await (await ownerRequest(meeting)).json()).part_count,0);
+  providerUnavailable=false;
   assert.equal((await part(0)).status,200);
   assert.equal((await part(0)).status,200);
-  assert.equal(sent.length,1);
+  assert.equal(sent.length,2);
   assert.equal((await request(meeting)).status,403);
   const finished=await ownerRequest(meeting+'/finish','POST',{parts:1});
   assert.equal(finished.status,200);assert.equal((await finished.json()).transcript,'Обсудили отчёт.');
   assert.equal((await (await ownerRequest(meeting+'/summary','POST',{})).json()).summary,'Обсудили: отчёт.');
-  assert.equal(sent.length,2);
+  assert.equal(sent.length,3);
   const flags=await (await ownerRequest(scope+'/controls')).json();
   assert.equal((await ownerRequest(scope+'/controls','PUT',{...flags,meetings:false,web_voice:false})).status,200);
   assert.equal((await ownerRequest(root,'POST',{id:randomUUID(),title:'Новое'})).status,409);
