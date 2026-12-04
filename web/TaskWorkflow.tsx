@@ -9,7 +9,7 @@ import {taskPrice} from '../shared/pricing.js';
 import {api} from './api.js';
 import {useEffect,useState} from 'react';
 import type {ApprovalScope,Task,User} from '../shared/types.js';
-import {canComplete,canReview} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,canComplete,canReview} from '../shared/actions.js';
 import {TaskPeople} from './TaskPeople.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
@@ -38,7 +38,7 @@ export function ReviewActions({task,user,busy,act,scope,withdrawsDeadline=false,
  const [comment,setComment]=useState('');
  const submit=user.id===task.assignee_id||user.id===task.creator_id||['admin','director','sales_head','branch_manager'].includes(user.role);
  const reviewer=canReview(user,task,scope);
- if(task.status==='completed'||task.status==='active'&&(!submit||canComplete(user,task,scope))||task.status==='review'&&!reviewer)return null;
+ if(task.status==='completed'||task.status==='active'&&(!submit||bitrixAllowsDirectCompletion(task)||canComplete(user,task,scope))||task.status==='review'&&!reviewer)return null;
  const returning=task.status==='review';
  const required=returning||taskRequiresResult(task);
  return <form className="review-actions" onSubmit={async event=>{
@@ -249,7 +249,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
    <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
    {canChooseResult&&<label><input type="checkbox" disabled={assignedToCreator||codeRequiresResult!==undefined} checked={!assignedToCreator&&(codeRequiresResult??resultRequired)}
-    onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>{assignedToCreator?'Для задачи себе результат необязателен':codeRequiresResult!==undefined?(codeRequiresResult?'Результат обязателен по коду':'По коду результат необязателен'):'Требовать результат'}</label>}
+    onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>{assignedToCreator?'Для задачи себе описание результата необязательно':codeRequiresResult!==undefined?(codeRequiresResult?'Описание результата обязательно по коду':'По коду описание результата необязательно'):'Требовать описание результата'}</label>}
   </fieldset>}
   {mode==='repeat'&&<div className="editor-grid compose-core">
    <label>Повторять<select name="frequency" value={schedule.frequency??'daily'} onChange={e=>setSchedule({...schedule,frequency:e.target.value})}><option value="daily">По дням</option><option value="weekly">По неделям</option><option value="monthly">По месяцам</option></select></label>

@@ -10,6 +10,12 @@ export function fieldValue(raw:Record<string,unknown>,code:string):unknown {
  assert(keys.length<=1,409,'Неоднозначное имя поля Битрикс24: '+code);
  return keys.length?raw[keys[0]]:undefined;
 }
+export function readTaskControl(raw:Record<string,unknown>):boolean|null {
+ const value=fieldValue(raw,'TASK_CONTROL');
+ if(value==='Y'||value===true)return true;
+ if(value==='N'||value===false)return false;
+ return null;
+}
 export async function discoverTaskFields(request:BitrixRequest){
  const result=await request<{fields:Record<string,Record<string,unknown>>}>('tasks.task.getFields',{});
  if(!result.fields||typeof result.fields!=='object'||Array.isArray(result.fields))throw Error('Нет описания полей задачи.');
@@ -18,7 +24,7 @@ export async function discoverTaskFields(request:BitrixRequest){
  for(const [code,description] of rows)await pool.query('INSERT INTO bitrix_field_catalog(code,description) VALUES($1,$2) ON CONFLICT(code) DO UPDATE SET description=excluded.description,fetched_at=now()',[code,JSON.stringify(description)]);
  return rows.map(([code,description])=>({code,...description}));
 }
-export async function fullSelection(db:Db=pool){return ['*',...(await db.query("SELECT code FROM bitrix_field_catalog WHERE code LIKE 'UF\\_%' ESCAPE '\\' ORDER BY code")).rows.map(r=>r.code),'UF_CRM_TASK','UF_TASK_WEBDAV_FILES','UF_MAIL_MESSAGE','CHAT_ID','RELATED_TASKS'];}
+export async function fullSelection(db:Db=pool){return ['*',...(await db.query("SELECT code FROM bitrix_field_catalog WHERE code LIKE 'UF\\_%' ESCAPE '\\' ORDER BY code")).rows.map(r=>r.code),'UF_CRM_TASK','UF_TASK_WEBDAV_FILES','UF_MAIL_MESSAGE','CHAT_ID','RELATED_TASKS','TASK_CONTROL'];}
 export async function mapBitrixUser(request:BitrixRequest,userId:string,externalId:string,confirmed:boolean){
  const local=(await pool.query('SELECT id,name,role FROM users WHERE id=$1',[userId])).rows[0];assert(local,404,'Локальный пользователь не найден.');
  assert(bitrixId(externalId),400,'Нужен числовой ID пользователя Битрикс24.');

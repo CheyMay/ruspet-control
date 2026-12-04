@@ -79,7 +79,7 @@ import {approvalChangeLines} from '../shared/approval-changes.js';
 import { CompleteTaskDialog,ReviewActions,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
 import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
-import {activeTaskApproval,approvalTurn,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import { History as TaskHistory } from './History.js';
 import { Operations } from './Operations.js';
 import {api,ApiError,loadWorkspace,viewAs} from './api.js';
@@ -533,7 +533,7 @@ export function App(){
       <button type="button" className="button secondary" disabled={busy} onClick={()=>{beginCompletion(t);}}>Завершить</button>}
      {!viewingEmployee&&!t.workspace_read_only&&t.status==='active'&&approval?.type!=='completion'&&
       (approval?.type==='deadline'||pendingAcceptance)&&allowedRequest(data!.user,t)&&
-      !canComplete(data!.user,t,data!.approvalScope)&&!blockedByAcceptance&&
+      !bitrixAllowsDirectCompletion(t)&&!canComplete(data!.user,t,data!.approvalScope)&&!blockedByAcceptance&&
       <button type="button" className="button secondary" disabled={busy} onClick={()=>void openTask(t.id,'result')}>Сдать результат</button>}
     </div></td>
    </tr>;})}</tbody>
@@ -637,7 +637,7 @@ export function App(){
  const cardApproval=detail?.approvals.find(a=>activeTaskApproval(detail.task,a));
  const cardBlockedByAcceptance=!!detail&&completionBlockedByAcceptance(detail.task,detail.personalPlan?.needsAcceptance,now);
  const cardCanComplete=!!detail&&!cardReadOnly&&cardApproval?.type!=='completion'&&!cardBlockedByAcceptance&&canComplete(data.user,detail.task,detail.approvalScope);
- const cardCanSubmit=!!detail&&!cardReadOnly&&!cardCanComplete&&!cardBlockedByAcceptance&&
+ const cardCanSubmit=!!detail&&!cardReadOnly&&!cardCanComplete&&!cardBlockedByAcceptance&&!bitrixAllowsDirectCompletion(detail.task)&&
   cardApproval?.type!=='completion'&&detail.task.status==='active'&&allowedRequest(data.user,detail.task);
  const cardTab=drawerTab==='result-review'?'result':drawerTab==='edit-approval'?'approvals':
   ['result','approvals','discussion','history'].includes(drawerTab)?drawerTab:'info';

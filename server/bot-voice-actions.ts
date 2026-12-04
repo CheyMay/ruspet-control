@@ -2,7 +2,7 @@ import {resolveTaskNumber} from './task-numbers.js';
 import type {Db} from './db.js';
 import {assert,canManage,canRequest,canSee} from './domain.js';
 import {taskEditAccess} from './task-edit-permissions.js';
-import {canComplete,canReview} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,canComplete,canReview} from '../shared/actions.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import {parsePrice} from '../shared/pricing.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -169,6 +169,7 @@ export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  const reviewer=task.status==='review'&&canReview(actor,task,scope);
  if(kind==='submit'&&reviewer)kind='accept';
  else if(kind==='submit'&&canComplete(actor,task,scope))kind='complete';
+ if(kind==='submit'&&bitrixAllowsDirectCompletion(task))assert(false,403,'Завершить эту задачу может её исполнитель или постановщик.');
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' ORDER BY created_at DESC LIMIT 1",[task.id])).rows[0];
  if((kind==='accept'||kind==='return')&&pending?.type==='completion'&&reviewer)
   kind=kind==='accept'?'approve':'reject';

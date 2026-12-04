@@ -8,7 +8,7 @@ import {assert,AppError} from './domain.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
-import {fieldValue} from './bitrix-fields.js';
+import {fieldValue,readTaskControl} from './bitrix-fields.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
@@ -18,7 +18,7 @@ import {unassignedBranch} from '../shared/branches.js';
 import type {Task,User} from '../shared/types.js';
 
 const statuses:Record<string,Task['status']>={'2':'active','3':'active','4':'review','5':'completed'};
-const properties=['title','description','deadline','status','assignee_id','creator_id','planned_start','planned_end','completed_at','price'] as const;
+const properties=['title','description','deadline','status','assignee_id','creator_id','planned_start','planned_end','completed_at','price','bitrix_task_control'] as const;
 type Property=typeof properties[number];
 type Values=Pick<Task,Property>;
 type Person={ID:string;NAME?:string;LAST_NAME?:string;SECOND_NAME?:string};
@@ -27,12 +27,12 @@ const taskResource='task_inbound',newTaskResource='task_inbound_new',commentsRes
 const missingDiscussionLink='Сначала нужно подтвердить связь задачи с Битрикс24.';
 const outsideRoster='Исполнитель вне подтверждённого состава обмена.';
 const readFields=['ID','TITLE','DESCRIPTION','STATUS','RESPONSIBLE_ID','CREATED_BY','DEADLINE','START_DATE_PLAN',
- 'END_DATE_PLAN','CLOSED_DATE','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK'];
+ 'END_DATE_PLAN','CLOSED_DATE','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK','TASK_CONTROL'];
 const selection=()=>[...readFields,...(process.env.BITRIX_INBOUND_PRICE_FIELD?[process.env.BITRIX_INBOUND_PRICE_FIELD]:[])];
 
 function localValues(task:Task):Values{
  const {title,description,deadline,status,assignee_id,creator_id,planned_start,planned_end,completed_at}=task;
- return {title,description,deadline,status,assignee_id,creator_id,planned_start:planned_start??null,planned_end,completed_at,price:taskPrice(task)};
+ return {title,description,deadline,status,assignee_id,creator_id,planned_start:planned_start??null,planned_end,completed_at,price:taskPrice(task),bitrix_task_control:task.bitrix_task_control??null};
 }
 function readDate(raw:Record<string,unknown>,key:string){
  const value=fieldValue(raw,key);
@@ -74,6 +74,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    if(!known.rowCount)return {ignored:outsideRoster};
   }
  }
+ const control=readTaskControl(raw);
  const state=statuses[remote.status??''];
  assert(state,409,'Статус задачи Битрикс24 требует отдельного сопоставления.');
  const people=await peopleFor(request,raw);
@@ -105,11 +106,11 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     AND source_fields->>'ID'=id LIMIT 1`,[owner.id,owner.branch_id]);
    const branch=differentBranch.rowCount?unassignedBranch:owner.branch_id;
    const created=(await db.query<Task>(`INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,deadline,
-    original_deadline,planned_start,planned_end,status,priority,code,created_at,updated_at,completed_at,price,source_fields,source_status)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'normal',$11,$12,coalesce($13::timestamptz,$12),$14,$15,jsonb_build_object('ID',$1::text),$16)
+    original_deadline,planned_start,planned_end,status,priority,code,created_at,updated_at,completed_at,price,source_fields,source_status,bitrix_task_control)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'normal',$11,$12,coalesce($13::timestamptz,$12),$14,$15,jsonb_build_object('ID',$1::text),$16,$17)
     RETURNING *`,[id,remote.title,remote.description,branch,owner.id,people.get(remote.createdBy!),remote.deadline,
      readDate(raw,'START_DATE_PLAN'),readDate(raw,'END_DATE_PLAN'),state,remote.title.trim().split(/\s/)[0],sourceDate,readDate(raw,'CHANGED_DATE'),
-     state==='completed'?readDate(raw,'CLOSED_DATE'):null,price,remote.status])).rows[0];
+     state==='completed'?readDate(raw,'CLOSED_DATE'):null,price,remote.status,control])).rows[0];
    await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,$3)',[id,JSON.stringify(created),created.version]);
    const baseline=localValues(created);
    await stage(remote,db,raw);
@@ -126,7 +127,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    FROM task_events WHERE task_id=$1 AND kind IN ('source_refreshed','imported') ORDER BY created_at DESC,id DESC LIMIT 1`,[id])).rows[0]?.snapshot as Task|undefined;
   assert(link?.baseline?.inbound||baselineEvent,409,'Нет исходного снимка задачи для безопасной сверки.');
   const local=localValues(task);
-  const base:Values=link?.baseline?.inbound??localValues(baselineEvent!);
+  const storedBase:Values=link?.baseline?.inbound??localValues(baselineEvent!);
+  const base={...storedBase,bitrix_task_control:storedBase.bitrix_task_control??null};
   const exchange=link?(await db.query('SELECT sync_linked_tasks,price_field FROM bitrix_live_config WHERE id=1')).rows[0]:null;
   const linkedExchange=!!exchange?.sync_linked_tasks;
   const held=new Set<Property>();
@@ -145,7 +147,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    assignee_id:people.get(remote.responsibleId!)!,creator_id:people.get(remote.createdBy!)!,
    planned_start:fieldValue(raw,'START_DATE_PLAN')===undefined?local.planned_start:readDate(raw,'START_DATE_PLAN'),
    planned_end:fieldValue(raw,'END_DATE_PLAN')===undefined?local.planned_end:readDate(raw,'END_DATE_PLAN'),
-   completed_at:state==='completed'?readDate(raw,'CLOSED_DATE'):null,price:field?price:local.price};
+   completed_at:state==='completed'?readDate(raw,'CLOSED_DATE'):null,price:field?price:local.price,
+   bitrix_task_control:control??local.bitrix_task_control};
   const workflowFields:Property[]=['status','assignee_id','creator_id','completed_at'];
   const permissionConflict=!authoritative&&workflowFields.some(key=>!equal(local[key],base[key])&&!equal(local[key],next[key]));
   // Result review can be local until the creator decides it. Keep it while the portal
@@ -162,13 +165,13 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    if(changed.includes('status')&&merged.status!=='active')await requireAcceptedDelegations(db,id);
    const updated=(await db.query<Task>(`UPDATE tasks SET title=$2,description=$3,deadline=$4,status=$5,assignee_id=$6,
     creator_id=$7,planned_start=$8,planned_end=$9,completed_at=$10,price=$11,code=$12,branch_id=$13,
-    source_status=$14,version=version+1,updated_at=now(),
+    source_status=$14,bitrix_task_control=$17,version=version+1,updated_at=now(),
     source_fields=CASE WHEN $15 THEN source_fields-'Цена задачи' ELSE source_fields END,
     transfer_count=transfer_count+CASE WHEN $16 AND deadline IS DISTINCT FROM $4::timestamptz THEN 1 ELSE 0 END
     WHERE id=$1 RETURNING *`,[id,merged.title,merged.description,merged.deadline,merged.status,merged.assignee_id,merged.creator_id,
     merged.planned_start,merged.planned_end,merged.completed_at,merged.price,merged.title.trim().split(/\s/)[0],
     task.branch_id,changed.includes('status')?remote.status:task.source_status,
-    changed.includes('price')&&merged.price===null,!!link])).rows[0];
+    changed.includes('price')&&merged.price===null,!!link,merged.bitrix_task_control])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
    await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
    if(changed.includes('status')&&updated.status!=='review')await db.query(`UPDATE task_submissions SET state=$2,

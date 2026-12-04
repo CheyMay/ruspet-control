@@ -10,7 +10,7 @@ import {compactTaskTitle} from '../shared/task-title.js';
 import {escapeHtml as h} from '../shared/report-links.js';
 import {formatPrice,priceBand,priceLabels} from '../shared/pricing.js';
 import {canRequest} from './domain.js';
-import {activeTaskApproval,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,bitrixAllowsDirectCompletion,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import {discussionMessages} from '../shared/task-discussion.js';
 import {detail,config,taskBitrixDiscussion,taskBitrixResults} from './service.js';
 import {canDelegateTask} from './workflow.js';
@@ -52,7 +52,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const blockedByAcceptance=completionBlockedByAcceptance(t,d.personalPlan?.needsAcceptance,now);
  const resultButton=t.status==='active'&&pending?.type!=='completion'&&!blockedByAcceptance&&canRequest(u,t)?
   canComplete(u,t,d.approvalScope)?form('Завершить задачу','complete'):
-   form(last?.state==='returned'?'Отправить доработку':'Сдать результат','submit'):null;
+   bitrixAllowsDirectCompletion(t)?null:form(last?.state==='returned'?'Отправить доработку':'Сдать результат','submit'):null;
  const waiting=!!pending?.clarification_requested_at&&!pending.clarification_answered_at;
  const change=pending?.task_change;
  const approvalRows:ReturnType<typeof button>[][]=[];
@@ -211,6 +211,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  if(t.status==='completed'&&t.completed_at)facts.push('Закрыта '+date(t.completed_at)+' МСК');
  if(t.status!=='completed')facts.push(t.deadline?'Крайний срок '+date(t.deadline)+' МСК':'Без крайнего срока');
  facts.push(...taskFacts);
+ if(d.bitrixLinked&&t.bitrix_task_control!=null)facts.push('Приёмка в Битрикс24 · '+(t.bitrix_task_control?'требуется':'выключена'));
  if(!plan&&d.assignmentReceipt)facts.push(d.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Исполнитель ещё не ознакомился');
  if(plan?.plannedDay)facts.push('Мой план · '+plan.plannedDay.split('-').reverse().join('.')+' МСК');
  if(t.status==='review'&&!pending&&canComplete(u,t,d.approvalScope))rows.push([form('Завершить задачу','complete')]);

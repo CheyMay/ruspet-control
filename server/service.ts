@@ -2,7 +2,7 @@ import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
 import {taskNotifications} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
-import {activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
 import {loadDeadlineHistories,queueDeadlineHistories} from './deadline-history.js';
 import {taskPrice} from '../shared/pricing.js';
 import {cancelTaskApproval,keepTaskApprovals} from './approval-updates.js';
@@ -295,7 +295,10 @@ async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline']):P
 async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;expectedVersion:number}) {
  return transaction(async db=>{
   const task=await taskFor(db,id,user,true); assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
-  if(input.type==='completion')await requireTaskAcceptance(user,task,db);
+  if(input.type==='completion'){
+   await requireTaskAcceptance(user,task,db);
+   assert(!bitrixAllowsDirectCompletion(task),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
+  }
   assert(task.version===input.expectedVersion,409,'Задача изменилась. Обновите карточку.');
   assert(task.status!=='completed',409,'Задача уже завершена.');
   const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' FOR UPDATE",[id])).rows[0];

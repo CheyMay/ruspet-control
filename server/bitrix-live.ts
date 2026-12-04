@@ -7,19 +7,20 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {pool,transaction,type Db} from './db.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
-import {fieldValue,fullSelection} from './bitrix-fields.js';
+import {fieldValue,fullSelection,readTaskControl} from './bitrix-fields.js';
 import {bitrixId,remoteTask} from './bitrix-sync.js';
 import {queueRefresh} from './bitrix-events.js';
+import {bitrixAllowsDirectCompletion} from '../shared/actions.js';
 import {parsePrice,taskPrice} from '../shared/pricing.js';
 import {MockTaskProvider} from './providers.js';
 import {assert} from './domain.js';
 import type {Task} from '../shared/types.js';
 
-type Values={title:string;description:string;deadline:string|null;assignee_id:string;creator_id:string;price:number|null;status:Task['status']};
+type Values={title:string;description:string;deadline:string|null;assignee_id:string;creator_id:string;price:number|null;status:Task['status'];bitrix_task_control:boolean|null};
 type Config={enabled:boolean;group_id:string|null;price_field:string|null;sync_linked_tasks:boolean};
 const changeFields=['title','description','deadline','assignee_id','price','status'] as const;
 const same=(a:unknown,b:unknown)=>equal(a??null,b??null);
-const localValues=(task:Task):Values=>({...task,price:taskPrice(task)});
+const localValues=(task:Task):Values=>({...task,price:taskPrice(task),bitrix_task_control:task.bitrix_task_control??null});
 export async function configureLive(groupId:string,priceField:string){
  assert(bitrixId(groupId)&&/^UF_[A-Z0-9_]+$/.test(priceField),400,'Укажите ID проекта и точный код поля цены UF_….');
  const field=(await pool.query('SELECT description FROM bitrix_field_catalog WHERE code=$1',[priceField])).rows[0];
@@ -80,20 +81,22 @@ async function remoteValues(raw:Record<string,unknown>,cfg:Config):Promise<Value
   assert(new Set(participants.map(p=>p.user_id)).size===new Set([owner.user_id,author.user_id]).size,409,'Исполнитель или постановщик находятся вне состава пилота.');
  }
  const task=remoteTask(raw);
- return {title:task.title,description:task.description,deadline:task.deadline,price,assignee_id:owner.user_id,creator_id:author.user_id,status:state};
+ return {title:task.title,description:task.description,deadline:task.deadline,price,assignee_id:owner.user_id,creator_id:author.user_id,status:state,bitrix_task_control:readTaskControl(raw)};
 }
 async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknown>,initial=false){
  if(next.status!==task.status&&next.status!=='active')await requireAcceptedDelegations(db,task.id);
  const owner=(await db.query('SELECT branch_id FROM users WHERE id=$1',[next.assignee_id])).rows[0];
  const changed:string[]=[...changeFields,'creator_id' as const].filter(k=>!same(localValues(task)[k],next[k]));
+ const control=next.bitrix_task_control??task.bitrix_task_control??null;
+ if(!same(task.bitrix_task_control,control))changed.push('bitrix_task_control');
  const branch=task.assignee_id===next.assignee_id?task.branch_id:owner.branch_id;
  if(branch!==task.branch_id)changed.push('branch_id');if(!changed.length)return;
  const closed=fieldValue(raw,'CLOSED_DATE');
  const updated=(await db.query<Task>(`UPDATE tasks SET title=$2,description=$3,deadline=$4,assignee_id=$5,price=$6,status=$7,
  creator_id=$8,code=$9,branch_id=$10,version=version+1,updated_at=now(),
  transfer_count=transfer_count+CASE WHEN NOT $13 AND deadline IS DISTINCT FROM $4::timestamptz THEN 1 ELSE 0 END,
- completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12 WHERE id=$1 RETURNING *`,
- [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial])).rows[0];
+ completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12,bitrix_task_control=$14 WHERE id=$1 RETURNING *`,
+ [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
  await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
  if(next.status==='completed'||task.assignee_id!==next.assignee_id)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
@@ -113,7 +116,7 @@ export async function activateLiveTask(request:BitrixRequest,id:string,acceptBit
  assert(!cfg.sync_linked_tasks,409,'Обмен для связанных задач уже настроен централизованно.');
  assert(!link.live_enabled,409,'Задача уже включена в пилот. Повторная активация не сбрасывает очередь.');
  const raw=await readLiveTask(request,String(link.external_id)),remote=await remoteValues(raw,cfg);
- assert(['Y',true].includes(fieldValue(raw,'TASK_CONTROL') as 'Y'),409,'Для пилота включите контроль после завершения задачи в Битрикс24.');
+ assert(remote.bitrix_task_control===true,409,'Для пилота включите контроль после завершения задачи в Битрикс24.');
  return transaction(async db=>{
   await lockDelegationChain(db,id);
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
@@ -215,17 +218,19 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  }
  return {fields,next,replay,retained,roleChanged,rebased:replay.filter(key=>conflicts.includes(key))};
 }
-async function changeStatus(request:BitrixRequest,externalId:string,raw:Record<string,unknown>,desired:Task['status'],write:(method:Parameters<BitrixRequest>[0],body:object)=>Promise<unknown>){
+async function changeStatus(request:BitrixRequest,externalId:string,raw:Record<string,unknown>,desired:Task['status'],write:(method:Parameters<BitrixRequest>[0],body:object)=>Promise<unknown>,directOnly=false){
  let status=String(fieldValue(raw,'STATUS'));
  if(desired==='active'){
   if(status==='4')await write('tasks.task.disapprove',{taskId:externalId});
   else if(status==='5')await write('tasks.task.renew',{taskId:externalId});
  }else if(desired==='review'&&status!=='4'){
-  assert(status!=='5'&&['Y',true].includes(fieldValue(raw,'TASK_CONTROL') as 'Y'),409,'Сдача на приёмку требует активной задачи с включённым контролем в Битрикс24.');
+  assert(status!=='5'&&readTaskControl(raw)===true,409,'Сдача на приёмку требует активной задачи с включённым контролем в Битрикс24.');
   await write('tasks.task.complete',{taskId:externalId});
  }else if(desired==='completed'&&status!=='5'){
+  const directError='Битрикс24 требует приёмку. Проверьте флаг и завершите задачу через постановщика.';
+  if(directOnly)assert(readTaskControl(raw)===false&&status!=='4',409,directError);
   if(status!=='4'){await write('tasks.task.complete',{taskId:externalId});raw=await readLiveTask(request,externalId);status=String(fieldValue(raw,'STATUS'));}
-  if(status==='4')await write('tasks.task.approve',{taskId:externalId});
+  if(status==='4'){assert(!directOnly,409,directError);await write('tasks.task.approve',{taskId:externalId});}
  }
 }
 function operationComment(op:any,actorName:string){
@@ -308,7 +313,8 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
      const plan=await outboundFields(before,after,raw,cfg,op.recovering);
      ({retained,rebased,roleChanged}=plan);
      if(Object.keys(plan.fields).length)await write('tasks.task.update',{taskId:externalId,fields:plan.fields});
-     if(plan.replay.includes('status'))await changeStatus(request,externalId,raw,after.status,write);
+     if(plan.replay.includes('status'))await changeStatus(request,externalId,raw,after.status,write,
+      before.status==='active'&&bitrixAllowsDirectCompletion(before));
      raw=await readLiveTask(request,externalId);remote=await remoteValues(raw,cfg);
      assert(plan.replay.every(k=>cfg.sync_linked_tasks?matchesPortalValue(k,remote,plan.next):same(remote[k],plan.next[k])),
       409,'Контрольное чтение не подтвердило изменения задачи.');

@@ -4,6 +4,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {pool} from '../server/db.js';
 import {assert,AppError} from '../server/domain.js';
 import {bitrixClient,BitrixError,inboundTransportAllowed} from '../server/bitrix-rest.js';
+import {fieldValue,readTaskControl} from '../server/bitrix-fields.js';
 import {bitrixId} from '../server/bitrix-sync.js';
 import {readEventToken,taskWebhookEvents} from '../server/bitrix-events.js';
 import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconcileInboundTasks,tickInboundTasks} from '../server/bitrix-inbound.js';
@@ -14,7 +15,7 @@ try{
  const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'}}});
  const [command]=positionals;
  const id=values.id;
- assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status, prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
+ assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status, inspect --id ID, prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
  const portal=process.env.BITRIX_PORTAL;
  assert(portal,400,'Укажите BITRIX_PORTAL.');
  if(command==='status'){
@@ -32,7 +33,15 @@ try{
   assert(!field||/^UF_[A-Z0-9_]+$/.test(field),400,'Для цены нужен точный код UF-поля.');
   const request=await bitrixClient();
   assert(request.mode==='webhook',409,'Нужен входящий вебхук Битрикс24 для чтения.');
-  if(command==='verify'){
+  if(command==='inspect'){
+   assert(id,400,'Укажите --id задачи Битрикс24.');
+   const {task}=await request<{task?:Record<string,unknown>}>('tasks.task.get',{taskId:id,select:['ID','STATUS','TASK_CONTROL']});
+   assert(task&&bitrixId(fieldValue(task,'ID'))===id,409,'Битрикс24 не подтвердил номер запрошенной задачи.');
+   const control=readTaskControl(task);
+   const status=fieldValue(task,'STATUS');
+   console.log(JSON.stringify({id,taskControl:control===null?null:control?'Y':'N',
+    status:/^\d{1,2}$/.test(String(status))?String(status):null},null,2));
+  }else if(command==='verify'){
    assert(id,400,'Укажите --id известной задачи из выгрузки.');
    const result=await request<{task?:{id?:unknown;createdDate?:string}}>('tasks.task.get',{taskId:id,select:['ID','CREATED_DATE']});
    const task=(await pool.query("SELECT created_at FROM tasks WHERE id=$1 AND source_fields->>'ID'=id",[id])).rows[0];

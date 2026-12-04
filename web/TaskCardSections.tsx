@@ -150,6 +150,9 @@ export function TaskCardFields({task,showPlanning,date}:{task:Task;showPlanning:
    <h3>Параметры</h3>
    <dl className="task-card-fields">
     <div><dt>Важная задача</dt><dd>{flag(task.important)}</dd></div>
+    {task.bitrix_id&&<div><dt>Приёмка результата постановщиком</dt><dd>{task.bitrix_task_control==null?'Флаг пока не получен':
+     <label><input type="checkbox" aria-label="Приёмка результата постановщиком" checked={task.bitrix_task_control} disabled/> {task.bitrix_task_control?'Требуется по Битрикс24':'Выключена в Битрикс24'}</label>}
+     {task.delegated_from_id&&task.bitrix_task_control===false&&<small>Поручение принимает руководитель.</small>}</dd></div>}
     <div><dt>Риск потери клиента</dt><dd>{flag(task.customer_risk)}</dd></div>
     <div><dt>Родительская задача</dt><dd>{task.parent_id?<TaskId number={task.parent_id}/>: 'Не указана'}</dd></div>
     <div><dt>Первоначальный крайний срок</dt><dd>{date(task.original_deadline,true)}</dd></div>

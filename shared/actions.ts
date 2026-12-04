@@ -2,11 +2,15 @@ import type {Approval,ApprovalScope,Bootstrap,Step,Task,User} from './types.js';
 import {priceBand} from './pricing.js';
 export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
 export const isSelfTask=(task:Task)=>task.assignee_id===task.creator_id;
+export const bitrixAllowsDirectCompletion=(task:Task)=>
+ task.bitrix_task_control===false&&!task.delegated_from_id&&!isSelfTask(task);
 export const usesCreatorApproval=(task:Task,scope?:ApprovalScope|null)=>
  scope?.creatorApproverId===task.creator_id&&!(scope.onlySelfDirect&&isSelfTask(task));
 export const completionApprovalRoute=(task:Task):Step[]=>isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
 export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>u.id===t.creator_id&&!isSelfTask(t);
 export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
+ if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return u.id===t.assignee_id||u.id===t.creator_id;
+ if(t.bitrix_task_control===true&&!isSelfTask(t))return false;
  return t.status!=='completed'&&u.id===t.creator_id&&(isSelfTask(t)||
   !scope?.onlySelfDirect&&!usesCreatorApproval(t,scope)&&!scope?.assigneeIds.includes(t.assignee_id));
 }

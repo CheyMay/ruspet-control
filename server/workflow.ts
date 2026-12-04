@@ -8,7 +8,7 @@ import {plannedInterval} from '../shared/analytics.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
-import {activeTaskApproval,canComplete,canReview,completionApprovalRoute} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview,completionApprovalRoute} from '../shared/actions.js';
 import {findDelegationClients,resolveCompanyResponsibility} from './company-responsibility.js';
 import {actingManager,delegatesFor} from './org.js';
 import {recordTaskAction,recordTaskBarrier} from './undo-record.js';
@@ -255,7 +255,11 @@ async function queueResultApproval(db:Db,task:Task,requesterId:string,result:str
 async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number){return transaction(async db=>{
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;assert(before&&canSee(u,before),404,'Задача недоступна.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  if(action==='submit'||action==='complete')await requireTaskAcceptance(u,before,db);
- if(action==='submit'){assert(canRequest(u,before),403,'Нет права сдавать задачу.');assert(before.status==='active',409,'Задача уже передана или завершена.');}
+ if(action==='submit'){
+  assert(canRequest(u,before),403,'Нет права сдавать задачу.');
+  assert(before.status==='active',409,'Задача уже передана или завершена.');
+  assert(!bitrixAllowsDirectCompletion(before),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
+ }
  else if(action==='complete')assert(canComplete(u,before,approvalScope(await approvalHierarchy(db,true))),403,'Завершите свою задачу или примите результат на приёмке.');
  else {assert(canReview(u,before),403,'Результат принимает постановщик задачи.');assert(before.status==='review',409,'Задача не ожидает приёмки.');}
  if(action==='return')assert(comment.trim().length>=5,400,'Укажите причину возврата, минимум 5 символов.');
@@ -275,7 +279,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  await provider.applyApprovedChange(db,after,before.version);
  if(action==='submit')await db.query("INSERT INTO task_submissions(id,task_id,round,result,author_id,state) SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,'review' FROM task_submissions WHERE task_id=$2",[randomUUID(),id,comment,u.id]);
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
- const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:'Задача завершена постановщиком'};
+ const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:u.id===before.creator_id?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
  const route=action==='submit'&&await approvalHierarchy(db,true)?completionApprovalRoute(after):[];
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],

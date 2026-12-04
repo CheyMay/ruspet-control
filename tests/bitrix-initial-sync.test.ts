@@ -57,6 +57,7 @@ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:an
  throw Error('Unexpected fixture method '+method);
 },{portal,mode:'webhook' as const});
 async function configureCapture(){await db.pool.query("UPDATE bitrix_event_capture SET enabled=true,portal=$1,member_id='fixture-member',verified_at=now(),started_at=now(),mode='offline' WHERE id=1",[portal]);}
+
 test('outgoing webhook refreshes exported tasks one way and preserves concurrent local edits',async()=>{
  const inbound=await import('../server/bitrix-inbound.js');
  const id='8001',member='f'.repeat(32);
@@ -502,4 +503,73 @@ test('selected pilot managers require exact unambiguous local profiles and confi
  await db.pool.query("INSERT INTO bitrix_pilot_members(user_id,pilot_role) VALUES('director','leader')");
  const result=await selected.applySelectedManagers(admin);assert.equal(result.enabled,false);assert.deepEqual(result.managers,['pilot-fixture-a','pilot-fixture-b']);assert.equal((await db.pool.query("SELECT count(*)::int count FROM bitrix_pilot_members WHERE pilot_role='leader'")).rows[0].count,1);assert.equal((await db.pool.query('SELECT enabled FROM bitrix_live_config WHERE id=1')).rows[0].enabled,false);
  await db.pool.query("INSERT INTO users(id,name,role,branch_id,position) VALUES('duplicate-pilot-fixture','Виталий Шевченко','employee','Фикстура','')");await assert.rejects(()=>selected.applySelectedManagers(admin),/однозначных/);
+});
+
+test('Bitrix task control follows incoming events and direct completion cannot approve a newly controlled task',async()=>{
+ const inbound=await import('../server/bitrix-inbound.js'),live=await import('../server/bitrix-live.js');
+ const {canComplete}=await import('../shared/actions.js');
+ const {botView}=await import('../server/bot.js');
+ const id='98202';
+ const remote:Record<string,unknown>={...task(id),status:'2',createdDate:'2026-11-01T10:00:00.000Z',
+  deadline:'2026-11-02T10:00:00.000Z',taskControl:'Y'};
+ const writes:BitrixMethod[]=[];
+ const rest:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any):Promise<T>=>{
+  assert.equal(String(params.taskId),id);
+  if(method==='tasks.task.get'){
+   assert(params.select.includes('TASK_CONTROL'));
+   return {task:{...remote}} as T;
+  }
+  writes.push(method);
+  if(method==='tasks.task.complete'){remote.status=remote.TASK_CONTROL==='Y'?'4':'5';return {task:{...remote}} as T;}
+  throw Error('Unexpected fixture method '+method);
+ },{portal,mode:'webhook' as const});
+ const current=async()=>(await api(employee,'/tasks/'+id)).body.task;
+ const refreshFlag=async(resource='task_inbound')=>{
+  await events.queueRefresh(db.pool,portal,resource,id);
+  assert.equal((await inbound.tickInboundTasks(rest,id))?.id,id);
+  return current();
+ };
+ const state=(await db.pool.query('SELECT enabled,sync_linked_tasks FROM bitrix_live_config WHERE id=1')).rows[0];
+ const writeEnabled=process.env.BITRIX_WRITE_ENABLED;
+ try{
+  await configureCapture();
+  await db.pool.query('INSERT INTO bitrix_user_links(user_id,external_id) VALUES($1,201),($2,202) ON CONFLICT DO NOTHING',[admin.id,employee.id]);
+  process.env.BITRIX_WRITE_ENABLED='true';
+  await db.pool.query('UPDATE bitrix_live_config SET enabled=true,sync_linked_tasks=true WHERE id=1');
+
+  const controlled=await refreshFlag('task_inbound_new');
+  assert.equal(controlled.bitrix_task_control,true);
+  assert.equal(canComplete(admin,controlled),false);
+  assert((await botView(employee,'task-control-fixture',{op:'task',id})).buttons.flat().some(button=>button.text==='Сдать результат'));
+
+  delete remote.taskControl;
+  assert.equal((await refreshFlag()).bitrix_task_control,true);
+  remote.TASK_CONTROL='N';
+  const direct=await refreshFlag();
+  assert.equal(direct.bitrix_task_control,false);
+  assert.equal(direct.result_required,controlled.result_required);
+  assert.equal(canComplete(employee,direct),true);
+  assert.equal(canComplete(employee,{...direct,delegated_from_id:'source-task'}),false);
+  assert((await botView(employee,'task-control-fixture',{op:'task',id})).buttons.flat().some(button=>button.text==='Завершить задачу'));
+  const result={expectedVersion:direct.version,comment:'Результат проверки задачи'};
+  assert.equal((await api(employee,'/tasks/'+id+'/review',{action:'submit',...result})).status,409);
+  assert.equal((await api(employee,'/tasks/'+id+'/review',{action:'complete',...result})).status,200);
+
+  remote.TASK_CONTROL='Y';
+  await live.tickLiveSync(rest,{taskIds:[id],poll:false});
+  assert.deepEqual(writes,[]);
+  const op=(await db.pool.query("SELECT event_id,state,error FROM bitrix_operations WHERE task_id=$1 AND payload->>'kind'='task_completed'",[id])).rows[0];
+  assert.equal(op.state,'blocked');
+  assert.match(op.error,/требует приёмку/);
+
+  remote.TASK_CONTROL='N';
+  await live.recoverOperation(rest,op.event_id,'retry');
+  await live.tickLiveSync(rest,{taskIds:[id],poll:false});
+  assert.deepEqual(writes,['tasks.task.complete']);
+  assert.equal(remote.status,'5');
+ }finally{
+  await db.pool.query('UPDATE bitrix_live_config SET enabled=$1,sync_linked_tasks=$2 WHERE id=1',[state.enabled,state.sync_linked_tasks]);
+  if(writeEnabled===undefined)delete process.env.BITRIX_WRITE_ENABLED;else process.env.BITRIX_WRITE_ENABLED=writeEnabled;
+  await db.pool.query('DELETE FROM bitrix_refresh_queue WHERE portal=$1 AND external_id=$2',[portal,id]);
+ }
 });
