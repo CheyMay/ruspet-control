@@ -4,8 +4,9 @@ import {isDeepStrictEqual} from 'node:util';
 import {transaction,type Db} from './db.js';
 import {assert,canSee} from './domain.js';
 import type {User,Task} from '../shared/types.js';
+import {accountUserId} from '../shared/work-user.js';
 export type ActionState={task:Task;approvals:any[];submissions:any[];controls:any[];events:any[];comments:any[];decisions:any[];outbox:any[];rules:number};
-export async function recordTaskBarrier(db:Db,u:User,id:string,label:string){await db.query("INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state,supported) VALUES($1,$2,$3,$4,'{}','{}',false)",[randomUUID(),id,u.id,label]);}
+export async function recordTaskBarrier(db:Db,u:User,id:string,label:string){await db.query("INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state,supported) VALUES($1,$2,$3,$4,'{}','{}',false)",[randomUUID(),id,accountUserId(u),label]);}
 export async function actionState(db:Db,id:string):Promise<ActionState>{
  const task=(await db.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
  const rows=async(table:string,where='task_id=$1')=>(await db.query(`SELECT * FROM ${table} WHERE ${where} ORDER BY id`,[id])).rows;
@@ -27,7 +28,7 @@ export async function recordTaskAction<T>(u:User,id:string,label:string,run:()=>
   const before=await actionState(db,id),result=await run(),after=await actionState(db,id);
   const known=new Set(before.events.map(e=>e.id)),added=after.events.filter(e=>!known.has(e.id));
   assert(added.every(e=>e.actor_id===u.id),409,'Параллельно произошло другое действие. Обновите задачу.');
-  if(added.length)await db.query('INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),id,u.id,label,JSON.stringify(before),JSON.stringify(after)]);
+  if(added.length)await db.query('INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),id,accountUserId(u),label,JSON.stringify(before),JSON.stringify(after)]);
   return result;
  });
 }

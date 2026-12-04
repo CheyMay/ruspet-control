@@ -30,6 +30,7 @@ import { assert, canAccess, canSee, canRequest, canManage, globalAccess, evaluat
 import { providers } from './providers.js';
 import {pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentReceipt,taskPersonalPlan} from './personal-calendar.js';
 import {ownerPetProgress} from './owner-pet.js';
+import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {analyticsAccess,loadAnalyticsScope,type AnalyticsScope} from './analytics-scope.js';
 import {hasSplitTeams,type TeamTaskIds} from '../shared/team-scopes.js';
 import {displayTaskNumber,linkedTaskNumber,resolveTaskNumber} from './task-numbers.js';
@@ -125,7 +126,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
  const now=new Date();
- const pet=includePrivate&&user.root_access?await ownerPetProgress(db,user.id,tasks,now):undefined;
+ const pet=includePrivate&&user.root_access?await ownerPetProgress(db,user.id,tasks,now,accountUserId(user)):undefined;
  return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,pet,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
@@ -309,9 +310,10 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   if(input.type==='completion'&&taskRequiresResult(task))assert(plan.length>=min,400,`Результат: минимум ${min} символов.`);
   if(input.type==='deadline') { validateDeadlinePolicy(input.proposedDeadline,input.reason); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
   const hierarchy=await approvalHierarchy(db,true);
-  const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,user.id):undefined;
-  const creatorRoute=lowRoute!==undefined?lowRoute:input.type==='deadline'&&hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,user.id):undefined;
-  if(input.type==='deadline'&&(creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,user.id))){
+  const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
+  const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,requester):undefined;
+  const creatorRoute=lowRoute!==undefined?lowRoute:input.type==='deadline'&&hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
+  if(input.type==='deadline'&&(creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester))){
    const next=(await db.query<Task>('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.proposedDeadline])).rows[0];
    await adapters.tasks.applyApprovedChange(db,next,task.version);
    await event(db,id,user.id,'deadline_changed','Изменён крайний срок',{before:task,after:next,reason:input.reason});
@@ -319,9 +321,9 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    return {id,applied:true};
   }
   const route=input.type==='completion'?completionApprovalRoute(task):
-   creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,user.id):await routeFor(db,task,cfg.config.routes.deadline));
+   creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,cfg.config.routes.deadline));
   assert(route.length>0,422,input.type==='completion'?'Завершите свою задачу напрямую.':'Маршрут не настроен.');
-  if(input.type==='deadline')assert(!route.some(s=>s.userId===user.id),422,'Согласовать собственный запрос нельзя.');
+  if(input.type==='deadline')assert(!route.some(s=>isWorkingUser(user,s.userId)),422,'Согласовать собственный запрос нельзя.');
   if(pending)await cancelTaskApproval(db,pending,user.id,'Запрос на перенос снят при сдаче результата');
   const approvalId=randomUUID();
   await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,task.version,JSON.stringify(route),cfg.version]);
@@ -345,8 +347,9 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   assert(!a.task_change?.routeIssue,409,'Нужен другой согласующий. Проверьте участников и маршрут задачи.');
   const hierarchy=await approvalHierarchy(db);
   if(a.type==='completion')assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
-  else assert(a.requester_id!==user.id,403,'Нельзя согласовать собственный запрос.');
-  assert(a.route[a.current_step]?.userId===user.id,403,'Сейчас решение принимает другой согласующий.');
+  else assert(!isWorkingUser(user,a.requester_id),403,'Нельзя согласовать собственный запрос.');
+  const approverId=a.route[a.current_step]?.userId;
+  assert(approverId&&isWorkingUser(user,approverId),403,'Сейчас решение принимает другой согласующий.');
   assert(!a.clarification_requested_at||a.clarification_answered_at,409,'Сначала дождитесь ответа на уточнение.');
   if(a.task_version!==task.version) {
    await db.query("UPDATE approvals SET state='stale' WHERE id=$1",[id]); await event(db,task.id,user.id,'approval_stale','Согласование остановлено: задача изменилась',{approvalId:id});
@@ -357,9 +360,9 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    assert(lead.id===a.branch_review_user_id,409,'Руководитель филиала изменился. Откройте актуальный маршрут.');
   }
   if(input.forwardToBranch){
-   assert(input.decision==='approve'&&canForwardDeadlineToBranch(user.id,a,task),403,'Передать низкобюджетный перенос руководителю филиала может постановщик на своём этапе.');
+   assert(input.decision==='approve'&&canForwardDeadlineToBranch(approverId,a,task),403,'Передать низкобюджетный перенос руководителю филиала может постановщик на своём этапе.');
    const lead=await resolveBranchApprovalLead(db,task);
-   assert(lead.id!==user.id&&lead.id!==a.requester_id,422,'Руководитель филиала не может повторно согласовать свой запрос или собственный этап.');
+   assert(!isWorkingUser(user,lead.id)&&lead.id!==a.requester_id,422,'Руководитель филиала не может повторно согласовать свой запрос или собственный этап.');
    const previousRoute=a.route;
    a.route=[...a.route,{userId:lead.id,label:'Руководитель филиала'}];
    a.branch_review_user_id=lead.id;
@@ -367,7 +370,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    await event(db,task.id,user.id,'approval_branch_requested','Постановщик передал перенос руководителю филиала',{approvalId:id,previousRoute,route:a.route,branch:task.branch_id,approverId:lead.id});
   }
   if(input.approvedDeadline!==undefined){
-   assert(input.decision==='approve'&&canSetApprovedDeadline(user.id,a,task,{
+   assert(input.decision==='approve'&&canSetApprovedDeadline(approverId,a,task,{
     deadlineApproverId:hierarchy?.sales_head_id,creatorApproverId:hierarchy?.creator_approver_id
    }),403,'Для этого запроса итоговый крайний срок изменить нельзя.');
    assert(Date.parse(input.approvedDeadline)>Date.now(),400,'Итоговый крайний срок должен быть в будущем.');
@@ -380,7 +383,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    assert(input.comment.trim().length>=5,400,'Комментарий к решению обязателен, минимум 5 символов.');
   await db.query(`UPDATE outbox SET read_at=now() WHERE recipient_id=$1 AND task_id=$2 AND read_at IS NULL
    AND split_part(dedupe_key,':',1) IN ('approval','clarification-answer','defer')
-   AND split_part(dedupe_key,':',2)=$3`,[user.id,task.id,id]);
+   AND split_part(dedupe_key,':',2)=$3`,[approverId,task.id,id]);
   if(input.decision==='clarify') {
    await db.query(`UPDATE approvals SET clarification_question=$2,clarification_answer=NULL,clarification_requested_at=now(),
     clarification_answered_at=NULL,deferred_until=NULL,action_revision=action_revision+1 WHERE id=$1`,[id,input.comment]);
@@ -461,7 +464,7 @@ async function answerClarificationCore(user:User,id:string,answer:string,expecte
   const found=(await db.query('SELECT task_id FROM approvals WHERE id=$1',[id])).rows[0];assert(found,404,'Согласование не найдено.');
   const task=await taskFor(db,found.task_id,user,true);
   const a=(await db.query('SELECT * FROM approvals WHERE id=$1 FOR UPDATE',[id])).rows[0] as Approval;
-  assert(a.requester_id===user.id,403,'Ответить может автор запроса.');
+  assert(isWorkingUser(user,a.requester_id),403,'Ответить может автор запроса.');
   assert(a.state==='pending'&&!a.canceled_at&&a.task_version===task.version&&!a.task_change?.routeIssue&&
    a.clarification_requested_at&&!a.clarification_answered_at,409,'Здесь не ожидается уточнение.');
   assert(expectedRevision===undefined||expectedRevision===a.action_revision,409,'Вопрос обновился. Откройте согласование и ответьте на актуальный вопрос.');

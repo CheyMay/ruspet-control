@@ -23,6 +23,7 @@ import {getCompany} from './okb.js';
 import {MockTaskProvider} from './providers.js';
 import type {Approval,Task,User} from '../shared/types.js';
 import type {TaskInput} from './task-input.js';
+import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 export type {TaskInput} from './task-input.js';
 const provider=new MockTaskProvider();
 const newAssigneeAllowed=`(u.id=$1 OR NOT u.root_access AND (
@@ -72,17 +73,18 @@ export async function classifyTaskBranch(actor:User,id:string,branchId:string,ve
 export async function createTask(u:User,input:TaskInput){return transaction(db=>insertTask(db,u,input));}
 export async function createTaskCopy(actor:User,id:string,requestId:string,input:TaskInput){
  return transaction(async db=>{
-  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['task-copy:'+actor.id+':'+requestId]);
+  const accountId=accountUserId(actor);
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",['task-copy:'+accountId+':'+requestId]);
   const source=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
   assert(source&&canSee(actor,source),404,'Задача недоступна.');
   const fingerprint=createHash('sha256').update(JSON.stringify(input)).digest('hex');
-  const receipt=(await db.query('SELECT source_id,task_id,fingerprint FROM task_copy_receipts WHERE actor_id=$1 AND request_id=$2',[actor.id,requestId])).rows[0];
+  const receipt=(await db.query('SELECT source_id,task_id,fingerprint FROM task_copy_receipts WHERE actor_id=$1 AND request_id=$2',[accountId,requestId])).rows[0];
   if(receipt){
    assert(receipt.source_id===id&&receipt.fingerprint===fingerprint,409,'Копия уже сохранена как #'+receipt.task_id+'. Откройте её для дальнейших изменений.');
    return {id:receipt.task_id};
   }
   const created=await insertTask(db,actor,{...input,companyId:input.companyId===undefined?source.company_id:input.companyId},{kind:'copy',task:source});
-  await db.query('INSERT INTO task_copy_receipts(actor_id,request_id,source_id,task_id,fingerprint) VALUES($1,$2,$3,$4,$5)',[actor.id,requestId,id,created.id,fingerprint]);
+  await db.query('INSERT INTO task_copy_receipts(actor_id,request_id,source_id,task_id,fingerprint) VALUES($1,$2,$3,$4,$5)',[accountId,requestId,id,created.id,fingerprint]);
   return created;
  });
 }
@@ -279,7 +281,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  await provider.applyApprovedChange(db,after,before.version);
  if(action==='submit')await db.query("INSERT INTO task_submissions(id,task_id,round,result,author_id,state) SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,'review' FROM task_submissions WHERE task_id=$2",[randomUUID(),id,comment,u.id]);
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
- const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:u.id===before.creator_id?'Задача завершена постановщиком':'Задача завершена исполнителем'};
+ const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:isWorkingUser(u,before.creator_id)?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
  const route=action==='submit'&&await approvalHierarchy(db,true)?completionApprovalRoute(after):[];
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],

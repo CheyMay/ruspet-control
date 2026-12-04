@@ -11,10 +11,10 @@ export type AudioFormat='webm'|'m4a'|'ogg'|'wav'|'mp3';
 
 export {groqConfigured};
 
-export async function voiceEnabled(channel:'web'|'telegram',userId:string){
+export async function voiceEnabled(channel:'web'|'telegram',userId:string,accountId=userId){
  const prefix=channel==='web'?'WEB_VOICE':'TELEGRAM_VOICE';
  const allowed=process.env[prefix+'_USER_IDS']?.split(',').map(value=>value.trim()).filter(Boolean);
- if(process.env[prefix+'_ENABLED']!=='true'||!groqConfigured()||allowed?.length&&!allowed.includes(userId))return false;
+ if(process.env[prefix+'_ENABLED']!=='true'||!groqConfigured()||allowed?.length&&!allowed.includes(userId)&&!allowed.includes(accountId))return false;
  const settings=await ownerControls();
  return channel==='web'?settings.web_voice:settings.telegram_voice;
 }

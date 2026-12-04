@@ -1,4 +1,5 @@
 import {actionItems,activeTaskApproval,canReview,taskNextAction,type ActionItem} from './actions.js';
+import {isWorkingUser} from './work-user.js';
 import {businessDay} from './queues.js';
 import type {Bootstrap,Task} from './types.js';
 import type {TeamScope} from './team-scopes.js';
@@ -45,21 +46,21 @@ export function workQueue(data:Bootstrap,scope:WorkScope='mine'):WorkQueue{
  }
  for(const task of data.tasks){
   if(task.status==='completed'||personal&&task.workspace_read_only)continue;
-  const own=task.assignee_id===user.id;
+  const own=isWorkingUser(user,task.assignee_id);
   if(!personal&&(own||(teamTasks?!teamTasks.has(task.id):!allVisible&&!members.has(task.assignee_id))))continue;
   const approval=approvals.get(task.id);
   const pendingApproval=!!approval&&activeTaskApproval(task,approval);
   const current=taskNextAction(task,pendingApproval?approval:undefined,data.approvalScope);
   const allowedReview=!personal||task.status!=='review'||pendingApproval||canReview(user,task,data.approvalScope);
-  const turn=allowedReview||current?.userId!==user.id?current:null;
+  const turn=allowedReview||!isWorkingUser(user,current?.userId)?current:null;
   const candidate=actions.get(task.id);
   const related=pendingApproval&&candidate?.kind==='rework'||!allowedReview&&candidate?.kind==='review'?null:candidate??null;
   if(personal&&!own&&!related)continue;
   const stage=pendingApproval||task.status==='review';
   const deadline=pendingApproval?null:deadlineState(task,now,today);
   const needsAcceptance=own&&task.status==='active'&&awaiting.has(task.id);
-  const waiting=stage&&(!personal||turn?.userId!==user.id)&&(!related||!personal);
-  const execution=task.status==='active'&&!pendingApproval&&(!personal||own&&turn?.userId===user.id);
+  const waiting=stage&&(!personal||!isWorkingUser(user,turn?.userId))&&(!related||!personal);
+  const execution=task.status==='active'&&!pendingApproval&&(!personal||own&&isWorkingUser(user,turn?.userId));
   let bucket:WorkBucket;
   if(waiting)bucket='waiting';
   else if(execution&&deadline)bucket=deadline==='today'?'today':'overdue';

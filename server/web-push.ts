@@ -9,6 +9,7 @@ import {generateWebPlanNotices,visiblePlanNotice} from './personal-calendar.js';
 import {approvalNoticeKind,generatePushInvitations,topicOn} from './notifications.js';
 import {hasPendingTaskAcceptance,visibleDeadlineNotice} from './pending-task-work.js';
 import type {ManagementNotice,User} from '../shared/types.js';
+import {accountUserId} from '../shared/work-user.js';
 
 function pushHost(value:string){
  try{
@@ -49,10 +50,10 @@ export async function saveWebPush(user:User,sessionHash:string,subscription:Subs
  const {endpoint,keys,enableDelivery}=subscription;
  return transaction(async db=>{
  const result=await db.query(`INSERT INTO web_push_subscriptions(endpoint,session_hash,user_id,p256dh,auth)
-  SELECT $1,token_hash,user_id,$4,$5 FROM sessions WHERE token_hash=$2 AND user_id=$3 AND expires_at>now()
+  SELECT $1,token_hash,$3,$4,$5 FROM sessions WHERE token_hash=$2 AND user_id=$6 AND expires_at>now()
   ON CONFLICT(endpoint) DO UPDATE SET session_hash=excluded.session_hash,user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,
    created_at=CASE WHEN web_push_subscriptions.user_id<>excluded.user_id THEN now() ELSE web_push_subscriptions.created_at END`,
-  [endpoint,sessionHash,user.id,keys.p256dh,keys.auth]);
+  [endpoint,sessionHash,user.id,keys.p256dh,keys.auth,accountUserId(user)]);
  assert(result.rowCount,401,'Войдите в систему снова.');
  if(enableDelivery){
   await db.query(`INSERT INTO notification_preferences(user_id,push_enabled) VALUES($1,true)
@@ -103,6 +104,8 @@ export async function deliverWebPush(now=new Date()){
   o.personal_plan_alert_id IS NOT NULL AS personal_plan,(${approvalNoticeKind}) AS approval,
   (o.task_notice->>'acceptanceOnly'='true') AS acceptance
   FROM outbox o JOIN web_push_subscriptions s ON s.user_id=o.recipient_id AND o.created_at>=s.created_at
+  JOIN sessions live ON live.token_hash=s.session_hash AND live.expires_at>now()
+  JOIN users login_user ON login_user.id=live.user_id AND (login_user.id=s.user_id OR login_user.root_access AND login_user.owner_work_profile_id=s.user_id)
   LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
   WHERE COALESCE(p.push_enabled,true) AND (
    o.task_notice IS NOT NULL AND (

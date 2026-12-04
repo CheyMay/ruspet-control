@@ -1,3 +1,4 @@
+import {accountUserId} from '../shared/work-user.js';
 import {useEffect,useState} from 'react';
 import type {User} from '../shared/types.js';
 import {mayManageStaffIdentity} from '../shared/workspace-access.js';
@@ -18,16 +19,17 @@ const switches=[
 const deliveryLabels:Record<string,string>={sent:'Отправлено',uncertain:'Доставка не подтверждена',failed:'Ошибка',sending:'Отправляется',pending:'В очереди'};
 
 export function TelegramSettings({user,users}:{user:User;users:User[]}){
- const [status,setStatus]=useState<Status|null>(null),[target,setTarget]=useState(user.id),[pairing,setPairing]=useState<string|null>(null);
+ const ownId=accountUserId(user);
+ const [status,setStatus]=useState<Status|null>(null),[target,setTarget]=useState(ownId),[pairing,setPairing]=useState<string|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[copied,setCopied]=useState(false);
  const admin=user.role==='admin';
- const own=target===user.id;
+ const own=target===ownId;
 
  useEffect(()=>{
   let active=true;
   api<Status>('/telegram/status').then(result=>{if(active)setStatus(result);}).catch(e=>{if(active)setError(e.message);});
   return()=>{active=false;};
- },[user.id]);
+ },[ownId]);
 
  async function perform(action:()=>Promise<void>){
   setBusy(true);setError('');
@@ -65,7 +67,7 @@ export function TelegramSettings({user,users}:{user:User;users:User[]}){
     {admin&&<button type="button" className="button secondary" disabled={busy||!status.configured}
      onClick={()=>void change('enabled',!status.settings.enabled)}>{status.settings.enabled?'Выключить Telegram':'Включить Telegram'}</button>}
     {status.settings.enabled&&admin&&<EmployeeFilter label="Чей Telegram подключить" value={target} disabled={busy}
-     people={users.filter(person=>person.id!==user.id&&mayManageStaffIdentity(user,person))} empty={{value:user.id,label:'Мой Telegram'}}
+     people={users.filter(person=>person.id!==ownId&&mayManageStaffIdentity(user,person))} empty={{value:ownId,label:'Мой Telegram'}}
      onChange={id=>{setTarget(id);setPairing(null);setCopied(false);}}/>}
     {status.settings.enabled&&(!own||!status.bound)&&<button type="button" className="button primary" disabled={busy||!status.configured}
      onClick={()=>void perform(async ()=>{

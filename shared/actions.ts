@@ -1,5 +1,6 @@
 import type {Approval,ApprovalScope,Bootstrap,Step,Task,User} from './types.js';
 import {priceBand} from './pricing.js';
+import {isWorkingUser} from './work-user.js';
 export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
 export const isSelfTask=(task:Task)=>task.assignee_id===task.creator_id;
 export const bitrixAllowsDirectCompletion=(task:Task)=>
@@ -7,11 +8,11 @@ export const bitrixAllowsDirectCompletion=(task:Task)=>
 export const usesCreatorApproval=(task:Task,scope?:ApprovalScope|null)=>
  scope?.creatorApproverId===task.creator_id&&!(scope.onlySelfDirect&&isSelfTask(task));
 export const completionApprovalRoute=(task:Task):Step[]=>isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
-export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>u.id===t.creator_id&&!isSelfTask(t);
+export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>isWorkingUser(u,t.creator_id)&&!isSelfTask(t);
 export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
- if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return u.id===t.assignee_id||u.id===t.creator_id;
+ if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return isWorkingUser(u,t.assignee_id)||isWorkingUser(u,t.creator_id);
  if(t.bitrix_task_control===true&&!isSelfTask(t))return false;
- return t.status!=='completed'&&u.id===t.creator_id&&(isSelfTask(t)||
+ return t.status!=='completed'&&isWorkingUser(u,t.creator_id)&&(isSelfTask(t)||
   !scope?.onlySelfDirect&&!usesCreatorApproval(t,scope)&&!scope?.assigneeIds.includes(t.assignee_id));
 }
 export function completionBlockedByAcceptance(task:Pick<Task,'deadline'>,pending:boolean|undefined,now=new Date()){
@@ -61,13 +62,13 @@ export function actionItems(data:Bootstrap):ActionItem[]{
  }
  for(const p of data.editRequests??[]){
   const task=tasks.get(p.task_id);
-  if(task)result.push({key:'edit-permission:'+p.id,kind:'edit_permission',taskId:task.id,title:task.title,label:'Решить запрос на редактирование',ownerId:p.creator_id,since:p.created_at,due:null,mine:p.creator_id===data.user.id,targetId:p.id});
+  if(task)result.push({key:'edit-permission:'+p.id,kind:'edit_permission',taskId:task.id,title:task.title,label:'Решить запрос на редактирование',ownerId:p.creator_id,since:p.created_at,due:null,mine:isWorkingUser(data.user,p.creator_id),targetId:p.id});
  }
- for(const c of data.controls){const t=tasks.get(c.task_id);if(!t||pending.has(t.id)||t.status!=='active'||t.assignee_id!==c.assignee_id||!['waiting','escalated'].includes(c.state))continue;result.push({key:'answer:'+c.id,kind:'answer',taskId:t.id,title:t.title,label:'Дать объяснение',ownerId:c.assignee_id,since:c.created_at,due:c.due_at,mine:c.assignee_id===data.user.id,targetId:c.id})}
- for(const a of activeApprovals){const t=tasks.get(a.task_id)!;const clarification=!!a.clarification_requested_at&&!a.clarification_answered_at;const ownerId=clarification?a.requester_id:a.route[a.current_step]?.userId;if(!ownerId)continue;result.push({key:'decision:'+a.id,kind:clarification?'clarification':'decision',taskId:t.id,title:t.title,label:clarification?'Ответить на уточнение':a.type==='deadline'?'Решить перенос срока':'Проверить закрытие',ownerId,since:clarification?a.clarification_requested_at:a.clarification_answered_at||a.created_at,due:a.deferred_until,mine:ownerId===data.user.id,targetId:a.id})}
+ for(const c of data.controls){const t=tasks.get(c.task_id);if(!t||pending.has(t.id)||t.status!=='active'||t.assignee_id!==c.assignee_id||!['waiting','escalated'].includes(c.state))continue;result.push({key:'answer:'+c.id,kind:'answer',taskId:t.id,title:t.title,label:'Дать объяснение',ownerId:c.assignee_id,since:c.created_at,due:c.due_at,mine:isWorkingUser(data.user,c.assignee_id),targetId:c.id})}
+ for(const a of activeApprovals){const t=tasks.get(a.task_id)!;const clarification=!!a.clarification_requested_at&&!a.clarification_answered_at;const ownerId=clarification?a.requester_id:a.route[a.current_step]?.userId;if(!ownerId)continue;result.push({key:'decision:'+a.id,kind:clarification?'clarification':'decision',taskId:t.id,title:t.title,label:clarification?'Ответить на уточнение':a.type==='deadline'?'Решить перенос срока':'Проверить закрытие',ownerId,since:clarification?a.clarification_requested_at:a.clarification_answered_at||a.created_at,due:a.deferred_until,mine:isWorkingUser(data.user,ownerId),targetId:a.id})}
  for(const t of data.tasks){if(t.status==='review'&&!pending.has(t.id)){
   const sub=review.get(t.id),ownerId=t.creator_id;
-  result.push({key:'review:'+t.id,kind:'review',taskId:t.id,title:t.title,label:'Принять результат',ownerId,since:sub?.submitted_at||null,due:null,mine:data.user.id===ownerId,targetId:t.id});}
- if(t.status==='active'){const last=latest.get(t.id);if(last?.state==='returned')result.push({key:'rework:'+t.id,kind:'rework',taskId:t.id,title:t.title,label:'Исправить замечания',ownerId:t.assignee_id,since:last.decided_at,due:t.deadline,mine:t.assignee_id===data.user.id,targetId:t.id})}}
+  result.push({key:'review:'+t.id,kind:'review',taskId:t.id,title:t.title,label:'Принять результат',ownerId,since:sub?.submitted_at||null,due:null,mine:isWorkingUser(data.user,ownerId),targetId:t.id});}
+ if(t.status==='active'){const last=latest.get(t.id);if(last?.state==='returned')result.push({key:'rework:'+t.id,kind:'rework',taskId:t.id,title:t.title,label:'Исправить замечания',ownerId:t.assignee_id,since:last.decided_at,due:t.deadline,mine:isWorkingUser(data.user,t.assignee_id),targetId:t.id})}}
  return result.sort((a,b)=>Number(b.mine)-Number(a.mine)||(a.since||'9999').localeCompare(b.since||'9999'));
 }

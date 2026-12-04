@@ -72,6 +72,8 @@ import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorT
 import {taskWrite} from './task-write.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
+import {workingUser} from './owner-work-profile.js';
+import {accountUserId} from '../shared/work-user.js';
 import type { User } from '../shared/types.js';
 declare global { namespace Express { interface Request { actor:User } } }
 const text=z.string().trim().min(1).max(4000), date=z.iso.datetime({offset:true});
@@ -83,9 +85,12 @@ const viewAsHeader='X-Ruspet-View-As';
 const viewAsReads=new Set(['/bootstrap','/journal','/management/progress','/alerts','/delegations','/reports','/workspace-search']);
 const viewAsTaskRead=/^\/tasks\/[^/]+(?:\/(?:integration|delegation|reminders|discussion|results))?$/;
 const viewAsReportRead=/^\/reports\/[a-f0-9-]{36}$/i;
+const workRoutes=new Set(['alerts','approvals','bootstrap','bot','controls','delegations','director-approval-batches',
+ 'director-weekly-tasks','journal','notifications','okb','personal-calendar','reminders','reports','task-assignees',
+ 'task-creator-views','task-groups','task-templates','tasks','undo','voice','work-design','workspace-search']);
 const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 const accountUsername=z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/);
-const webBotChannel=(req:express.Request)=>req.query.channel==='mobile'?'mobile':'preview';
+const webBotChannel=(req:express.Request)=>(req.query.channel==='mobile'?'mobile':'preview')+(req.actor.owner_account_id?':owner':'');
 export function createApp({managerPreview=false,projectDocumentsDir=resolve('.secrets/project-documents')}:
  {managerPreview?:boolean;projectDocumentsDir?:string}={}) {
  const app=express(); app.disable('x-powered-by');
@@ -140,11 +145,16 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
   assert(session.rowCount,401,'Данные входа изменились. Войдите снова.');
   res.cookie('ruspet_session',token,sessionCookieOptions());
   await clearBrowserLogin(req,res);
-  delete account.password_hash;res.json({user:account});
+  delete account.password_hash;res.json({user:await workingUser(account)});
  });
- app.get('/api/auth/me',async(req,res)=>{const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token);if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(user);});
+ app.get('/api/auth/me',async(req,res)=>{const token=readCookie(req,'ruspet_session');if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token);if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(await workingUser(user));});
  app.post('/api/auth/logout',async(req,res)=>{const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(token)]);await clearBrowserLogin(req,res);res.clearCookie('ruspet_session',{path:'/'});res.json({ok:true});});
- app.use('/api',async(req,_res,next)=>{if(req.actor)return next();const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);assert(token,401,'Выберите пользователя для входа.');const user=await sessionUser(token);assert(user,401,'Сессия завершена. Войдите снова.');req.actor=user;next();});
+ app.use('/api',async(req,_res,next)=>{
+  if(req.actor)return next();
+  const token=readCookie(req,'ruspet_session');assert(token,401,'Выберите пользователя для входа.');
+  const user=await sessionUser(token);assert(user,401,'Сессия завершена. Войдите снова.');
+  req.actor=workRoutes.has(req.path.split('/')[1]?.toLowerCase())?await workingUser(user):user;next();
+ });
  app.post('/api/auth/activity',async(req,res)=>{
   await touchSession(readCookie(req,'ruspet_session')!,res);
   res.json({ok:true});
@@ -364,9 +374,9 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  });
  app.post('/api/owner/meetings/:id/summary',async(req,res)=>res.json(await makeMeetingSummary(req.actor,z.uuid().parse(req.params.id))));
  app.delete('/api/owner/meetings/:id',async(req,res)=>res.json(await removeMeeting(req.actor,z.uuid().parse(req.params.id))));
- app.get('/api/bot/voice',async(req,res)=>res.json({enabled:await voiceEnabled('web',req.actor.id)}));
+ app.get('/api/bot/voice',async(req,res)=>res.json({enabled:await voiceEnabled('web',req.actor.id,accountUserId(req.actor))}));
  app.post('/api/bot/voice',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
-  assert(await voiceEnabled('web',req.actor.id),409,'Голосовые команды пока недоступны. Можно написать ответ текстом.');
+  assert(await voiceEnabled('web',req.actor.id,accountUserId(req.actor)),409,'Голосовые команды пока недоступны. Можно написать ответ текстом.');
   const inputId=z.uuid().parse(req.get('X-Voice-Input-Id')),channel=webBotChannel(req);
   const cached=await savedVoiceDraft(req.actor,channel,inputId);if(cached){res.json(cached);return;}
   assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Запишите голосовое или выберите аудиофайл.');
@@ -383,7 +393,7 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
   res.json(await pending);
  });
  app.post('/api/voice/transcript',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
-  assert(await voiceEnabled('web',req.actor.id),409,'Голосовой ввод недоступен. Можно ввести текст.');
+  assert(await voiceEnabled('web',req.actor.id,accountUserId(req.actor)),409,'Голосовой ввод недоступен. Можно ввести текст.');
   assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Запишите голосовое или выберите аудиофайл.');
   const format=browserAudioFormat(req.get('Content-Type')||'',req.body);
   const transcript=await transcribeAudio(new Blob([new Uint8Array(req.body)]),format,req.actor.id);

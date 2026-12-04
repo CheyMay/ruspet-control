@@ -324,3 +324,77 @@ test('task composer voice draft normalizes the deadline and does not create a ta
  assert.match(draft.deadline,/T16:00:00\+03:00$|T13:00:00.000Z$/);
  assert.equal((await db.pool.query('SELECT count(*)::int n FROM tasks WHERE title=$1',[title])).rows[0].n,0);
 });
+
+test('root and personal logins use one working user ID and keep separate owner access',async()=>{
+ const {hashPassword}=await import('../server/passwords.js');
+ const {businessDay}=await import('../shared/queues.js');
+ const {createTask}=await import('../server/workflow.js');
+ const rootId='fixture-owner',personId='anna';
+ const rootPassword='fixture-owner-password',personalPassword='fixture-personal-password';
+ const owner=(await db.pool.query('UPDATE users SET owner_work_profile_id=$2 WHERE id=$1 RETURNING *',[rootId,personId])).rows[0];
+ await db.pool.query('UPDATE login_accounts SET password_hash=$2 WHERE username=$1',[rootId,await hashPassword(rootPassword)]);
+ await db.pool.query('INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$2,$3)',['fixture-personal',personId,await hashPassword(personalPassword)]);
+
+ async function login(username:string,password:string){
+  const response=await realFetch(site+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+  assert.equal(response.status,200);
+  const session=response.headers.getSetCookie().find(value=>value.startsWith('ruspet_session='))!.split(';')[0];
+  const user=(await response.json()).user;
+  return {user,send:(path:string,method='GET',body?:unknown)=>realFetch(site+'/api'+path,{method,
+   headers:{Cookie:session,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})};
+ }
+ const root=await login(rootId,rootPassword),personal=await login('fixture-personal',personalPassword);
+ assert.equal(root.user.id,personId);
+ assert.equal(personal.user.id,personId);
+ assert.equal(root.user.root_access,true);
+ assert.equal(personal.user.root_access,false);
+ assert.equal((await (await root.send('/auth/me')).json()).id,personId);
+ assert.equal((await (await root.send('/bootstrap')).json()).user.id,personId);
+ assert.equal((await root.send('/tasks/'+foreign)).status,200);
+ assert.equal((await personal.send('/tasks/'+foreign)).status,404);
+ assert.deepEqual((await (await root.send('/auth/accounts')).json()).accounts.map((entry:{username:string})=>entry.username),[rootId]);
+ assert.deepEqual((await (await personal.send('/auth/accounts')).json()).accounts.map((entry:{username:string})=>entry.username),['fixture-personal']);
+ assert((await (await root.send('/owner/meetings')).json()).items.some((meeting:{title:string})=>meeting.title==='План работы'));
+ assert.equal((await personal.send('/owner/meetings')).status,403);
+
+ const input={title:'Проверить рабочий профиль владельца',description:'Сверка рабочего ID',assigneeId:personId,
+  price:100,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null};
+ const creation=await root.send('/tasks','POST',input);
+ assert.equal(creation.status,201);
+ const {id}=await creation.json();
+ const {task,personalPlan}=await (await personal.send('/tasks/'+id)).json();
+ assert.equal(task.creator_id,personId);
+ assert.equal(task.assignee_id,personId);
+ const planned=await root.send('/tasks/'+id+'/personal-plan','PUT',{
+  epoch:personalPlan.epoch,revision:personalPlan.revision,accept:false,plannedDay:businessDay(new Date()),
+ });
+ assert.equal(planned.status,200);
+ const completed=await root.send('/tasks/'+id+'/review','POST',{action:'complete',comment:'Сверка выполнена.',expectedVersion:task.version});
+ assert.equal(completed.status,200);
+ assert.equal((await (await personal.send('/tasks/'+id)).json()).task.status,'completed');
+ const event=(await db.pool.query("SELECT actor_id FROM task_events WHERE task_id=$1 AND kind='task_completed'",[id])).rows[0];
+ assert.equal(event.actor_id,personId);
+ const undo=(await (await root.send('/undo/last?taskId='+id)).json());
+ assert(undo?.id);
+ assert.equal((await personal.send('/undo','POST',{id:undo.id,confirmed:true})).status,404);
+
+ const legacy=await createTask(owner,{...input,assigneeId:rootId});
+ const legacyTask=(await (await root.send('/tasks/'+legacy.id)).json()).task;
+ assert.equal(legacyTask.creator_id,rootId);
+ assert.equal((await root.send('/tasks/'+legacy.id+'/review','POST',{action:'complete',comment:'Сверка выполнена.',expectedVersion:legacyTask.version})).status,200);
+
+ const assignee=(await db.pool.query("SELECT * FROM users WHERE id='ivan'")).rows[0];
+ const forReview=await root.send('/tasks','POST',{...input,assigneeId:assignee.id});
+ assert.equal(forReview.status,201);
+ const assigned=(await forReview.json()).id;
+ const {reviewTask}=await import('../server/workflow.js');
+ const awaiting=(await db.pool.query('SELECT * FROM tasks WHERE id=$1',[assigned])).rows[0];
+ const {taskPersonalPlan,saveTaskPlan}=await import('../server/personal-calendar.js');
+ const assignmentPlan=await taskPersonalPlan(assignee,awaiting);
+ assert(assignmentPlan);
+ if(assignmentPlan.needsAcceptance)await saveTaskPlan(assignee,assigned,{epoch:assignmentPlan.epoch,revision:assignmentPlan.revision,accept:true,plannedDay:businessDay(new Date())});
+ await reviewTask(assignee,assigned,'submit','Работа выполнена.',awaiting.version);
+ const submitted=(await (await root.send('/tasks/'+assigned)).json()).task;
+ assert.equal((await root.send('/tasks/'+assigned+'/review','POST',{action:'accept',comment:'',expectedVersion:submitted.version})).status,200);
+ assert.equal((await (await personal.send('/tasks/'+assigned)).json()).task.status,'completed');
+});

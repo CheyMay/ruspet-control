@@ -14,17 +14,18 @@ type Activity = {
   assignment_epoch: string | null;
 };
 
-export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], now: Date): Promise<OwnerPetProgress> {
+export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], now: Date, accountId=userId): Promise<OwnerPetProgress> {
+  const identities = [userId, accountId];
   const { rows: activity } = await db.query<Activity>(`
     SELECT e.task_id, e.kind, e.created_at, b.state->>'status' AS status,
       b.state->>'assignee_id' AS assignee_id, b.state->>'creator_id' AS creator_id,
       b.state->>'deadline' AS deadline, b.state->>'assignment_epoch' AS assignment_epoch
     FROM task_events e
     CROSS JOIN LATERAL (SELECT e.data->'before' AS state) b
-    WHERE e.actor_id=$1 AND e.task_id IS NOT NULL
+    WHERE e.actor_id=ANY($1) AND e.task_id IS NOT NULL
       AND e.kind IN ('review_submitted', 'task_completed', 'review_returned')
       AND NOT EXISTS (SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
-    ORDER BY e.created_at, e.id`, [userId]);
+    ORDER BY e.created_at, e.id`, [identities]);
 
   const day = businessDay(now);
   const completed = new Map<string, string>();
@@ -33,7 +34,7 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
   const doneToday = new Set<string>();
 
   for (const action of activity) {
-    if (action.assignee_id === userId && action.status === 'active' && action.kind !== 'review_returned') {
+    if (identities.includes(action.assignee_id) && action.status === 'active' && action.kind !== 'review_returned') {
       if (!completed.has(action.task_id)) completed.set(action.task_id, action.created_at);
       if (action.deadline && Date.parse(action.created_at) <= Date.parse(action.deadline) && !inTime.has(action.task_id)) {
         inTime.set(action.task_id, action.created_at);
@@ -41,19 +42,19 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
       if (businessDay(action.created_at) === day) {
         doneToday.add(JSON.stringify([action.task_id, Number(action.assignment_epoch ?? 1)]));
       }
-    } else if (action.creator_id === userId && action.assignee_id !== userId && action.status === 'review'
+    } else if (identities.includes(action.creator_id) && !identities.includes(action.assignee_id) && action.status === 'review'
       && action.kind !== 'review_submitted' && !reviewed.has(action.task_id)) {
       reviewed.set(action.task_id, action.created_at);
     }
   }
 
-  const ownTasks = tasks.filter(task => task.assignee_id === userId && !task.workspace_read_only);
+  const ownTasks = tasks.filter(task => identities.includes(task.assignee_id) && !task.workspace_read_only);
   const { rows: personalPlans } = await db.query<{task_id:string;planned_at:string}>(`
     SELECT p.task_id, p.planned_at
     FROM personal_task_plans p
     JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
-    WHERE p.user_id=$1 AND p.planned_at IS NOT NULL AND p.task_id=ANY($2)`,
-  [userId, ownTasks.map(task => task.id)]);
+    WHERE p.user_id=ANY($1) AND p.planned_at IS NOT NULL AND p.task_id=ANY($2)`,
+    [identities, ownTasks.map(task => task.id)]);
   const plans = new Map(personalPlans.map(plan => [plan.task_id, plan.planned_at]));
   const plan: OwnerPetProgress['plan'] = [];
   for (const task of ownTasks.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||a.id.localeCompare(b.id))) {

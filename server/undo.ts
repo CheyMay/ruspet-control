@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {pool,transaction,type Db} from './db.js';
 import {actionState,sameState,spawnedTasks,type ActionState} from './undo-record.js';
 import {assert,canSee} from './domain.js';
+import {accountUserId} from '../shared/work-user.js';
 import {event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {MockTaskProvider} from './providers.js';
 import {canRestoreLinkedFields} from './bitrix-live.js';
@@ -55,7 +56,7 @@ function addedEvents(before:ActionState,after:ActionState):string[]{
 export async function lastUndo(u:User,taskId?:string,db:Db=pool){
  const row=(await db.query(`SELECT id,task_id,label,created_at,undone_at,supported,
   (after_state->'task'->>'version')::int expected_version,jsonb_array_length(after_state->'events') event_count
-  FROM undo_actions WHERE actor_id=$1 AND ($2::text IS NULL OR task_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1`,[u.id,taskId??null])).rows[0];
+  FROM undo_actions WHERE actor_id=$1 AND ($2::text IS NULL OR task_id=$2) ORDER BY created_at DESC,id DESC LIMIT 1`,[accountUserId(u),taskId??null])).rows[0];
  if(!row||!row.supported||row.undone_at)return null;
  const expires=Date.parse(row.created_at)+ownWindowMs;
  if(expires<=Date.now())return null;
@@ -97,12 +98,13 @@ export async function undoStaffAction(u:User,id:string,reason:string){
 
 async function undoAction(u:User,id:string,reason?:string){return transaction(async db=>{
  const isStaff=reason!==undefined;
- const lookup=(await db.query('SELECT task_id FROM undo_actions WHERE id=$1 AND ($2::text IS NULL OR actor_id=$2)',[id,isStaff?null:u.id])).rows[0];assert(lookup,404,'Действие не найдено.');
+ const undoActor=isStaff?null:accountUserId(u);
+ const lookup=(await db.query('SELECT task_id FROM undo_actions WHERE id=$1 AND ($2::text IS NULL OR actor_id=$2)',[id,undoActor])).rows[0];assert(lookup,404,'Действие не найдено.');
  await lockDelegationChain(db,lookup.task_id);
  const current=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[lookup.task_id])).rows[0] as Task;assert(current&&canSee(u,current),404,'Задача недоступна.');
  const row=(await db.query<UndoRow>('SELECT * FROM undo_actions WHERE id=$1 FOR UPDATE',[id])).rows[0];
  const latest=(await db.query(`SELECT id FROM undo_actions WHERE task_id=$1 AND ($2::text IS NULL OR actor_id=$2)
-  ORDER BY created_at DESC,id DESC LIMIT 1`,[current.id,isStaff?null:u.id])).rows[0];
+  ORDER BY created_at DESC,id DESC LIMIT 1`,[current.id,undoActor])).rows[0];
  assert(row.supported&&latest?.id===id&&!row.undone_at,409,'Можно отменить только последнее действие, один раз.');
  assert(supportsUndo(),409,'Отмена внешних изменений пока не поддерживается.');
  const before=row.before_state as ActionState,after=row.after_state as ActionState,live=await actionState(db,current.id);

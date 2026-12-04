@@ -40,6 +40,7 @@ import {TaskRoleSwitch} from './TaskRoleSwitch.js';
 import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingsButton} from './Meetings.js';
+import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {OwnerPanel} from './OwnerPanel.js';
 import {OwnerPet,petPictureInPicture} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
@@ -167,7 +168,7 @@ export function App(){
   try{
    const next=await loadWorkspace(snapshot.current);
    if(generation===refreshGeneration.current){
-    if(snapshot.current&&snapshot.current.data.user.id!==next.data.user.id){closeTask();setEditor(null);pendingWrites.current.clear();}
+    if(snapshot.current&&(snapshot.current.data.user.id!==next.data.user.id||accountUserId(snapshot.current.data.user)!==accountUserId(next.data.user))){closeTask();setEditor(null);pendingWrites.current.clear();}
     snapshot.current=next;
     setData(next.data);
     setConnectionIssue(null);
@@ -591,7 +592,7 @@ export function App(){
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
  const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'&&data.user.root_access?data.pet:undefined;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={data.user.id} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
    {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):openCommandPage(area)}/>}
@@ -609,7 +610,7 @@ export function App(){
  const members=new Set(data.teamIds);
  const scopedTeam=data.salesTeams&&isTeamScope(currentScope)?new Set(data.salesTeams[currentScope]):null;
  const inEpic=(task:Task)=>!groupFilter||groups.items[task.id]===groupFilter||groups.companyItems[task.id]===groupFilter;
- const personalIds=new Set([data.user.id,data.user.owner_work_profile_id]);
+ const personalIds=new Set([data.user.id,accountUserId(data.user)]);
  const scopedTasks=linkedIds?data.tasks.filter(t=>linkedIds.includes(t.id)):currentScope==='mine'?data.tasks.filter(t=>personalIds.has(t.assignee_id)):
   currentScope==='created'?data.tasks.filter(t=>personalIds.has(t.creator_id)):
   currentScope==='personal'?data.tasks.filter(t=>personalIds.has(t.assignee_id)||personalIds.has(t.creator_id)):
@@ -631,7 +632,7 @@ export function App(){
  const unaccepted=data.tasks.filter(task=>task.assignee_id===data.user.id&&task.assignment_pending).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
  const visible=filterTasks(matchingTasks).sort((a,b)=>(showPersonalAssignments?Number(b.assignee_id===data.user.id&&!!b.assignment_pending)-Number(a.assignee_id===data.user.id&&!!a.assignment_pending):0)||(sort==='price_desc'?(taskPrice(b)??-1)-(taskPrice(a)??-1):sort==='urgency'?Number(!!b.critical)-Number(!!a.critical)||Number(b.priority==='high')-Number(a.priority==='high')||(a.deadline||'9999').localeCompare(b.deadline||'9999'):sort==='work_priority'?compareWorkPlan(a,b,workDay||businessDay(now)):sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='transfers'?b.transfer_count-a.transfer_count:(a.deadline||'9999').localeCompare(b.deadline||'9999')));
  const myWork=workQueue(data),myActionCount=workCount(myWork);
- const myApprovals=pending.filter(a=>approvalTurn(a).userId===data.user.id&&!taskIndex.get(a.task_id)?.workspace_read_only);
+ const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&!taskIndex.get(a.task_id)?.workspace_read_only);
  const scopedMetrics=summarize(matchingTasks,now,pendingTasks);
  const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||t.status!=='completed').length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'К ознакомлению',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'completed',label:'Завершены'}];
  const cardReadOnly=viewingEmployee||!!detail?.task.workspace_read_only;
@@ -643,7 +644,7 @@ export function App(){
  const cardTab=drawerTab==='result-review'?'result':drawerTab==='edit-approval'?'approvals':
   ['result','approvals','discussion','history'].includes(drawerTab)?drawerTab:'info';
  const cardApprovalTurn=cardApproval?approvalTurn(cardApproval):null;
- const cardCanDecide=!!cardApprovalTurn&&!cardReadOnly&&cardApprovalTurn.userId===data.user.id&&
+ const cardCanDecide=!!cardApprovalTurn&&!cardReadOnly&&isWorkingUser(data.user,cardApprovalTurn.userId)&&
   (cardApprovalTurn.clarification||!cardApproval?.task_change?.routeIssue);
  const cardCanReview=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status==='review'&&canReview(data.user,detail.task,detail.approvalScope);
  const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status!=='completed'&&allowedRequest(data.user,detail.task);
@@ -690,7 +691,7 @@ export function App(){
  function openGuide(){go('guide');}
  return <TaskNumbers tasks={data.tasks} current={detail?.task}><div className="app">
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}</nav></aside>
-  <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button><button type="button" className="button secondary guide-entry" onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={17}/> Гайд</button>{!viewingEmployee&&data.user.root_access&&<MeetingsButton key={data.user.id} ownerId={data.user.id}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button><div className="user-switch"><Avatar user={data.user}/>{demo?<div><label htmlFor="persona">Демонстрационная роль</label><select id="persona" value={data.user.id} disabled={busy} onChange={e=>void login(e.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></div>:<div><strong>{data.user.name}</strong><small>{data.user.root_access?'Владелец · root':data.user.position.trim()||roles[data.user.role]}</small></div>}{!demo&&!viewingEmployee&&<button className="text-button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div></div></header>
+  <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button><button type="button" className="button secondary guide-entry" onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={17}/> Гайд</button>{!viewingEmployee&&data.user.root_access&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button><div className="user-switch"><Avatar user={data.user}/>{demo?<div><label htmlFor="persona">Демонстрационная роль</label><select id="persona" value={data.user.id} disabled={busy} onChange={e=>void login(e.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></div>:<div><strong>{data.user.name}</strong><small>{data.user.root_access?'Владелец · root':data.user.position.trim()||roles[data.user.role]}</small></div>}{!demo&&!viewingEmployee&&<button className="text-button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div></div></header>
   <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Правила контроля, маршруты и состояние подключений.',notifications:'Уведомления по задачам, проверкам и решениям.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{titleEditButton}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
   {connectionNotice}
   {page==='guide'&&<WorkspaceGuide user={user} enabled={guideEnabled} launch={startTour} preview={viewingEmployee} salesOverview={data.analyticsAccess==='sales'}
@@ -703,7 +704,7 @@ export function App(){
    approve={viewingEmployee?undefined:(_task,approval,forward)=>{void act('/approvals/'+approval.id+'/decision',{
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
-  {page==='bot'&&<BotConversation key={data.user.id} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
+  {page==='bot'&&<BotConversation key={accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
   {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
    obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
    openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):go(area)}/>}
@@ -777,12 +778,12 @@ export function App(){
   {page==='delegations'&&managed(data.user)&&<DelegationInbox open={openTask}/>}
   {page==='processes'&&<WorkspaceSection label="Загружаем бизнес-процессы…"><WorkDesign key={data.user.id} user={data.user} users={data.users} draft={processDraft} open={openTask} tasks={data.tasks} approvals={data.approvals} serverTime={data.serverTime}/></WorkspaceSection>}
   {page==='settings'&&<SettingsSections key={data.user.id+':'+(settingsTarget??'')} userId={data.user.id} initial={data.user.role==='admin'?'staff':'notices'} initialSelection={settingsTarget} items={[
-   ...(!viewingEmployee?[{id:'account',label:'Вход и пароль',content:<AccountSettings key={data.user.id} user={data.user}/>}]:[]),
+   ...(!viewingEmployee?[{id:'account',label:'Вход и пароль',content:<AccountSettings key={accountUserId(data.user)} user={data.user}/>}]:[]),
    ...(data.user.role==='admin'?[{id:'staff',label:'Сотрудники и права',content:<AccessDirectory roles={roles} actor={data.user}/>},
     {id:'registrations',label:'Заявки и подключение',content:<StaffOnboarding roles={roles}/>},
     ...(!viewingEmployee?[{id:'creator-views',label:'Доступ по постановщику',content:<TaskCreatorViewSettings users={data.users} refresh={refresh}/>}]:[])]:[]),
    ...(managed(data.user)?[{id:'rules',label:'Правила и согласования',content:<>{data.user.role==='admin'&&<ApprovalHierarchySettings users={data.users}/>}<Settings key={data.rulesVersion} data={data} busy={busy} act={act}/></>}]:[]),
-   {id:'notices',label:'Уведомления и Telegram',content:<><NotificationSettings userId={data.user.id}/><TelegramSettings key={data.user.id} user={data.user} users={data.users}/>{company&&<ManagementPreference/>}</>},
+   {id:'notices',label:'Уведомления и Telegram',content:<><NotificationSettings userId={data.user.id}/><TelegramSettings key={accountUserId(data.user)} user={data.user} users={data.users}/>{company&&<ManagementPreference/>}</>},
    {id:'appearance',label:'Оформление',content:<Appearance/>},
    ...(!viewingEmployee&&data.user.root_access?[{id:'owner-controls',label:'Управление системой',content:<OwnerPanel navigate={openSettings} refresh={refresh}/>},
     {id:'project-documents',label:'Документы проекта',content:<ProjectDownloads/>},
@@ -1055,10 +1056,10 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  const change=a.task_change;
  const active=!!task&&activeTaskApproval(task,a);
  const shownState=a.canceled_at?'canceled':a.state==='pending'&&!active?'stale':a.state;
- const canDecide=active&&!task?.workspace_read_only&&!change?.routeIssue&&actor?.id===data.user.id&&!waiting;
- const canAnswer=active&&!task?.workspace_read_only&&waiting&&a.requester_id===data.user.id;
+ const canDecide=active&&!task?.workspace_read_only&&!change?.routeIssue&&isWorkingUser(data.user,actor?.id)&&!waiting&&(a.type==='completion'||!isWorkingUser(data.user,a.requester_id));
+ const canAnswer=active&&!task?.workspace_read_only&&waiting&&isWorkingUser(data.user,a.requester_id);
  const isDeadline=a.type==='deadline';
- const editDeadlineInline=!viewingEmployee&&canDecide&&canSetApprovedDeadline(data.user.id,a,task,{
+ const editDeadlineInline=!viewingEmployee&&canDecide&&canSetApprovedDeadline(turn.userId??'',a,task,{
   deadlineApproverId:taskDetail?.deadlineApproverId??data.deadlineApproverId,
   creatorApproverId:(taskDetail?.approvalScope??data.approvalScope)?.creatorApproverId
  });
@@ -1073,9 +1074,9 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  const deadlineError=!Number.isFinite(finalTime)?'Укажите дату и время.':
   finalTime<=Date.now()&&!alreadySet?'Укажите срок в будущем.':'';
 
- const canForward=canDecide&&canForwardDeadlineToBranch(data.user.id,a,task);
+ const canForward=canDecide&&canForwardDeadlineToBranch(turn.userId??'',a,task);
  const branchLead=canForward&&task?branchApprovalLead(task.branch_id,data.users,taskDetail?.branchApprovalLeads??data.branchApprovalLeads):null;
- const branchAvailable=branchLead&&branchLead.id!==data.user.id&&branchLead.id!==a.requester_id;
+ const branchAvailable=branchLead&&!isWorkingUser(data.user,branchLead.id)&&branchLead.id!==a.requester_id;
  const approve=(forward=false)=>void act(`/approvals/${a.id}/decision`,{
   decision:'approve',comment:changedDeadline?draft?.comment??'':comment,expectedRevision:a.action_revision,expectedStep:a.current_step,
   ...(forward?{forwardToBranch:true}:{}),

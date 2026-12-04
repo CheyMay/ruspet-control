@@ -7,6 +7,7 @@ import {event} from './service.js';
 import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
 import {compactTaskTitle} from '../shared/task-title.js';
+import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import type {Task,User} from '../shared/types.js';
 
@@ -51,10 +52,10 @@ async function assignmentPlanRow(task:Task,db:Db){
   [task.id,taskEpoch(task),task.assignee_id])).rows[0];
 }
 export async function taskPersonalPlan(user:User,task:Task,db:Db=pool){
- if(task.assignee_id!==user.id)return null;
+ if(!isWorkingUser(user,task.assignee_id))return null;
  const row=await assignmentPlanRow(task,db);
  const plan=row?ownPlan(row):emptyPlan(task);
- return task.status==='active'&&!user.root_access?plan:{...plan,needsAcceptance:false};
+ return task.status==='active'&&(!user.root_access||task.assignee_id!==accountUserId(user))?plan:{...plan,needsAcceptance:false};
 }
 export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null,db:Db){
  const row=plan??await assignmentPlanRow(task,db).then(value=>value?ownPlan(value):null);
@@ -63,11 +64,11 @@ export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null
 }
 
 export async function requireTaskAcceptance(user:User,task:Task,db:Db){
- if(user.id===task.assignee_id)
+ if(isWorkingUser(user,task.assignee_id))
   assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и выберите день работы.');
 }
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
- if(user.root_access||!taskIds.length)return [];
+ if(user.root_access&&!user.owner_account_id||!taskIds.length)return [];
  return (await db.query<{id:string}>(`SELECT t.id FROM personal_task_plans p
   JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
   WHERE p.user_id=$1 AND t.id=ANY($2) AND t.status='active' AND p.requires_acceptance AND p.accepted_at IS NULL ORDER BY t.id`,
@@ -101,12 +102,12 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
   const row=(await db.query<PlanRow>(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision,accepted_at)
    VALUES($1,$2,$3,$4,1,CASE WHEN $5 THEN clock_timestamp() END) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
    planned_at=excluded.planned_at,revision=p.revision+1,accepted_at=coalesce(p.accepted_at,excluded.accepted_at) RETURNING *`,
-  [id,current.epoch,user.id,plannedAt,input.accept])).rows[0];
+  [id,current.epoch,task.assignee_id,plannedAt,input.accept])).rows[0];
 
   await db.query(`UPDATE task_alerts SET canceled_at=now() WHERE task_id=$1 AND recipient_id=$2
-   AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,user.id,current.epoch]);
+   AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,task.assignee_id,current.epoch]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND recipient_id=$2
-   AND personal_plan_alert_id IS NOT NULL AND read_at IS NULL AND withdrawn_at IS NULL`,[id,user.id]);
+   AND personal_plan_alert_id IS NOT NULL AND read_at IS NULL AND withdrawn_at IS NULL`,[id,task.assignee_id]);
   if(plannedAt&&plannedDay){
    const expires=new Date(Math.min(+plannedAt+86400000,task.deadline?Date.parse(task.deadline):Infinity));
    const due=new Date(Math.max(+plannedAt,Math.min(+plannedAt+9*3600000,+expires-30*60000)));
@@ -114,13 +115,13 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
     const body=`Ваш план на ${plannedDay.split('-').reverse().join('.')}\n#${await displayTaskNumber(id,db)} · ${compactTaskTitle(task.title,160)}`;
     await db.query(`INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at,personal_plan_epoch)
      VALUES($1,$2,$3,$4,'task',$5,$6,$7,$8)`,[randomUUID(),`personal-plan:${id}:${current.epoch}:${row.revision}`,
-      user.id,id,body,due,expires,current.epoch]);
+      task.assignee_id,id,body,due,expires,current.epoch]);
    }
   }
 
   if(input.accept){
    await db.query(`UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE task_assignment AND task_id=$1 AND recipient_id=$2
-    AND withdrawn_at IS NULL`,[id,user.id]);
+    AND withdrawn_at IS NULL`,[id,task.assignee_id]);
   }
   await event(db,id,user.id,input.accept?'assignment_accepted':'personal_plan_changed',
    input.accept?(plannedDay?'Исполнитель ознакомился с задачей и выбрал день работы':'Исполнитель ознакомился с просроченной задачей'):'Исполнитель изменил день работы',
@@ -131,8 +132,8 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
 
 export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput>){
  const ids=[...new Set(input.ids)];
- const {rows}=await pool.query<Task>(`SELECT * FROM tasks WHERE id=ANY($1) AND assignee_id=$2 AND status='active'
-  ORDER BY deadline NULLS LAST,(priority='high') DESC,id`,[ids,user.id]);
+ const {rows}=await pool.query<Task>(`SELECT * FROM tasks WHERE id=ANY($1) AND assignee_id=ANY($2) AND status='active'
+  ORDER BY deadline NULLS LAST,(priority='high') DESC,id`,[ids,[user.id,accountUserId(user)]]);
  const results:{id:string;plannedDay?:string|null;error?:string}[]=ids.filter(id=>!rows.some(task=>task.id===id)).map(id=>({id,error:'Задача недоступна для планирования.'}));
  for(const task of rows){
   try{
@@ -151,15 +152,16 @@ export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput
 export const calendarMonthInput=z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 export async function personalCalendar(user:User,month:string,db:Db=pool,now=new Date()):Promise<PersonalCalendarMonth>{
  const first=calendarMonthInput.parse(month)+'-01';
+ const identities=[user.id,accountUserId(user)];
  const plans=(await db.query<Task&PlanRow>(`SELECT t.*,${linkedTaskNumber},p.requires_acceptance,p.accepted_at,p.planned_at,p.revision
   FROM personal_task_plans p JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
-  WHERE p.user_id=$1 AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
+  WHERE p.user_id=ANY($1) AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
    AND p.planned_at < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow'
    OR p.requires_acceptance AND p.accepted_at IS NULL AND t.status='active')
-  ORDER BY p.planned_at NULLS LAST,t.updated_at DESC,t.id`,[user.id,first])).rows.filter(task=>canSee(user,task));
- const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=$1 AND status<>'completed'
+  ORDER BY p.planned_at NULLS LAST,t.updated_at DESC,t.id`,[identities,first])).rows.filter(task=>canSee(user,task));
+ const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status<>'completed'
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
-  AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[user.id,first])).rows
+  AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[identities,first])).rows
   .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
  const canLogWork=canLogStaffWork(user);
  const work=canLogWork?(await db.query<StaffWorkDay>(`SELECT work_date date,worked_minutes minutes,note,revision FROM staff_work_days
@@ -167,7 +169,7 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
  const scheduled=plans.filter(p=>p.planned_at&&businessDay(p.planned_at).startsWith(month)).map(compact);
  return {today:businessDay(now),canLogWork,work,deadlines,scheduled,
-  awaiting:user.root_access?[]:plans.filter(p=>p.status==='active'&&p.requires_acceptance&&!p.accepted_at).map(compact)};
+  awaiting:user.root_access&&!user.owner_account_id?[]:plans.filter(p=>p.status==='active'&&p.assignee_id===user.id&&p.requires_acceptance&&!p.accepted_at).map(compact)};
 }
 
 export async function saveStaffWork(user:User,date:string,input:z.infer<typeof staffWorkInput>){

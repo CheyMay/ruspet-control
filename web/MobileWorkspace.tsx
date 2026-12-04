@@ -3,6 +3,7 @@ import {useState,type ReactNode} from 'react';
 import type {Notification,User} from '../shared/types.js';
 import type {AnalyticsAccess} from '../shared/team-analytics.js';
 import {canOpenWorkspacePage} from '../shared/workspace-access.js';
+import {accountUserId} from '../shared/work-user.js';
 import {BotConversation} from './BotConversation.js';
 import {CapMark} from './CapMark.js';
 import {NotificationCenter,NotificationSettings} from './NotificationCenter.js';
@@ -25,11 +26,11 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
   <header className="mobile-workspace-header">
    <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<CapMark/><div><strong>РУСПЭТ</strong><small>{user.name}</small></div></div>
    <div className="mobile-workspace-links">
-    {user.root_access&&<MeetingsButton key={user.id} ownerId={user.id} mobile/>}
+    {user.root_access&&<MeetingsButton key={accountUserId(user)} ownerId={accountUserId(user)} mobile/>}
     <button type="button" className="icon-button" aria-label="Команды и поиск" onClick={onSearch}><Search size={18}/></button>
     {!guide&&<a href="/?view=okb&full=1" className="icon-button" aria-label="Клиенты"><Users size={18}/></a>}
     {!guide&&analytics&&<a href="/?view=analytics" className="icon-button mobile-analytics-link" aria-label="Аналитика"><ChartNoAxesCombined size={18}/></a>}
-    {!calendar&&<a href={user.root_access?'/time':'/mobile?view=calendar'} className="icon-button" aria-label="Мой календарь"><CalendarDays size={18}/></a>}
+    {!calendar&&<a href={user.root_access&&!user.owner_account_id?'/time':'/mobile?view=calendar'} className="icon-button" aria-label="Мой календарь"><CalendarDays size={18}/></a>}
     <a href="/mobile?view=notifications" className="icon-button notification-button" aria-label="Уведомления"><Bell size={18}/>{unread&&<i/>}</a>
     <a href="/mobile?view=guide" className="button secondary guide-entry" aria-current={guide?'page':undefined}><BookOpen size={16}/> Гайд</a>
     <a href="/?view=full" className="text-button mobile-full-link" aria-label="Полная версия"><span>Полная версия</span> <ArrowUpRight size={14}/></a>
@@ -37,7 +38,7 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
   </header>
   {connectionNotice}
   {account?<AccountSettings user={user}/>:guide?<WorkspaceGuide user={user} enabled={page=>canOpenWorkspacePage(user,page,analytics)} launch={steps=>showTour(steps,0)} salesOverview={analytics==='sales'} mobile/>:
-   calendar&&!user.root_access?<PersonalCalendar refreshKey={calendarRefresh}/>:notices?<>
+   calendar&&(!user.root_access||user.owner_account_id)?<PersonalCalendar refreshKey={calendarRefresh}/>:notices?<>
    <div className="tabs mobile-notice-tabs" aria-label="Раздел уведомлений">
     <button type="button" className={!reminders?'selected':''} aria-pressed={!reminders} onClick={()=>setReminders(false)}>Лента</button>
     <button type="button" className={reminders?'selected':''} aria-pressed={reminders} onClick={()=>setReminders(true)}>Напоминания</button>

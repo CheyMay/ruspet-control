@@ -2,15 +2,16 @@ import {activeTaskApproval,approvalTurn,canComplete,canForwardDeadlineToBranch,c
 import {branchApprovalLead,branchCovers} from './branches.js';
 import type {WorkTask} from './work-queue.js';
 import type {Bootstrap} from './types.js';
+import {isWorkingUser} from './work-user.js';
 
 export function quickWorkActions(data:Bootstrap,item:WorkTask){
  const task=item.task,user=data.user;
  const approval=data.approvals.find(a=>activeTaskApproval(task,a));
  const blocked=!!task.workspace_read_only;
- const own=task.assignee_id===user.id;
+ const own=isWorkingUser(user,task.assignee_id);
  const manage=['admin','director','sales_head'].includes(user.role)||user.role==='branch_manager'&&
   (!!user.company_branch_access||branchCovers(user.branch_id,task.branch_id));
- const request=own||task.creator_id===user.id||manage;
+ const request=own||isWorkingUser(user,task.creator_id)||manage;
  const pendingAcceptance=item.needsAcceptance||task.assignment_pending||data.pendingAssignmentIds?.includes(task.id);
  const finish=!blocked&&task.status==='active'&&!completionBlockedByAcceptance(task,pendingAcceptance,new Date(data.serverTime))&&
   approval?.type!=='completion'&&(own||canComplete(user,task,data.approvalScope))?
@@ -19,11 +20,11 @@ export function quickWorkActions(data:Bootstrap,item:WorkTask){
  const proposed=approval?.approved_deadline??approval?.proposed_deadline;
  const validDeadline=approval?.type!=='deadline'||!!proposed&&
   (Date.parse(proposed)>Date.parse(data.serverTime)||proposed===task.deadline);
- const decide=!blocked&&!!approval&&turn?.userId===user.id&&!turn.clarification&&
-  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'?canReview(user,task):approval.requester_id!==user.id);
- const forward=decide&&canForwardDeadlineToBranch(user.id,approval!,task);
+ const decide=!blocked&&!!approval&&!!turn?.userId&&isWorkingUser(user,turn.userId)&&!turn.clarification&&
+  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'?canReview(user,task):!isWorkingUser(user,approval.requester_id));
+ const forward=decide&&canForwardDeadlineToBranch(turn.userId,approval,task);
  const branchLead=forward?branchApprovalLead(task.branch_id,data.users,data.branchApprovalLeads):null;
  return {finish,deadline:!blocked&&task.status==='active'&&request&&!approval,
   accept:!blocked&&task.status==='review'&&!approval&&canReview(user,task,data.approvalScope),
-  approval:decide?approval:null,forward,branchLead:branchLead&&branchLead.id!==user.id&&branchLead.id!==approval?.requester_id?branchLead:null};
+  approval:decide?approval:null,forward,branchLead:branchLead&&!isWorkingUser(user,branchLead.id)&&branchLead.id!==approval?.requester_id?branchLead:null};
 }
