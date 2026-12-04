@@ -7,22 +7,20 @@ import {event} from './service.js';
 import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
 import {compactTaskTitle} from '../shared/task-title.js';
-import {canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type PlanStep,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
+import {canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import type {Task,User} from '../shared/types.js';
-import {firstWorkSlot,minute,occupiedPlanSlots} from './plan-slots.js';
 
-type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;accepted_at:string|null;planned_at:string|null;next_step:string;duration_minutes:number|null;steps:PlanStep[]};
+type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;accepted_at:string|null;planned_at:string|null};
 const taskEpoch=(task:Task)=>task.assignment_epoch??1;
 const planReminderTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-const emptyPlan=(task:Task):TaskPersonalPlan=>({epoch:taskEpoch(task),revision:0,needsAcceptance:false,acceptedAt:null,plannedAt:null});
+const emptyPlan=(task:Task):TaskPersonalPlan=>({epoch:taskEpoch(task),revision:0,needsAcceptance:false,acceptedAt:null,plannedDay:null,plannedAt:null});
 const ownPlan=(p:PlanRow):TaskPersonalPlan=>({epoch:p.assignment_epoch,revision:p.revision,
- needsAcceptance:p.requires_acceptance&&!p.accepted_at,acceptedAt:p.accepted_at,plannedAt:p.planned_at,nextStep:p.next_step,durationMinutes:p.duration_minutes,steps:p.steps});
-const durationInput=z.number().int().min(5).max(540);
-const stepInput=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),durationMinutes:durationInput});
+ needsAcceptance:p.requires_acceptance&&!p.accepted_at,acceptedAt:p.accepted_at,plannedAt:p.planned_at,
+ plannedDay:p.planned_at?businessDay(p.planned_at):null});
+const planDayInput=z.iso.date().refine(day=>day.startsWith('20'),'Укажите день в пределах текущего века.');
 export const taskPlanInput=z.object({epoch:z.number().int().positive(),revision:z.number().int().nonnegative(),
- plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean(),nextStep:z.string().trim().max(500).optional(),durationMinutes:durationInput.optional(),
- steps:z.array(stepInput).min(1).max(20).refine(steps=>new Set(steps.map(step=>step.id)).size===steps.length).optional()});
-export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(100)).min(1).max(30),durationMinutes:durationInput});
+ plannedDay:planDayInput.optional(),plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean()});
+export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(100)).min(1).max(30),plannedDay:planDayInput});
 export const staffWorkInput=z.object({minutes:z.number().int().min(0).max(1440).nullable(),
  note:z.string().trim().max(2000),revision:z.number().int().nonnegative()});
 
@@ -40,6 +38,12 @@ export async function registerTaskAcceptance(db:Db,task:Task){
 export function checkAssignmentPlanDeadline(plannedAt:string,deadline:string|null){
  if(deadline)assert(Date.parse(plannedAt)<=Date.parse(deadline),400,
   'План должен завершиться до крайнего срока '+planReminderTime.format(new Date(deadline))+' МСК.');
+}
+
+export function checkPersonalPlanDay(day:string,deadline:string|null,now=new Date()){
+ const maxDay=deadline?businessDay(deadline):null;
+ assert(day>=businessDay(now),400,'Выберите сегодня или будущий день.');
+ if(maxDay)assert(day<=maxDay,400,'День работы должен быть не позже '+maxDay.split('-').reverse().join('.')+'.');
 }
 
 async function assignmentPlanRow(task:Task,db:Db){
@@ -60,7 +64,7 @@ export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null
 
 export async function requireTaskAcceptance(user:User,task:Task,db:Db){
  if(user.id===task.assignee_id)
-  assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и укажите длительность для календаря.');
+  assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и выберите день работы.');
 }
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
  if(user.root_access||!taskIds.length)return [];
@@ -72,100 +76,55 @@ export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
 
 export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof taskPlanInput>){
  return transaction(async db=>{
-  await db.query('SELECT pg_advisory_xact_lock(431064,hashtext($1))',[user.id]);
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
   assert(task&&canSee(user,task),404,'Задача недоступна.');
   const current=await taskPersonalPlan(user,task,db);
   assert(current,403,'План задачи может заполнить только исполнитель.');
   assert(task.status==='active',409,'План можно изменить, пока задача в работе.');
   assert(current.epoch===input.epoch,409,'Исполнитель задачи изменился. Откройте актуальную карточку.');
-  assert(input.accept?input.durationMinutes||input.steps:input.plannedAt||input.durationMinutes||input.steps,
-   400,input.accept?'Укажите длительность, чтобы подтвердить ознакомление.':'Укажите длительность или плановое время.');
-  assert(!input.steps||!input.plannedAt,400,'Время шагов подбирается по календарю.');
-  const existingSteps=current.steps??[],nextStep=input.nextStep??current.nextStep??'';
-  const duration=input.steps?input.steps.reduce((total,item)=>total+item.durationMinutes,0):input.durationMinutes??current.durationMinutes??30;
-  const sameSteps=existingSteps.length===(input.steps?.length??0)&&existingSteps.every((item,index)=>{
-   const requested=input.steps?.[index];
-   return item.id===requested?.id&&item.title===requested.title&&item.durationMinutes===requested.durationMinutes;
-  });
-  if(current.revision!==input.revision&&current.revision===input.revision+1&&current.plannedAt&&
-   (!input.plannedAt||+new Date(input.plannedAt)===+new Date(current.plannedAt))&&
-   (current.durationMinutes??30)===duration&&sameSteps&&nextStep===(current.nextStep??'')&&(!input.accept||current.acceptedAt))return current;
+
+  const now=new Date(),today=businessDay(now);
+  const deadlineDay=task.deadline?businessDay(task.deadline):null;
+  const plannedDay=input.plannedDay??(input.plannedAt?businessDay(input.plannedAt):null);
+  const samePlan=current.plannedDay===plannedDay;
+  if(current.revision===input.revision+1&&samePlan&&(!input.accept||current.acceptedAt))return current;
   assert(current.revision===input.revision,409,'План уже изменился. Обновите карточку.');
   assert(current.needsAcceptance===input.accept,409,current.needsAcceptance?'Сначала подтвердите ознакомление с задачей.':'Ознакомление уже подтверждено.');
-  assert(!existingSteps.length||input.steps,409,'Измените план с шагами в карточке задачи.');
-  const now=Date.now(),busy=await occupiedPlanSlots(db,user.id,id,now);
-  const completed=existingSteps.filter(step=>step.completedAt);
-  const steps:PlanStep[]=[];
-  let plannedAt:string|null=null;
-  if(input.steps){
-   assert(completed.every(step=>input.steps!.some(item=>item.id===step.id&&item.title===step.title&&item.durationMinutes===step.durationMinutes)),
-    409,'Выполненные шаги защищены от изменения.');
-   let earliest=now;
-   for(const item of input.steps){
-    const done=completed.find(step=>step.id===item.id);
-    if(done){steps.push(done);continue;}
-    const start=firstWorkSlot(earliest,item.durationMinutes,task.deadline,busy);
-    assert(start,409,'До крайнего срока не хватает свободного времени для шага «'+item.title+'». Проверьте длительность или запросите перенос.');
-    steps.push({...item,plannedAt:start,completedAt:null});
-    earliest=Date.parse(start)+item.durationMinutes*minute;
-   }
-   plannedAt=steps[0].plannedAt;
-  }else if(input.plannedAt){
-   const start=Date.parse(input.plannedAt),end=start+duration*minute;
-   assert(start>now,400,'Выберите будущее плановое время.');
-   checkAssignmentPlanDeadline(new Date(end).toISOString(),task.deadline);
-   assert(!busy.some(slot=>slot.start<end&&slot.end>start),409,'Выбранное время уже занято в календаре.');
-   plannedAt=new Date(start).toISOString();
+  if(plannedDay){
+   checkPersonalPlanDay(plannedDay,task.deadline,now);
+   if(samePlan&&!input.accept)return current;
   }else{
-   plannedAt=firstWorkSlot(now,duration,task.deadline,busy);
-   assert(plannedAt,409,'До крайнего срока нет свободного рабочего окна. Уточните длительность или запросите перенос.');
+   assert(input.accept&&deadlineDay&&deadlineDay<today,400,'Выберите день работы.');
   }
-  const row=(await db.query<PlanRow>(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision,next_step,accepted_at,duration_minutes,steps)
-   VALUES($1,$2,$3,$4,1,$6,CASE WHEN $5 THEN clock_timestamp() END,$7,$8) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
-   planned_at=excluded.planned_at,next_step=excluded.next_step,revision=p.revision+1,duration_minutes=excluded.duration_minutes,steps=excluded.steps,
-   accepted_at=CASE WHEN $5 THEN clock_timestamp() ELSE p.accepted_at END RETURNING *`,
-  [id,current.epoch,user.id,plannedAt,input.accept,nextStep,duration,JSON.stringify(steps)])).rows[0];
-  const upcoming=steps.length?steps.find(step=>!step.completedAt)?.plannedAt:plannedAt;
-  const when=upcoming?new Date(upcoming):null;
+
+  const plannedAt=plannedDay?new Date(plannedDay+'T00:00:00+03:00'):null;
+  const row=(await db.query<PlanRow>(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision,accepted_at)
+   VALUES($1,$2,$3,$4,1,CASE WHEN $5 THEN clock_timestamp() END) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
+   planned_at=excluded.planned_at,revision=p.revision+1,accepted_at=coalesce(p.accepted_at,excluded.accepted_at) RETURNING *`,
+  [id,current.epoch,user.id,plannedAt,input.accept])).rows[0];
+
   await db.query(`UPDATE task_alerts SET canceled_at=now() WHERE task_id=$1 AND recipient_id=$2
    AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,user.id,current.epoch]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND recipient_id=$2
    AND personal_plan_alert_id IS NOT NULL AND read_at IS NULL AND withdrawn_at IS NULL`,[id,user.id]);
-  if(when){
-   const lead=+when-now>30*minute?30:+when-now>10*minute?10:0;
-   const due=new Date(+when-lead*minute),expires=new Date(+when+60*minute);
-   const time=planReminderTime.format(when),step=steps.find(item=>item.plannedAt===upcoming&&!item.completedAt)?.title??nextStep;
-   const body=`Ваш план на ${time} МСК\n#${await displayTaskNumber(id,db)} · ${compactTaskTitle(task.title,160)}${step?'\nСледующий шаг: '+step:''}`;
-   await db.query(`INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at,personal_plan_epoch)
-    VALUES($1,$2,$3,$4,'task',$5,$6,$7,$8)`,[randomUUID(),`personal-plan:${id}:${current.epoch}:${row.revision}`,
-    user.id,id,body,due.toISOString(),expires.toISOString(),current.epoch]);
+  if(plannedAt&&plannedDay){
+   const expires=new Date(Math.min(+plannedAt+86400000,task.deadline?Date.parse(task.deadline):Infinity));
+   const due=new Date(Math.max(+plannedAt,Math.min(+plannedAt+9*3600000,+expires-30*60000)));
+   if(due>now){
+    const body=`Ваш план на ${plannedDay.split('-').reverse().join('.')}\n#${await displayTaskNumber(id,db)} · ${compactTaskTitle(task.title,160)}`;
+    await db.query(`INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at,personal_plan_epoch)
+     VALUES($1,$2,$3,$4,'task',$5,$6,$7,$8)`,[randomUUID(),`personal-plan:${id}:${current.epoch}:${row.revision}`,
+      user.id,id,body,due,expires,current.epoch]);
+   }
   }
+
   if(input.accept){
    await db.query(`UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE task_assignment AND task_id=$1 AND recipient_id=$2
     AND withdrawn_at IS NULL`,[id,user.id]);
-   await event(db,id,user.id,'assignment_accepted','Исполнитель ознакомился с задачей и запланировал работу');
-  }else await event(db,id,user.id,'personal_plan_changed','Исполнитель обновил личный план',{
-   before:{plannedAt:current.plannedAt,nextStep:current.nextStep,steps:existingSteps},after:{plannedAt,nextStep,steps}
-  });
-  return ownPlan(row);
- });
-}
-
-export async function markPlanStep(user:User,id:string,stepId:string,revision:number,done:boolean){
- return transaction(async db=>{
-  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
-  assert(task&&canSee(user,task),404,'Задача недоступна.');
-  const plan=await taskPersonalPlan(user,task,db);
-  assert(plan&&task.status==='active',403,'Шаги отмечает исполнитель задачи в работе.');
-  const step=plan.steps?.find(item=>item.id===stepId);
-  assert(step,404,'Шаг не найден.');
-  if(!!step.completedAt===done)return plan;
-  assert(plan.revision===revision,409,'План уже изменился. Обновите карточку.');
-  step.completedAt=done?new Date().toISOString():null;
-  const row=(await db.query<PlanRow>(`UPDATE personal_task_plans SET steps=$3,revision=revision+1
-   WHERE task_id=$1 AND assignment_epoch=$2 RETURNING *`,[id,plan.epoch,JSON.stringify(plan.steps)])).rows[0];
-  await event(db,id,user.id,'personal_step_changed',done?'Шаг плана выполнен':'Шаг плана снова открыт',{stepId,title:step.title,done});
+  }
+  await event(db,id,user.id,input.accept?'assignment_accepted':'personal_plan_changed',
+   input.accept?(plannedDay?'Исполнитель ознакомился с задачей и выбрал день работы':'Исполнитель ознакомился с просроченной задачей'):'Исполнитель изменил день работы',
+   {before:{plannedDay:current.plannedDay},after:{plannedDay}});
   return ownPlan(row);
  });
 }
@@ -174,13 +133,13 @@ export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput
  const ids=[...new Set(input.ids)];
  const {rows}=await pool.query<Task>(`SELECT * FROM tasks WHERE id=ANY($1) AND assignee_id=$2 AND status='active'
   ORDER BY deadline NULLS LAST,(priority='high') DESC,id`,[ids,user.id]);
- const results:{id:string;plannedAt?:string|null;error?:string}[]=ids.filter(id=>!rows.some(task=>task.id===id)).map(id=>({id,error:'Задача недоступна для планирования.'}));
+ const results:{id:string;plannedDay?:string|null;error?:string}[]=ids.filter(id=>!rows.some(task=>task.id===id)).map(id=>({id,error:'Задача недоступна для планирования.'}));
  for(const task of rows){
   try{
    const plan=await taskPersonalPlan(user,task);
-   assert(plan&&!plan.plannedAt,409,'Для задачи уже есть план. Измените его в карточке.');
-   const saved=await saveTaskPlan(user,task.id,{epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,durationMinutes:input.durationMinutes});
-   results.push({id:task.id,plannedAt:saved.plannedAt});
+   assert(plan&&!plan.plannedDay,409,'Для задачи уже есть план. Измените его в карточке.');
+   const saved=await saveTaskPlan(user,task.id,{epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,plannedDay:input.plannedDay});
+   results.push({id:task.id,plannedDay:saved.plannedDay});
   }catch(error){
    if(!(error instanceof AppError))throw error;
    results.push({id:task.id,error:error.message});
@@ -192,13 +151,10 @@ export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput
 export const calendarMonthInput=z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 export async function personalCalendar(user:User,month:string,db:Db=pool,now=new Date()):Promise<PersonalCalendarMonth>{
  const first=calendarMonthInput.parse(month)+'-01';
- const plans=(await db.query<Task&PlanRow>(`SELECT t.*,${linkedTaskNumber},p.requires_acceptance,p.accepted_at,p.planned_at,p.revision,p.next_step,p.duration_minutes,p.steps
+ const plans=(await db.query<Task&PlanRow>(`SELECT t.*,${linkedTaskNumber},p.requires_acceptance,p.accepted_at,p.planned_at,p.revision
   FROM personal_task_plans p JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
   WHERE p.user_id=$1 AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
    AND p.planned_at < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow'
-   OR EXISTS(SELECT 1 FROM jsonb_array_elements(p.steps) AS step
-    WHERE (step->>'plannedAt')::timestamptz >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
-    AND (step->>'plannedAt')::timestamptz < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow')
    OR p.requires_acceptance AND p.accepted_at IS NULL AND t.status='active')
   ORDER BY p.planned_at NULLS LAST,t.updated_at DESC,t.id`,[user.id,first])).rows.filter(task=>canSee(user,task));
  const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=$1 AND status<>'completed'
@@ -209,12 +165,7 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const work=canLogWork?(await db.query<StaffWorkDay>(`SELECT work_date date,worked_minutes minutes,note,revision FROM staff_work_days
   WHERE user_id=$1 AND work_date >= $2 AND work_date < $2::date+interval '1 month' ORDER BY work_date`,[user.id,first])).rows:[];
  const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
- const scheduled=plans.filter(p=>p.planned_at).flatMap(p=>{
-  const task=compact(p);
-  return p.steps.length?p.steps.filter(step=>businessDay(new Date(step.plannedAt)).startsWith(month)).map(step=>({
-   ...task,slotKey:step.id,plan:{...task.plan,plannedAt:step.plannedAt,durationMinutes:step.durationMinutes,nextStep:step.title,steps:[step]}
-  })):[task];
- }).sort((a,b)=>Date.parse(a.plan.plannedAt!)-Date.parse(b.plan.plannedAt!));
+ const scheduled=plans.filter(p=>p.planned_at&&businessDay(p.planned_at).startsWith(month)).map(compact);
  return {today:businessDay(now),canLogWork,work,deadlines,scheduled,
   awaiting:user.root_access?[]:plans.filter(p=>p.status==='active'&&p.requires_acceptance&&!p.accepted_at).map(compact)};
 }

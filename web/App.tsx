@@ -724,7 +724,7 @@ export function App(){
   {page==='tasks'&&<>
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи к ознакомлению">
     <div className="panel-heading"><div><h2>Новые задачи к ознакомлению · {unaccepted.length}</h2>
-     <p>Откройте задачу, укажите длительность и подтвердите ознакомление.</p></div>
+     <p>Откройте задачу, выберите день работы и подтвердите ознакомление.</p></div>
      {filter!=='unaccepted'&&<button type="button" className="button secondary" onClick={()=>go('tasks','unaccepted','mine')}>Показать все</button>}
     </div>
     {filter!=='unaccepted'&&<ul>{unaccepted.slice(0,3).map(task=><li key={task.id}>
@@ -870,7 +870,7 @@ export function App(){
       <h3><AlertCircle size={17}/>Замечания по задаче</h3>
       {data.findings.filter(f=>f.task_id===selected).map(f=><p key={f.id}>{f.message}</p>)}
      </div>}
-     {!cardReadOnly&&detail.personalPlan&&(detail.task.status==='active'||detail.personalPlan.plannedAt)&&<div data-task-section="plan" tabIndex={-1}>
+     {!cardReadOnly&&detail.personalPlan&&(detail.task.status==='active'||detail.personalPlan.plannedDay)&&<div data-task-section="plan" tabIndex={-1}>
       <PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}
        deadlineAction={cardApproval?{label:'К согласованию',run:()=>showTaskSection('approvals')}:cardCanMove?{label:'Предложить новый срок',run:()=>setRequestType('deadline')}:undefined}/>
      </div>}

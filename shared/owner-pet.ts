@@ -24,6 +24,6 @@ export const petAchievements = {
 export type PetAchievement = keyof typeof petAchievements;
 export type OwnerPetProgress = {
   day: string;
-  plan: { id: string; title: string; at: string; done: boolean }[];
+  plan: { id: string; title: string; done: boolean }[];
   achievements: Record<PetAchievement, { count: number; earnedAt: string | null }>;
 };

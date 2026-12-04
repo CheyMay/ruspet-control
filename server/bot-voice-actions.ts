@@ -32,10 +32,10 @@ const descriptionField=field('description','Описание задачи или
 export function taskActionFields(kind:string|undefined,min:number,withAssignee=true):Field[]{
  switch(kind){
   case 'create_task':return [field('title','Название задачи',3,500),assigneeField,priceField,field('deadline','Крайний срок по Москве или «без срока»',1),descriptionField];
-  case 'reminder_once':
-  case 'edit_personal_plan':return [deadlineField];
-  case 'accept_assignment':return [field('durationMinutes','Сколько минут займёт задача? Введите число от 5 до 540.',1,12)];
-  case 'personal_step':return [field('nextStep','Какой конкретный шаг запланировать?',2,500),deadlineField];
+  case 'reminder_once':return [deadlineField];
+  case 'edit_personal_plan':
+  case 'accept_assignment':
+  case 'personal_step':return [field('plannedDay','Выберите день работы или введите дату, например «завтра» или «12.12».',1,40)];
   case 'reminder':return [field('days','Дни недели, например «понедельник и среда»',1),field('times','Время по Москве, например 09:00 или 09:00, 15:30',4),field('weeks','Число недель от 1 до 52',1)];
   case 'edit_price':return [priceField,reasonField];
   case 'edit_title':return [field('value','Новое название задачи',3,500),reasonField];
@@ -117,10 +117,12 @@ export function parseMoscowInput(value:string,now=new Date(),options:{baseDay?:s
 export async function normalizeActionField(actor:User,payload:Payload,f:Field,input:string,db:Db,now=new Date()){
  const value=input.trim();
  assert(value.length>=f.min&&value.length<=(f.max||4000),400,`Ответ: от ${f.min} до ${f.max||4000} символов.`);
- if(f.key==='durationMinutes'){
-  const minutes=Number(value.replace(/\s*мин(?:ут[аы]?)?\.?$/iu,''));
-  assert(Number.isInteger(minutes)&&minutes>=5&&minutes<=540,400,'Укажите длительность от 5 до 540 минут, например «30».');
-  return String(minutes);
+ if(f.key==='plannedDay'){
+  const spoken=spokenDeadline(value,now);
+  const local=/^20\d{2}-\d{2}-\d{2}$/.test(value)?value:spoken&&!spoken.rest&&!spoken.stamp?spoken.day.split('.').reverse().join('-'):'';
+  const day=new Date(local+'T00:00:00Z');
+  assert(Number.isFinite(+day)&&day.toISOString().slice(0,10)===local,400,'Укажите день без времени, например «завтра» или «12.12.2026».');
+  return local;
  }
  if(f.key==='deadline'){
   if(payload.kind==='create_task'&&/^без срока$/iu.test(value))return 'none';

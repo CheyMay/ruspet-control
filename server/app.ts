@@ -59,7 +59,7 @@ import { AppError, assert } from './domain.js';
 import * as service from './service.js';
 import {accessDirectory,systemStatus} from './system-status.js';
 import {ownerTimeRouter} from './owner-time.js';
-import {bulkPlanInput,bulkPlanTasks,calendarMonthInput,markPlanStep,personalCalendar,saveStaffWork,saveTaskPlan,staffWorkInput,taskPlanInput} from './personal-calendar.js';
+import {bulkPlanInput,bulkPlanTasks,calendarMonthInput,personalCalendar,saveStaffWork,saveTaskPlan,staffWorkInput,taskPlanInput} from './personal-calendar.js';
 import {analyticsOverview} from './team-analytics.js';
 import {analyticsAccess} from './analytics-scope.js';
 import {analyticsColumns,analyticsMetrics,waitingStages} from '../shared/team-analytics.js';
@@ -545,10 +545,6 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
   res.json(await saveTaskPlan(req.actor,String(req.params.id),taskPlanInput.parse(req.body)));
  });
  app.post('/api/personal-calendar/bulk-plan',async(req,res)=>res.json({results:await bulkPlanTasks(req.actor,bulkPlanInput.parse(req.body))}));
- app.put('/api/tasks/:id/personal-plan/steps/:step',async(req,res)=>{
-  const {revision,done}=z.object({revision:z.number().int().nonnegative(),done:z.boolean()}).parse(req.body);
-  res.json(await markPlanStep(req.actor,String(req.params.id),z.uuid().parse(req.params.step),revision,done));
- });
  app.post('/api/tasks/:id/notify-branch-lead',async(req,res)=>{
   const {expectedVersion,note}=z.object({expectedVersion:z.number().int().positive(),note:z.string().trim().max(500).default('')}).parse(req.body);
   res.json(await notifyTaskBranchLead(req.actor,String(req.params.id),expectedVersion,note));

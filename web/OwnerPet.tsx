@@ -37,7 +37,6 @@ type Props = {
 };
 
 const achievementKeys = Object.keys(petAchievements) as PetAchievement[];
-const clock = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
 const badgeDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'medium' });
 const noticeIds = (notices: Notification[]) => new Set(notices.map(item => item.id));
 const lateId = ({ task }: WorkTask) => JSON.stringify([task.id, task.deadline]);
@@ -239,7 +238,6 @@ export function OwnerPet({ progress, notices, overdue, home, obstructed, openTas
               <CalendarDays size={15} aria-hidden="true" />{total ? 'Календарь' : 'Запланировать задачи'}
             </button>
           </div>
-          {next && <small className="pet-time">По плану до {clock.format(new Date(next.at))} МСК</small>}
           {floatError && <p className="pet-error" role="status">{floatError}</p>}
           {caption}
         </div>

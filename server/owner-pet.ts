@@ -1,9 +1,7 @@
 import { businessDay } from '../shared/queues.js';
 import { petAchievements, type OwnerPetProgress } from '../shared/owner-pet.js';
-import type { PlanStep } from '../shared/personal-calendar.js';
 import type { Task } from '../shared/types.js';
 import type { Db } from './db.js';
-import { minute } from './plan-slots.js';
 
 type Activity = {
   task_id: string;
@@ -15,21 +13,6 @@ type Activity = {
   deadline: string | null;
   assignment_epoch: string | null;
 };
-
-type Plan = {
-  task_id: string;
-  planned_at: string;
-  duration_minutes: number | null;
-  steps: PlanStep[];
-};
-
-function planEnd(plan: Plan) {
-  const end = (at: string, duration: number) => Date.parse(at) + duration * minute;
-  const time = plan.steps.length
-    ? Math.max(...plan.steps.map(step => end(step.plannedAt, step.durationMinutes)))
-    : end(plan.planned_at, plan.duration_minutes ?? 30);
-  return new Date(time).toISOString();
-}
 
 export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], now: Date): Promise<OwnerPetProgress> {
   const { rows: activity } = await db.query<Activity>(`
@@ -65,22 +48,21 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
   }
 
   const ownTasks = tasks.filter(task => task.assignee_id === userId && !task.workspace_read_only);
-  const { rows: personalPlans } = await db.query<Plan>(`
-    SELECT p.task_id, p.planned_at, p.duration_minutes, p.steps
+  const { rows: personalPlans } = await db.query<{task_id:string;planned_at:string}>(`
+    SELECT p.task_id, p.planned_at
     FROM personal_task_plans p
     JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
     WHERE p.user_id=$1 AND p.planned_at IS NOT NULL AND p.task_id=ANY($2)`,
   [userId, ownTasks.map(task => task.id)]);
-  const plans = new Map(personalPlans.map(plan => [plan.task_id, planEnd(plan)]));
+  const plans = new Map(personalPlans.map(plan => [plan.task_id, plan.planned_at]));
   const plan: OwnerPetProgress['plan'] = [];
-  for (const task of ownTasks) {
+  for (const task of ownTasks.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||a.id.localeCompare(b.id))) {
     const at = plans.get(task.id) ?? task.planned_end;
     if (!at || businessDay(at) !== day) continue;
 
     const done = task.status !== 'active' && doneToday.has(JSON.stringify([task.id, task.assignment_epoch ?? 1]));
-    if (task.status === 'active' || done) plan.push({ id: task.id, title: task.title, at, done });
+    if (task.status === 'active' || done) plan.push({ id: task.id, title: task.title, done });
   }
-  plan.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 
   const progress = (actions: Map<string, string>, target: number) => ({
     count: Math.min(actions.size, target),

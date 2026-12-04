@@ -178,11 +178,10 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const rows:ReturnType<typeof button>[][]=[];
  const planningRows:ReturnType<typeof button>[][]=[];
  const plan=d.personalPlan;
- if(plan&&t.status==='active'&&(!plan.needsAcceptance||blockedByAcceptance)){
-  if(plan.needsAcceptance)context.push('Подтвердите ознакомление и укажите длительность. Бот подберёт рабочее время.');
-  (plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedAt?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
+ if(plan&&t.status==='active'){
+  if(plan.needsAcceptance)context.push('Подтвердите ознакомление и выберите день работы.');
+  (plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedDay?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
    {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
-  if(!plan.needsAcceptance)planningRows.push([button('Запланировать шаг','form',{...extra,kind:'personal_step',version:plan.epoch,revision:plan.revision})]);
  }
  const control=!pending&&d.controls.find(c=>['waiting','escalated'].includes(c.state)&&(c.assignee_id===u.id||u.role==='admin'));
  const overdue=taskQueue(t,now)==='overdue'||elapsedToday(t,now);
@@ -213,8 +212,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  if(t.status!=='completed')facts.push(t.deadline?'Крайний срок '+date(t.deadline)+' МСК':'Без крайнего срока');
  facts.push(...taskFacts);
  if(!plan&&d.assignmentReceipt)facts.push(d.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Исполнитель ещё не ознакомился');
- if(plan?.plannedAt)facts.push('Мой план '+date(plan.plannedAt)+' МСК');
- if(plan?.nextStep)facts.push('Следующий шаг: '+botExcerpt(plan.nextStep,160));
+ if(plan?.plannedDay)facts.push('Мой план · '+plan.plannedDay.split('-').reverse().join('.')+' МСК');
  if(t.status==='review'&&!pending&&canComplete(u,t,d.approvalScope))rows.push([form('Завершить задачу','complete')]);
  facts.push('Исполнитель · '+name(t.assignee_id),'Постановщик · '+name(t.creator_id));
  const preview=botExcerpt(t.description,155);

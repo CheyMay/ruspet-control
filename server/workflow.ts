@@ -136,9 +136,7 @@ export async function delegationTargets(actor:User,id:string,companyId?:string,d
  if(companyId&&!globalAccess(actor))assert(responsibility.managerId,403,'Выберите клиента, с которым работает ваш подчинённый.');
  const rows=(await db.query<{id:string;active:number;overdue:number;today:number}>(`SELECT t.assignee_id AS id,count(*)::int active,
   count(*) FILTER(WHERE t.deadline<now())::int overdue,
-  count(*) FILTER(WHERE (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date
-   OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(p.steps,'[]')) j
-    WHERE (NULLIF(j->>'plannedAt','')::timestamptz AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date))::int today
+  count(*) FILTER(WHERE (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date)::int today
   FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
   WHERE t.status='active' AND t.assignee_id=ANY($1) GROUP BY t.assignee_id`,[people.map(person=>person.id)])).rows;
  const workload=Object.fromEntries(people.map(person=>[person.id,rows.find(row=>row.id===person.id)??{active:0,overdue:0,today:0}]));
@@ -187,7 +185,10 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
   const instruction=input.instruction?.trim()??'';
   const deadline=input.deadline===undefined?source.deadline:input.deadline;
   if(source.deadline)assert(deadline&&Date.parse(deadline)<=Date.parse(source.deadline),400,'Срок поручения должен быть в пределах срока исходной задачи.');
-  const plan=plannedInterval(source);
+  const inherited=plannedInterval(source);
+  const planLimit=inherited.end??inherited.start;
+  const plan=deadline&&source.deadline!==deadline&&planLimit&&Date.parse(planLimit)>Date.parse(deadline)
+   ?{start:null,end:null}:inherited;
   const copy=await insertTask(db,manager,{title:source.title,description:instruction?[source.description,'Уточнение руководителя: '+instruction].filter(Boolean).join('\n\n'):source.description,
    assigneeId:target.id,price:taskPrice(source)??undefined,deadline,deadlineReason:input.deadlineReason,plannedStart:plan.start,plannedEnd:plan.end,
    important:source.important,customerRisk:source.customer_risk,priority:source.priority,critical:source.critical,resultRequired:source.result_required,

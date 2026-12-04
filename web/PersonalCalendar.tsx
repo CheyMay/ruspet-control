@@ -17,62 +17,38 @@ const weekdays=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 
 export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task:Task;plan:TaskPersonalPlan;busy:boolean;error:string;act:Act;deadlineAction?:{label:string;run:()=>void}}){
+ const today=businessDay(new Date());
+ const lastDay=task.deadline?businessDay(task.deadline):undefined;
+ const expired=!!lastDay&&lastDay<today;
+ const initialDay=plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:today;
  const [editing,setEditing]=useState(false),[submitted,setSubmitted]=useState(false);
- const [duration,setDuration]=useState(plan.durationMinutes?.toString()??'');
- const [nextStep,setNextStep]=useState(plan.nextStep??'');
- const [manual,setManual]=useState(false);
- const [value,setValue]=useState(plan.plannedAt?moscowClock(plan.plannedAt):'');
- const [steps,setSteps]=useState(()=>plan.steps??[]);
- const [split,setSplit]=useState(steps.length>0);
+ const [value,setValue]=useState(initialDay);
  const path='/tasks/'+encodeURIComponent(task.id)+'/personal-plan';
- const addStep=()=>{setSplit(true);setSteps(previous=>[...previous,{id:crypto.randomUUID(),title:'',durationMinutes:30,plannedAt:'',completedAt:null}]);};
- const missedDeadline=task.deadline&&Date.parse(task.deadline)<=Date.now();
  const showForm=task.status==='active'&&(plan.needsAcceptance||editing);
  return <section className={'task-card-section personal-task-plan'+(plan.needsAcceptance?' awaiting-acceptance':'')} aria-label="Мой план задачи">
   <h3><CalendarDays size={16}/> {plan.needsAcceptance?'Ознакомление с задачей':'Мой план'}</h3>
-  {plan.plannedAt&&<p><strong>{planTime.format(new Date(plan.plannedAt))} МСК</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}
-   {!!plan.durationMinutes&&' · '+workTime(plan.durationMinutes)}</p>}
-  {plan.nextStep&&!plan.steps?.length&&<p>Следующий шаг · <strong>{plan.nextStep}</strong></p>}
-  {!!plan.steps?.length&&!showForm&&<ul className="calendar-task-list">{plan.steps.map(step=><li key={step.id}>
-   <label className="calendar-step-check"><input type="checkbox" checked={!!step.completedAt} disabled={busy||task.status!=='active'}
-    onChange={e=>{setSubmitted(true);void act(path+'/steps/'+step.id,{revision:plan.revision,done:e.target.checked},'PUT');}}/>
-    <span>{step.title}<small>{planTime.format(new Date(step.plannedAt))} МСК · {workTime(step.durationMinutes)}</small></span>
-   </label>
-  </li>)}</ul>}
+  {plan.plannedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
+  {task.status==='active'&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
+   <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
   {showForm&&<form onSubmit={async e=>{
    e.preventDefault();setSubmitted(true);
-   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,nextStep,
-    ...(split?{steps:steps.map(({id,title,durationMinutes})=>({id,title,durationMinutes}))}:{durationMinutes:Number(duration)}),
-    ...(!split&&manual&&value?{plannedAt:new Date(value+':00+03:00').toISOString()}:{}),
-   };
-   if(await act(path,body,'PUT',plan.needsAcceptance?'Ознакомление подтверждено, время внесено в календарь.':'План обновлён.'))setEditing(false);
+   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(!expired?{plannedDay:value}:{})};
+   const message=plan.needsAcceptance?(expired?'Ознакомление подтверждено.':'Ознакомление подтверждено, день добавлен в календарь.'):'День работы сохранён.';
+   if(await act(path,body,'PUT',message))setEditing(false);
   }}>
-   <p className="muted">{plan.needsAcceptance?'Укажите длительность задачи или её шагов. Система подберёт свободное время до крайнего срока.':'Уточните длительность, шаги или время начала.'}</p>
-   {missedDeadline&&<p className="calendar-warning">{plan.needsAcceptance?'Крайний срок прошёл. Готовую работу можно сдать в разделе «Результат».':'Крайний срок прошёл. Для сохранения нового плана согласуйте перенос срока.'}</p>}
-   {!split&&<>
-    <label>Длительность, мин<input type="number" min={5} max={540} required value={duration} onChange={e=>setDuration(e.target.value)}/></label>
-    <label>Следующий шаг<input value={nextStep} maxLength={500} onChange={e=>setNextStep(e.target.value)}/></label>
-    {!plan.needsAcceptance&&<label className="calendar-step-check"><input type="checkbox" checked={manual} onChange={e=>setManual(e.target.checked)}/> Указать время вручную</label>}
-    {manual&&<label>Дата и время · МСК<input type="datetime-local" required value={value} onChange={e=>setValue(e.target.value)}/></label>}
-   </>}
-   {split&&steps.map((step,index)=><div className="calendar-plan-step" key={step.id}>
-    <label>Шаг {index+1}<input required maxLength={200} value={step.title} readOnly={!!step.completedAt}
-     onChange={e=>setSteps(steps.map(item=>item.id===step.id?{...item,title:e.target.value}:item))}/></label>
-    <label>Минут<input type="number" min={5} max={540} required value={step.durationMinutes||''} readOnly={!!step.completedAt}
-     onChange={e=>setSteps(steps.map(item=>item.id===step.id?{...item,durationMinutes:Number(e.target.value)}:item))}/></label>
-    {!step.completedAt&&<button type="button" className="text-button" onClick={()=>{setSteps(steps.filter(item=>item.id!==step.id));if(steps.length===1)setSplit(false);}}>Убрать</button>}
-   </div>)}
+   {expired?<p className="calendar-warning">Крайний срок прошёл. Новый день можно выбрать после согласования переноса.</p>:
+    <label>День работы · МСК<input type="date" required min={today} max={lastDay} value={value}
+     onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
-    <button type="button" className="button secondary" disabled={busy||steps.length>=20} onClick={addStep}>{split?'Добавить шаг':'Разбить на шаги'}</button>
-    <button type="submit" className="button primary" disabled={busy||!!missedDeadline}>{plan.needsAcceptance?'Ознакомиться и запланировать':'Сохранить план'}</button>
-    {deadlineAction&&(missedDeadline||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={deadlineAction.run}>{deadlineAction.label}</button>}
+    {(!expired||plan.needsAcceptance)&&<button type="submit" className="button primary" disabled={busy}>
+     {plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):'Сохранить день'}</button>}
+    {deadlineAction&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={deadlineAction.run}>{deadlineAction.label}</button>}
     {!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>
   </form>}
   {task.status==='active'&&!showForm&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{
-   setSteps(plan.steps??[]);setSplit(!!plan.steps?.length);setDuration(plan.durationMinutes?.toString()??'');
-   setNextStep(plan.nextStep??'');setValue(plan.plannedAt?moscowClock(plan.plannedAt):'');setSubmitted(false);setEditing(true);
-  }}>{plan.plannedAt?'Изменить план':'Запланировать'}</button>}
+   setValue(initialDay);setSubmitted(false);setEditing(true);
+  }}>{plan.plannedDay?'Изменить день':'Запланировать'}</button>}
   {submitted&&error&&<p className="calendar-warning" role="alert">{error}</p>}
  </section>;
 }
@@ -107,7 +83,7 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
  const [failure,setFailure]=useState<string|null>(null);
  const [attempt,setAttempt]=useState(0);
  const [bulk,setBulk]=useState(false),[selected,setSelected]=useState<string[]>([]);
- const [duration,setDuration]=useState(''),[bulkBusy,setBulkBusy]=useState(false);
+ const [bulkDay,setBulkDay]=useState(day),[bulkBusy,setBulkBusy]=useState(false);
  const [bulkFeedback,setBulkFeedback]=useState<string[]>([]);
  useEffect(()=>{
   let current=true;
@@ -124,7 +100,7 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
  const iso=(n:number)=>month+'-'+String(n).padStart(2,'0');
  const scheduledByDay=new Map<string,CalendarTask[]>();
  for(const task of data?.scheduled??[]){
-  const date=businessDay(task.plan.plannedAt!),previous=scheduledByDay.get(date)??[];
+  const date=task.plan.plannedDay!,previous=scheduledByDay.get(date)??[];
   previous.push(task);scheduledByDay.set(date,previous);
  }
  const deadlinesByDay=new Map<string,CalendarDeadline[]>();
@@ -148,7 +124,7 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
   {data&&<section className="calendar-new">
    {data.awaiting.length>0&&<>
     <div className="calendar-actions"><h3>К ознакомлению · {data.awaiting.length}</h3>
-     <button type="button" className="button secondary" disabled={bulkBusy} onClick={()=>{setBulk(!bulk);setSelected([]);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
+     <button type="button" className="button secondary" disabled={bulkBusy} onClick={()=>{setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
     <ul>{data.awaiting.map(task=><li key={task.id}>
      {bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)} disabled={bulkBusy}
       onChange={e=>setSelected(e.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>} {taskLink(task)}
@@ -156,15 +132,16 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
     {bulk&&<form className="calendar-actions" onSubmit={async e=>{
      e.preventDefault();setBulkBusy(true);setBulkFeedback([]);
      try {
-      const result=await api<{results:Array<{id:string;plannedAt?:string|null;error?:string}>}>('/personal-calendar/bulk-plan','POST',{ids:selected,durationMinutes:Number(duration)});
+      const result=await api<{results:Array<{id:string;plannedDay?:string|null;error?:string}>}>('/personal-calendar/bulk-plan','POST',{ids:selected,plannedDay:bulkDay});
       const succeeded=result.results.filter(item=>!item.error).length;
       setBulkFeedback(['Запланировано '+succeeded+' из '+result.results.length,...result.results.filter(item=>!!item.error)
        .map(item=>(data.awaiting.find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)]);
+      if(succeeded)setDay(bulkDay);
       setSelected(result.results.filter(item=>!!item.error).map(item=>item.id));setAttempt(previous=>previous+1);
      }catch(error){setBulkFeedback([(error as Error).message]);}
      finally{setBulkBusy(false);}
     }}>
-     <label>Минут на каждую задачу<input type="number" min={5} max={540} required value={duration} onChange={e=>setDuration(e.target.value)}/></label>
+     <label>День для выбранных задач · МСК<input type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
      <button type="submit" className="button primary" disabled={bulkBusy||!selected.length||selected.length>30}>Ознакомиться и запланировать · {selected.length}</button>
      {selected.length>30&&<p className="calendar-warning">Выберите до 30 задач за раз.</p>}
     </form>}
@@ -200,16 +177,14 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
     {!data&&!failure&&<p role="status" className="muted">Загружаем календарь…</p>}
     {data&&<h4>Личный план</h4>}
     {data&&!(scheduledByDay.get(day)?.length)&&<p className="muted">На этот день задач в плане пока нет.</p>}
-    <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.slotKey??task.id}>
-     <time>{moscowClock(task.plan.plannedAt!).slice(11)}</time>
+    <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.id}>
      <div>{taskLink(task)}
-      {task.plan.nextStep&&<strong>{task.plan.nextStep}</strong>}
       <small>{task.status==='completed'?'Завершена':task.status==='review'?'Ждёт приёмки':
        task.deadline?'Крайний срок '+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small></div>
     </li>)}</ul>
     {data&&<h4>Крайние сроки</h4>}
     {data&&!(deadlinesByDay.get(day)?.length)&&<p className="muted">На этот день крайних сроков нет.</p>}
-    <ul className="calendar-task-list">{deadlinesByDay.get(day)?.map(task=><li key={task.id}>
+    <ul className="calendar-task-list calendar-deadline-list">{deadlinesByDay.get(day)?.map(task=><li key={task.id}>
      <time>{moscowClock(task.deadline!).slice(11)}</time><div>{taskLink(task)}
      {task.status==='review'&&<small>Ждёт приёмки</small>}</div>
     </li>)}</ul>

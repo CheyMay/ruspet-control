@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import type {Server} from 'node:http';
 import type {User,Task} from '../shared/types.js';
+import {businessDay} from '../shared/queues.js';
 import type {BitrixRequest} from '../server/bitrix-rest.js';
 const name='ruspet_delegation_'+randomBytes(5).toString('hex'),okbName=name+'_okb';
 const saved={demo:process.env.DEMO_AUTH,okb:process.env.OKB_DATABASE_URL};
@@ -18,7 +19,7 @@ async function source(companyId?:string){return (await workflow.createTask(direc
 async function submit(id:string,actor:User){
  const task=await row(id),calendar=await import('../server/personal-calendar.js');
  const plan=await calendar.taskPersonalPlan(actor,task);
- if(plan?.needsAcceptance)await calendar.saveTaskPlan(actor,id,{accept:true,durationMinutes:30,epoch:plan.epoch,revision:plan.revision});
+ if(plan?.needsAcceptance)await calendar.saveTaskPlan(actor,id,{accept:true,plannedDay:businessDay(new Date()),epoch:plan.epoch,revision:plan.revision});
  return workflow.reviewTask(actor,id,'submit','Проверка выполнена, результат приложен',task.version);
 }
 async function accept(id:string){return workflow.reviewTask(lead,id,'accept','',(await row(id)).version);}
@@ -75,8 +76,11 @@ test('a delegated task inherits its business fields and links with fresh executi
   deadline:fromNow(48),plannedStart:fromNow(24),plannedEnd:fromNow(25),priority:'high',critical:true,
   important:true,customerRisk:true,resultRequired:false,customFields:[{label:'Тестовый заказ',value:'123'}]})).id;
  const before=await row(original);
- await assert.rejects(()=>workflow.delegateTask(lead,original,{assigneeId:anna.id,expectedVersion:before.version,
-  deadline:fromNow(12)}),/план должен завершиться до крайнего срока/iu);
+ const earlier=fromNow(12);
+ const short=await row((await workflow.delegateTask(lead,original,{assigneeId:ivan.id,expectedVersion:before.version,deadline:earlier})).id);
+ assert.equal(short.deadline,earlier);assert.equal(short.planned_start,null);assert.equal(short.planned_end,null);
+ assert.equal((await row(original)).planned_end,before.planned_end);
+ assert.equal((await (await import('../server/service.js')).detail(ivan,short.id)).personalPlan?.plannedDay,null);
  const created=await workflow.delegateTask(lead,original,{assigneeId:anna.id,expectedVersion:before.version});
  const delegated=await row(created.id);
  for(const field of ['title','description','branch_id','price','deadline','planned_start','planned_end','priority','critical',

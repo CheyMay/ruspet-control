@@ -650,19 +650,20 @@ test('an unacknowledged assignment stays pending and combined acceptance with pl
  const calendar=await import('../server/personal-calendar.js'),service=await import('../server/service.js');
  const actor={...other,id:'calendar-manager',position:'Менеджер по продажам'};
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[actor.id,actor.name,actor.role,actor.branch_id,actor.position]);
- const stamp=at('2035-03-12','12:00'),personal=at('2035-03-11','14:00');
+ const stamp=at('2035-03-12','12:00'),plannedDay='2035-03-11';
  const id=await makeTask('Назначение с отдельным личным планом',stamp,actor);
  const pending=(await service.visibleTasks(actor)).find(task=>task.id===id);
  assert.equal(pending?.assignment_pending,true);
  const {personalPlan}=await service.detail(actor,id);
  assert.equal(personalPlan?.needsAcceptance,true);
- await calendar.saveTaskPlan(actor,id,{epoch:personalPlan!.epoch,revision:personalPlan!.revision,plannedAt:personal.toISOString(),durationMinutes:30,accept:true,nextStep:'Отправить клиенту расчёт'});
+ await calendar.saveTaskPlan(actor,id,{epoch:personalPlan!.epoch,revision:personalPlan!.revision,plannedDay,accept:true});
  assert.equal((await service.visibleTasks(actor)).find(task=>task.id===id)?.assignment_pending,false);
  const month=await calendar.personalCalendar(actor,'2035-03');
  assert.equal(Date.parse(month.deadlines?.find(task=>task.id===id)?.deadline??''),+stamp);
- assert.equal(Date.parse(month.scheduled.find(task=>task.id===id)!.plan.plannedAt!),+personal);
- assert.equal(month.scheduled.find(task=>task.id===id)!.plan.nextStep,'Отправить клиенту расчёт');
- assert.match((await db.pool.query('SELECT body FROM task_alerts WHERE task_id=$1',[id])).rows[0].body,/Следующий шаг: Отправить клиенту расчёт/);
+ assert.equal(month.scheduled.find(task=>task.id===id)!.plan.plannedDay,plannedDay);
+ const reminder=(await db.pool.query('SELECT body,due_at FROM task_alerts WHERE task_id=$1',[id])).rows[0];
+ assert.match(reminder.body,/Ваш план на 11\.03\.2035/);
+ assert.equal(reminder.due_at,at(plannedDay,'09:00').toISOString());
 });
 
 test('clearing existing assignments leaves the task active without recording acceptance',async()=>{
@@ -680,7 +681,7 @@ test('clearing existing assignments leaves the task active without recording acc
  assert.equal(detail.personalPlan?.acceptedAt,null);
  assert.equal(detail.personalPlan?.plannedAt,null);
  assert(!(await api(manager,'/notifications')).body.some((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment));
- await assert.rejects(()=>calendar.saveTaskPlan(manager,assigned,{epoch:prior.epoch,revision:prior.revision,plannedAt:at('2035-03-19','14:30').toISOString(),durationMinutes:30,accept:true}),/измени/);
+ await assert.rejects(()=>calendar.saveTaskPlan(manager,assigned,{epoch:prior.epoch,revision:prior.revision,plannedDay:'2035-03-19',accept:true}),/измени/);
  const next=await makeTask('Новое назначение требует принятия',at('2035-03-20','16:00'),manager);
  assert.equal((await service.detail(manager,next)).personalPlan?.needsAcceptance,true);
 });
@@ -697,7 +698,7 @@ test('Telegram plans new assignments and can submit expired work directly from a
  const current=await api(manager,'/notifications');
  const message=current.body.find((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment);
  assert(message);
- assert.match(message.body,/Подтвердите ознакомление/);assert.match(message.body,/укажите длительность/);
+ assert.match(message.body,/Подтвердите ознакомление/);assert.match(message.body,/выберите день работы/);
  await api(manager,'/notifications/read','POST',{ids:[message.id]});
  const chatId='93819382',channel='telegram:'+chatId;
  await db.pool.query("UPDATE telegram_settings SET enabled=true,task_delivery=true,deadline_delivery=false WHERE id=1");
@@ -713,17 +714,17 @@ test('Telegram plans new assignments and can submit expired work directly from a
  const first=screen.buttons.flat().find(button=>button.text==='Ознакомлен #'+assignedNumber);
  assert(first);
  const prompt=await bot.botClick(manager,channel,first.token);
- assert.match(prompt.text,/минут/);
+ assert.match(prompt.text,/день работы/);
  assert((await service.detail(manager,assigned)).personalPlan?.needsAcceptance);
- const draft=await bot.botText(manager,channel,'30 минут','plan-duration');
- const save=draft.buttons.flat().find(button=>button.text==='Сохранить план');assert(save,draft.text);
+ const draft=await bot.botText(manager,channel,'20.03.2035','plan-day');
+ const save=draft.buttons.flat().find(button=>button.text==='Сохранить день');assert(save,draft.text);
  const result=await bot.botClick(manager,channel,save.token);
  assert.match(result.text,/Ознакомление подтверждено/);
  assert(result.buttons.flat().some(button=>button.text==='Сдать результат'));
  assert.deepEqual(await bot.botClick(manager,channel,save.token),result);
  const planned=await service.detail(manager,assigned);
  assert.equal(planned.personalPlan?.needsAcceptance,false);
- assert.equal(planned.personalPlan?.durationMinutes,30);
+ assert.equal(planned.personalPlan?.plannedDay,'2035-03-20');
  assert(planned.personalPlan?.plannedAt&&planned.personalPlan?.acceptedAt);
  assert.equal(planned.events.filter(event=>event.kind==='assignment_accepted').length,1);
  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[assigned])).rowCount,1);
@@ -767,17 +768,20 @@ test('web acknowledgement requires a plan and cannot schedule beyond the task de
   const id=await makeTask('Проверка рабочего слота',deadline,manager),path='/tasks/'+id;
   const before=await service.detail(manager,id),plan=before.personalPlan!;
   assert(plan.needsAcceptance);
-  const input={epoch:plan.epoch,revision:plan.revision,accept:true,durationMinutes:30};
+  const input={epoch:plan.epoch,revision:plan.revision,accept:true,plannedDay:deadline&&+deadline>Date.now()?futureDay(7):futureDay(1)};
   assert.equal((await api(director,path+'/personal-plan','PUT',input)).status,403);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,epoch:input.epoch+1})).status,409);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,revision:input.revision+1})).status,409);
   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,accept:false})).status,409);
-  assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,durationMinutes:undefined})).status,400);
+  if(!deadline||+deadline>Date.now()){
+   assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,plannedDay:undefined})).status,400);
+  }
+  if(deadline&&+deadline>Date.now())assert.equal((await api(manager,path+'/personal-plan','PUT',{...input,plannedDay:futureDay(8)})).status,400);
   const review={action:'submit',comment:'Готовый результат задачи',expectedVersion:before.task.version};
   if(!deadline||+deadline>Date.now())assert.equal((await api(manager,path+'/review','POST',review)).status,409);
   const acknowledged=await api(manager,path+'/personal-plan','PUT',input);
   if(deadline&&+deadline<Date.now()){
-   assert.equal(acknowledged.status,409);
+   assert.equal(acknowledged.status,400);
    assert((await service.detail(manager,id)).personalPlan?.needsAcceptance);
    assert.equal((await api(manager,path+'/review','POST',{...review,action:'complete'})).status,403);
    assert.equal((await api(manager,path+'/review','POST',review)).status,200);
@@ -792,7 +796,7 @@ test('web acknowledgement requires a plan and cannot schedule beyond the task de
   }
   assert.equal(acknowledged.status,200);
   assert(acknowledged.body.acceptedAt);assert(acknowledged.body.plannedAt);assert.equal(acknowledged.body.needsAcceptance,false);
-  if(deadline)assert(Date.parse(acknowledged.body.plannedAt)+30*60000<=+deadline);
+  assert.equal(acknowledged.body.plannedDay,input.plannedDay);
   assert.deepEqual((await api(manager,path+'/personal-plan','PUT',input)).body,acknowledged.body);
   const after=await service.detail(manager,id);
   assert.equal(after.task.deadline,before.task.deadline);assert.equal(after.task.version,before.task.version);
@@ -811,8 +815,8 @@ test('assignment acknowledgement and the opened bot card commit together and old
  const card=await bot.botView(manager,channel,{op:'task',id}),button=card.buttons.flat().find(item=>item.text==='Ознакомлен');assert(button);
  assert(!card.buttons.flat().some(item=>item.text==='Сдать результат'));
  await bot.botClick(manager,channel,button.token);
- const draft=await bot.botText(manager,channel,'35','acknowledgement-rollback-duration');
- const confirm=draft.buttons.flat().find(item=>item.text==='Сохранить план');assert(confirm,draft.text);
+ const draft=await bot.botText(manager,channel,'завтра','acknowledgement-rollback-day');
+ const confirm=draft.buttons.flat().find(item=>item.text==='Сохранить день');assert(confirm,draft.text);
  await db.pool.query('ALTER TABLE bot_buttons ADD CONSTRAINT test_assignment_receipt CHECK (receipt IS NULL) NOT VALID');
  try{await assert.rejects(()=>bot.botClick(manager,channel,confirm.token));}
  finally{await db.pool.query('ALTER TABLE bot_buttons DROP CONSTRAINT test_assignment_receipt');}
@@ -917,19 +921,25 @@ test('pilot monitoring, important branch requests and bulk actions use the same 
  const manager={...other,id:'pilot-planning-manager',position:'Менеджер по продажам'};
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
  await login(manager);
- const due=new Date(Date.now()+7*86400000),split=await makeTask('План по шагам',due,manager),bulk=await makeTask('Массовый план',due,manager);
- const expired=await makeTask('Нет свободного окна до срока',new Date(Date.now()-10000),manager);
+ const due=new Date(Date.now()+7*86400000),split=await makeTask('Старый план по шагам',due,manager),bulk=await makeTask('Массовый план',due,manager);
+ const expired=await makeTask('День позже срока',new Date(Date.now()-86400000),manager);
  const plan=(await service.detail(manager,split)).personalPlan!;
- const steps=[{id:randomUUID(),title:'Проверить данные',durationMinutes:20},{id:randomUUID(),title:'Отправить расчёт',durationMinutes:15}];
- const saved=await api(manager,'/tasks/'+split+'/personal-plan','PUT',{epoch:plan.epoch,revision:plan.revision,accept:true,steps});
- assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.steps.length,2);
- assert(Date.parse(saved.body.steps[0].plannedAt)+20*60000<=Date.parse(saved.body.steps[1].plannedAt));
- const checked=await api(manager,'/tasks/'+split+'/personal-plan/steps/'+steps[0].id,'PUT',{revision:saved.body.revision,done:true});
- assert.equal(checked.status,200,JSON.stringify(checked.body));assert(checked.body.steps[0].completedAt);
- const batch=await api(manager,'/personal-calendar/bulk-plan','POST',{ids:[bulk,expired,split],durationMinutes:30});
+ const plannedDay=futureDay(0);
+ const oldTime=at(plannedDay,'14:00').toISOString();
+ const steps=[{id:randomUUID(),title:'Проверить данные',durationMinutes:20,plannedAt:oldTime,completedAt:oldTime},
+  {id:randomUUID(),title:'Отправить расчёт',durationMinutes:15,plannedAt:at(futureDay(1),'10:00').toISOString(),completedAt:null}];
+ await db.pool.query('UPDATE personal_task_plans SET planned_at=$2,next_step=$3,duration_minutes=35,steps=$4 WHERE task_id=$1',
+  [split,oldTime,'Старое действие',JSON.stringify(steps)]);
+ const calendar=await api(manager,'/personal-calendar?month='+plannedDay.slice(0,7));
+ assert.equal(calendar.body.scheduled.filter((item:{id:string})=>item.id===split).length,1);
+ assert.equal(calendar.body.scheduled.find((item:{id:string})=>item.id===split).plan.plannedDay,plannedDay);
+ const saved=await api(manager,'/tasks/'+split+'/personal-plan','PUT',{epoch:plan.epoch,revision:plan.revision,accept:true,plannedDay});
+ assert.equal(saved.status,200,JSON.stringify(saved.body));assert.equal(saved.body.plannedDay,plannedDay);
+ const legacy=(await db.pool.query('SELECT next_step,duration_minutes,steps FROM personal_task_plans WHERE task_id=$1',[split])).rows[0];
+ assert.deepEqual(legacy,{next_step:'Старое действие',duration_minutes:35,steps});
+ const batch=await api(manager,'/personal-calendar/bulk-plan','POST',{ids:[bulk,expired,split],plannedDay});
  assert.equal(batch.status,200,JSON.stringify(batch.body));
- const slot=batch.body.results.find((row:{id:string})=>row.id===bulk).plannedAt;
- assert(Date.parse(slot)>=Date.parse(saved.body.steps[1].plannedAt)+15*60000);
+ assert.equal(batch.body.results.find((row:{id:string})=>row.id===bulk).plannedDay,plannedDay);
  assert(batch.body.results.find((row:{id:string})=>row.id===expired).error);
  assert(batch.body.results.find((row:{id:string})=>row.id===split).error);
  const branchTask=(await workflow.createTask(director,{title:'Просьба рукфилу посмотреть результат',description:'Фикстура',assigneeId:lead.id,
@@ -948,7 +958,7 @@ test('pilot monitoring, important branch requests and bulk actions use the same 
  const monitoring=await api(adminUser,'/pilot/monitoring');
  assert.equal(monitoring.status,200,JSON.stringify(monitoring.body));
  const managerRow=monitoring.body.managers.find((row:{id:string})=>row.id===manager.id);
- assert.equal(managerRow.active,3);assert.equal(managerRow.awaiting,1);
+ assert.equal(managerRow.active,3);assert.equal(managerRow.awaiting,1);assert.equal(managerRow.today,2);
  assert.equal(managerRow.lastAction,'Ознакомление');
  const task=(await service.detail(manager,split)).task;
  assert.equal((await api(manager,'/tasks/'+split+'/review','POST',{action:'submit',comment:'Готовый результат',expectedVersion:task.version})).status,200);

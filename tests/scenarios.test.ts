@@ -1634,8 +1634,8 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  t.after(()=>db.pool.query('UPDATE users SET position=$1 WHERE id=$2',[initial.position,initial.id]));
  const manager={...initial,position:'Менеджер по продажам'};
  const {businessDay}=await import('../shared/queues.js');
- const now=Date.now(),deadline=new Date(now+8*3600000).toISOString(),plannedAt=new Date(now+2*3600000).toISOString();
- const month=businessDay(plannedAt).slice(0,7);
+ const now=Date.now(),deadline=new Date(now+4*86400000).toISOString(),plannedDay=businessDay(new Date(now+86400000));
+ const month=plannedDay.slice(0,7);
  const template={title:'Проверка назначения с планированием',description:'Фикстура',price:1000,assigneeId:manager.id,
   deadline,plannedStart:null,plannedEnd:null,important:null,customerRisk:null,parentId:null};
  const created=await request('admin','/tasks',template);assert.equal(created.status,201);
@@ -1653,11 +1653,11 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  const assignmentNotice=(await request(manager.id,'/notifications')).data.find((n:{id:string;task_assignment?:boolean})=>n.id===assigned.id&&n.task_assignment);
  assert.match(assignmentNotice?.body??'',/Подтвердите ознакомление/);
 
- const body={epoch:personalPlan.epoch,revision:0,plannedAt,accept:true};
+ const body={epoch:personalPlan.epoch,revision:0,plannedDay,accept:true};
  assert.equal((await request('admin',path+'/personal-plan',body,'PUT')).status,403);
  const result=await request(manager.id,path+'/personal-plan',body,'PUT');
  assert.equal(result.status,200);
- assert.equal(result.data.plannedAt,plannedAt);assert(result.data.acceptedAt);
+ assert.equal(result.data.plannedDay,plannedDay);assert(result.data.acceptedAt);
  assert.deepEqual((await request(manager.id,path+'/personal-plan',body,'PUT')).data,result.data);
  const after=(await request(manager.id,path)).data;
  assert.equal(after.task.deadline,deadline);assert.equal(after.task.version,task.version);
@@ -1666,20 +1666,20 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  const preview=await fetch(base+'/api'+path,{headers:{Cookie:cookies.get('admin')!,'X-Ruspet-View-As':manager.id}});
  assert.equal((await preview.json()).personalPlan,null);
  const own=(await request(manager.id,'/personal-calendar?month='+month)).data;
- assert.equal(own.canLogWork,false);assert.equal(own.scheduled.find((row:{id:string})=>row.id===id).plan.plannedAt,plannedAt);
+ assert.equal(own.canLogWork,false);assert.equal(own.scheduled.find((row:{id:string})=>row.id===id).plan.plannedDay,plannedDay);
  assert(!(await request('admin','/personal-calendar?month='+month)).data.scheduled.some((row:{id:string})=>row.id===id));
 
  const {generateWebPlanNotices}=await import('../server/personal-calendar.js');
  const {pendingAlerts}=await import('../server/reminders.js');
- const due=new Date(Date.parse(plannedAt)-30*60000+1000);
+ const due=new Date(plannedDay+'T09:00:01+03:00');
  await generateWebPlanNotices(due);await generateWebPlanNotices(due);
  assert.equal((await pendingAlerts(manager,due,null,false)).filter(a=>a.task_id===id&&a.personal_plan_epoch).length,1);
  assert.equal((await request(manager.id,'/notifications')).data.filter((n:{task_id:string;body:string})=>n.task_id===id&&n.body.includes('Ваш план')).length,1);
  const reminders=(await request('admin',path+'/reminders')).data;
  assert(!(reminders.alerts??[]).some((alert:{body:string})=>alert.body.includes('Ваш план')));
 
- const replannedAt=new Date(now+4*3600000).toISOString();
- assert.equal((await request(manager.id,path+'/personal-plan',{...body,revision:1,plannedAt:replannedAt,accept:false},'PUT')).status,200);
+ const replannedDay=businessDay(new Date(now+2*86400000));
+ assert.equal((await request(manager.id,path+'/personal-plan',{...body,revision:1,plannedDay:replannedDay,accept:false},'PUT')).status,200);
  assert(!(await pendingAlerts(manager,due,null,false)).some(a=>a.task_id===id&&a.personal_plan_epoch));
  assert(!(await request(manager.id,'/notifications')).data.some((n:{task_id:string;body:string})=>n.task_id===id&&n.body.includes('Ваш план')));
 
@@ -1687,7 +1687,7 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  assert.equal(edited.status,200);
  assert(!(await request(manager.id,'/personal-calendar?month='+month)).data.scheduled.some((row:{id:string})=>row.id===id));
  assert.equal((await request('ivan',path)).data.personalPlan.plannedAt,null);
- assert(!(await pendingAlerts(manager,new Date(Date.parse(replannedAt)),null,false)).some(a=>a.task_id===id&&a.personal_plan_epoch));
+ assert(!(await pendingAlerts(manager,new Date(replannedDay+'T09:00:00+03:00'),null,false)).some(a=>a.task_id===id&&a.personal_plan_epoch));
 
  const today=businessDay(new Date()),monthToday=today.slice(0,7);
  assert.equal((await request(manager.id,'/personal-calendar/work/'+today,{minutes:120,note:'Не сохраняется',revision:0},'PUT')).status,403);
@@ -1700,11 +1700,13 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  const {botView,botClick}=await import('../server/bot.js'),channel='personal-plan-fixture';
  const card=await botView(manager,channel,{op:'task',id:second.data.id});
  const start=card.buttons.flat().find(b=>b.text==='Ознакомлен');assert(start);
- const accepted=await botClick(manager,channel,start.token);
+ const prompt=await botClick(manager,channel,start.token);
+ const tomorrow=prompt.buttons.flat().find(button=>button.text==='Завтра');assert(tomorrow);
+ const accepted=await botClick(manager,channel,tomorrow.token);
  assert.match(accepted.text,/Ознакомление подтверждено/);
  assert(accepted.buttons.flat().some(button=>button.text==='Сдать результат'));
  const acknowledged=(await request(manager.id,'/tasks/'+second.data.id)).data;
- assert.equal(acknowledged.personalPlan.needsAcceptance,false);assert.equal(acknowledged.personalPlan.plannedAt,null);
- assert.deepEqual(await botClick(manager,channel,start.token),accepted);
+ assert.equal(acknowledged.personalPlan.needsAcceptance,false);assert.equal(acknowledged.personalPlan.plannedDay,plannedDay);
+ assert.deepEqual(await botClick(manager,channel,tomorrow.token),accepted);
  assert.equal((await request(manager.id,`/tasks/${second.data.id}/review`,{action:'submit',comment:'Задача выполнена без личного плана',expectedVersion:acknowledged.task.version})).status,200);
 });

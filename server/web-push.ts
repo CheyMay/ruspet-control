@@ -128,7 +128,7 @@ export async function deliverWebPush(now=new Date()){
   if(!claim.rowCount)continue;
   try{
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
-   const body=row.acceptance?'Примите новые задачи и укажите плановое время.':row.approval?'Проверьте согласования и приёмку.':row.personal_plan?'Скоро задача по вашему плану.':row.management_notice?'Поступило рабочее уведомление.':row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
+   const body=row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?'Проверьте согласования и приёмку.':row.personal_plan?'На сегодня запланирована задача.':row.management_notice?'Поступило рабочее уведомление.':row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
    await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},
     JSON.stringify({body,tag:row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.personal_plan?'ruspet-personal-plan':row.management_notice?'ruspet-management':row.staff_review?'ruspet-staff-review':hasAssignments?'ruspet-assignments':'ruspet-deadlines'}),
     {vapidDetails:config,TTL:600,urgency:'normal',timeout:6000});

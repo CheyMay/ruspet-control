@@ -27,17 +27,11 @@ export async function pilotMonitoring(actor:User){
  const [sync,managers,delegation,users,bindings,archive]=await Promise.all([
   taskSyncStatus(),
   pool.query<ManagerRow>(`WITH today AS (
-   SELECT date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' AS start
+   SELECT (now() AT TIME ZONE 'Europe/Moscow')::date AS day,
+    date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' AS start
   ), plans AS (
    SELECT t.*,p.planned_at,p.requires_acceptance,p.accepted_at,
-    CASE WHEN jsonb_array_length(COALESCE(p.steps,'[]'::jsonb))>0 THEN
-      (SELECT max((j->>'plannedAt')::timestamptz+make_interval(mins=>(j->>'durationMinutes')::int))
-       FROM jsonb_array_elements(p.steps) j WHERE j->>'completedAt' IS NULL)
-     ELSE p.planned_at+make_interval(mins=>COALESCE(p.duration_minutes,30)) END AS plan_end,
-    (p.planned_at>=today.start AND p.planned_at<today.start+interval '24 hours') OR EXISTS(
-     SELECT 1 FROM jsonb_array_elements(COALESCE(p.steps,'[]')) j WHERE
-     (j->>'plannedAt')::timestamptz>=today.start AND (j->>'plannedAt')::timestamptz<today.start+interval '24 hours'
-    ) AS planned_today
+    (p.planned_at AT TIME ZONE 'Europe/Moscow')::date AS planned_day,today.day
    FROM tasks t CROSS JOIN today
    LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
    WHERE t.status='active'
@@ -45,9 +39,9 @@ export async function pilotMonitoring(actor:User){
    SELECT assignee_id,count(*)::int AS active,
     count(*) FILTER(WHERE requires_acceptance AND accepted_at IS NULL)::int AS awaiting,
     count(*) FILTER(WHERE planned_at IS NULL)::int AS unplanned,
-    count(*) FILTER(WHERE planned_today)::int AS today,
+    count(*) FILTER(WHERE planned_day=day)::int AS today,
     count(*) FILTER(WHERE deadline<=now())::int AS overdue,
-    count(*) FILTER(WHERE plan_end>deadline)::int AS "pastDeadline"
+    count(*) FILTER(WHERE planned_day>(deadline AT TIME ZONE 'Europe/Moscow')::date)::int AS "pastDeadline"
     FROM plans GROUP BY assignee_id
   ), actions AS (
    SELECT DISTINCT ON (e.actor_id) e.actor_id,e.kind,e.created_at

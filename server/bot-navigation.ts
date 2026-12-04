@@ -7,7 +7,6 @@ import {activeTaskApproval,canComplete,completionBlockedByAcceptance,taskNextAct
 import {workCount,workLabels,workQueue,workQueueTitle,type WorkBucket} from '../shared/work-queue.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import {businessDay,elapsedToday,taskQueue} from '../shared/queues.js';
-import {moscowClock} from '../shared/personal-calendar.js';
 import {summarize} from '../shared/analytics.js';
 import {creatorViews,creatorViewTasks,listCreatorTasks} from './task-creator-views.js';
 import {bootstrap,getReport,visibleTasks} from './service.js';
@@ -64,12 +63,12 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
   const awaiting=p.filter==='awaiting';
   const day=p.filter&&/^20\d{2}-(0[1-9]|1[0-2])-\d{2}$/.test(p.filter)?p.filter:today;
   const calendar=await personalCalendar(u,day.slice(0,7),db,now);
-  const list=awaiting?calendar.awaiting:calendar.scheduled.filter(task=>businessDay(task.plan.plannedAt!)===day);
+  const list=awaiting?calendar.awaiting:calendar.scheduled.filter(task=>task.plan.plannedDay===day);
   const page=Math.max(0,Math.min(p.page||0,Math.ceil(list.length/tasksPerPage)-1));
   const rows=list.slice(page*tasksPerPage,(page+1)*tasksPerPage);
   const heading=awaiting?'К ознакомлению':day===today?'Мой план на сегодня':day===tomorrow?'Мой план на завтра':'Мой план · '+day.split('-').reverse().join('.');
   const text=rows.map(task=>[
-   task.plan.plannedAt?moscowClock(task.plan.plannedAt).slice(11)+' МСК':null,'#'+taskNumber(task),compactTaskTitle(task.title,105),task.plan.nextStep?'Шаг: '+task.plan.nextStep.slice(0,120):null,
+   '#'+taskNumber(task),compactTaskTitle(task.title,105),
    task.status==='completed'?'Завершена':task.status==='review'?'Ждёт приёмки':null
   ].filter(Boolean).join(' · '));
   const origin={op:p.op,filter:awaiting?'awaiting':day,page};

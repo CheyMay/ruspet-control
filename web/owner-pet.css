@@ -29,7 +29,7 @@
 .pet-progress { gap: 4px 12px; }
 .pet-progress > strong { font-size: 30px; font-variant-numeric: tabular-nums; line-height: 1.15; }
 .pet-progress small { font-size: 15px; font-weight: 600; color: var(--pet-muted); }
-.pet-progress > span, .pet-time { color: var(--pet-muted); }
+.pet-progress > span { color: var(--pet-muted); }
 .pet-meter {
   display: block;
   width: 100%;

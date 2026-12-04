@@ -17,7 +17,7 @@
 .calendar-new li, .calendar-task-list li { padding: 9px 0; border-bottom: 1px solid var(--theme-border,#dce5de); }
 .calendar-new li:last-child, .calendar-task-list li:last-child { border-bottom: 0; }
 .calendar-new li small, .calendar-task-list li small { display: block; margin-top: 4px; color: var(--theme-text-secondary, #666); }
-.calendar-task-list li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
+.calendar-deadline-list li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
 .calendar-task-list time { font-variant-numeric: tabular-nums; font-weight: 650; }
 .calendar-task-list .text-button, .calendar-new .text-button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .calendar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -50,8 +50,4 @@
 .assignment-queue .assignment-description { margin:4px 0 0; overflow-wrap:anywhere; }
 .personal-task-plan.awaiting-acceptance { margin-bottom:1rem; border:1px solid var(--theme-accent); }
 
-.calendar-step-check{display:flex!important;align-items:start;gap:.5rem;text-align:left}
-.calendar-step-check input[type="checkbox"]{width:auto;flex:0 0 auto;margin-top:.2rem}
-.calendar-step-check small{display:block}
-.calendar-plan-step{display:grid;grid-template-columns:minmax(0,1fr) minmax(4.5rem,6rem) auto;gap:.5rem;align-items:end;margin-bottom:.5rem}
 .bulk-review{padding:.65rem 0}
