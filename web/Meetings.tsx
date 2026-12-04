@@ -134,11 +134,11 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
    if(!saved.finished_at||saved.part_count!==active.ready){
     throw new Error('На сервере завершена другая версия записи. Скачайте аудио из браузера.');
    }
-   const removed=await removeMeetingDraft(active.draft.id).then(()=>true,()=>false);
+   const draftCleanupFailed=!!saved.transcript&&await removeMeetingDraft(active.draft.id).then(()=>false,()=>true);
    if(session.current!==active)return;
    setUploading(false);detach(active);setCurrent(saved);
    if(saved.transcript)void summary(saved.id);
-   if(!removed)setError('Расшифровка сохранена. Локальную копию можно удалить из списка черновиков.');
+   if(draftCleanupFailed)setError('Расшифровка сохранена. Локальную копию можно удалить из списка черновиков.');
    void loadDrafts().catch(()=>{});void load().catch(()=>{});
   }catch(e){if(session.current===active)setError((e as Error).message);}
   finally{
@@ -298,7 +298,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
     </div>}
     {recording&&active&&<div role="status" className="voice-live"><AudioLines size={22}/> Идёт запись <strong>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</strong>
      <button type="button" className="button secondary" onClick={()=>stop(active)}><Square size={16}/> Остановить</button></div>}
-    {active&&<p role="status">В браузере сохранено {stored} · Распознано {received}. {stopping?'Сохраняем последнюю часть.':uploading?'Отправляем запись.':''}</p>}
+    {active&&<p role="status">Частей в браузере {stored} · Обработано {received}. {stopping?'Сохраняем последнюю часть.':uploading?'Отправляем запись.':''}</p>}
     {active?.unsaved&&<p className="alert error" role="alert">Браузер не смог сохранить последнюю часть. Оставьте вкладку открытой до отправки или скачайте аудио.</p>}
     {error&&<p className="alert error" role="alert">{error}</p>}
     {active&&!recording&&!stopping&&!uploading&&<div className="drawer-actions">
@@ -312,7 +312,9 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
      <ul>{visibleDrafts.map(draft=><li key={draft.id}>
       <strong>{draft.title}</strong><small>{date.format(new Date(draft.createdAt))}</small>
       <div className="drawer-actions">
-       <button type="button" className="button secondary" disabled={disabled} onClick={()=>void resume(draft)}>Продолжить обработку</button>
+       {index?.items.some(meeting=>meeting.id===draft.id&&meeting.finished_at)
+        ?<button type="button" className="button secondary" disabled={disabled} onClick={()=>void read(draft.id)}>Открыть совещание</button>
+        :<button type="button" className="button secondary" disabled={disabled} onClick={()=>void resume(draft)}>Продолжить обработку</button>}
        <button type="button" className="text-button" disabled={disabled} onClick={()=>void download(draft)}>Скачать аудио</button>
        <button type="button" className="text-button" disabled={disabled} onClick={()=>void discard(draft)}>Удалить черновик</button>
       </div>
@@ -322,7 +324,8 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
      <h3>{current.title}</h3>
      {current.summary&&<><h4>Тезисы</h4><div className="meeting-text">{current.summary}</div></>}
      {current.transcript&&<><h4>Расшифровка</h4><div className="meeting-text">{current.transcript}</div></>}
-     {!current.transcript&&<p>Распознанного текста пока нет.</p>}
+     {!current.transcript&&<p>{current.finished_at?'Речь не удалось распознать.':'Распознанного текста пока нет.'}
+      {current.finished_at&&visibleDrafts?.some(draft=>draft.id===current.id)&&' Аудио можно скачать в разделе «Записи на этом устройстве».'}</p>}
      <div className="drawer-actions">
       {!current.finished_at&&current.part_count>0&&drafts&&!drafts.some(draft=>draft.id===current.id)&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void finishSaved(current)}>Завершить по сохранённым частям</button>}
       {current.finished_at&&current.transcript&&!current.summary&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void summary(current.id)}>Составить тезисы</button>}

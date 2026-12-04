@@ -16,7 +16,7 @@ const configure=()=>{process.env.GROQ_API_KEY=primary;process.env.GROQ_FALLBACK_
 const audio=new Blob(['fixture audio']);
 const recognize=(userId='groq-test-'+serial)=>transcribeAudio(audio,'wav',userId);
 const transcript=(headers?:HeadersInit)=>Response.json({text:'Речь распознана.'},{headers});
-const summary=()=>Response.json({choices:[{message:{content:'Тезисы готовы.'}}]});
+const summary=()=>Response.json({choices:[{message:{content:JSON.stringify({discussed:['Отчёт.'],decisions:[],actions:[]})}}]});
 
 function mock(answer:(call:(typeof calls)[number],index:number)=>Response){
  globalThis.fetch=async (url,options)=>{
@@ -53,7 +53,7 @@ test('announced exhaustion prefers the spare key without sharing audio quota sta
   call.key===key(primary)?{'x-ratelimit-remaining-requests':'1'}:undefined));
  assert.equal(await recognize(),'Речь распознана.');
  assert.equal(await recognize(),'Речь распознана.');
- assert.equal(await summarizeMeeting('Речь распознана.'),'Тезисы готовы.');
+ assert.equal(await summarizeMeeting('Речь распознана.'),'Обсудили\n• Отчёт.');
  assert.deepEqual(calls.map(call=>call.key),[key(primary),key(fallback),key(primary)]);
 });
 
@@ -95,7 +95,7 @@ test('a missing primary key file still permits a valid private reserve key file'
   await writeFile(process.env.GROQ_FALLBACK_API_KEY_FILE,fallback+'\n',{mode:0o600});
   assert(groqConfigured());
   mock(()=>summary());
-  assert.equal(await summarizeMeeting('Совещание.'),'Тезисы готовы.');
+  assert.equal(await summarizeMeeting('Совещание.'),'Обсудили\n• Отчёт.');
   assert.deepEqual(calls.map(call=>call.key),[key(fallback)]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
@@ -111,7 +111,7 @@ test('both exhausted keys return a rate-limit error without repeated provider re
 test('a temporary provider error can use the second key on the reachable route',async()=>{
  configure();process.env.GROQ_TUNNEL_PORT='4360';
  mock(call=>call.key===key(primary)?new Response(null,{status:503}):summary());
- assert.equal(await summarizeMeeting('Совещание.'),'Тезисы готовы.');
+ assert.equal(await summarizeMeeting('Совещание.'),'Обсудили\n• Отчёт.');
  assert.deepEqual(calls.map(call=>[call.proxy,call.key]),[['Agent',key(primary)],['Agent',key(fallback)]]);
 });
 

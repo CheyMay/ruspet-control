@@ -59,13 +59,17 @@ test('owner can change company analytics and create a private meeting with an or
  assert.equal((await ownerRequest(root,'POST',{id,title:'План работы',ownerId:owner})).status,201);
  const sent:string[]=[];
  let providerUnavailable=true;
+ let transcript='Обсудили отчёт.';
+ let summary='Пожалуйста, пришлите данные о ходе совещания.';
  const originalFetch=globalThis.fetch;
- globalThis.fetch=async (url)=>{
+ globalThis.fetch=async (url,options)=>{
   sent.push(String(url));
-  if(String(url).endsWith('/transcriptions'))return providerUnavailable?new Response(null,{status:503}):Response.json({text:'Обсудили отчёт.'});
-  assert(String(url).endsWith('/chat/completions'));return Response.json({choices:[{message:{content:'Обсудили: отчёт.'}}]});
+  if(String(url).endsWith('/transcriptions'))return providerUnavailable?new Response(null,{status:503}):Response.json({text:transcript});
+  assert(String(url).endsWith('/chat/completions'));
+  assert.equal(JSON.parse(String(options?.body)).response_format.type,'json_object');
+  return Response.json({choices:[{message:{content:summary}}]});
  };
- const part=(n:number)=>realFetch(site+meeting+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
+ const part=(n:number,path=meeting)=>realFetch(site+path+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
   headers:{Cookie:'ruspet_session='+session,'Content-Type':'audio/wav'}});
  try{
   assert.equal((await part(1)).status,409);
@@ -79,8 +83,27 @@ test('owner can change company analytics and create a private meeting with an or
   assert.equal((await request(meeting)).status,403);
   const finished=await ownerRequest(meeting+'/finish','POST',{parts:1});
   assert.equal(finished.status,200);assert.equal((await finished.json()).transcript,'Обсудили отчёт.');
-  assert.equal((await (await ownerRequest(meeting+'/summary','POST',{})).json()).summary,'Обсудили: отчёт.');
-  assert.equal(sent.length,3);
+  assert.equal((await ownerRequest(meeting+'/summary','POST',{})).status,502);
+  assert.equal((await (await ownerRequest(meeting)).json()).summary,null);
+  summary=JSON.stringify({discussed:[],decisions:[],actions:[]});
+  assert.equal((await ownerRequest(meeting+'/summary','POST',{})).status,422);
+  summary=JSON.stringify({discussed:['Отчёт.'],decisions:[],actions:[]});
+  assert.equal((await (await ownerRequest(meeting+'/summary','POST',{})).json()).summary,'Обсудили\n• Отчёт.');
+
+  const quietId=randomUUID(),quietMeeting=root+'/'+quietId;
+  transcript='Продолжение следует...';
+  assert.equal((await ownerRequest(root,'POST',{id:quietId,title:'Тихая запись',ownerId:owner})).status,201);
+  assert.equal((await part(0,quietMeeting)).status,200);
+  const quietFinished=await ownerRequest(quietMeeting+'/finish','POST',{parts:1});
+  assert.equal(quietFinished.status,200);
+  assert.equal((await quietFinished.json()).transcript,'');
+  await db.pool.query('UPDATE owner_meetings SET summary=$2 WHERE id=$1',[quietId,'Пожалуйста, пришлите данные о ходе совещания.']);
+  const quietSaved=await (await ownerRequest(quietMeeting)).json();
+  assert.equal(quietSaved.summary,null);
+  assert.equal(quietSaved.has_summary,false);
+  assert.equal((await ownerRequest(quietMeeting+'/summary','POST',{})).status,422);
+  assert.equal(sent.length,6);
+
   const flags=await (await ownerRequest(scope+'/controls')).json();
   assert.equal((await ownerRequest(scope+'/controls','PUT',{...flags,meetings:false,web_voice:false})).status,200);
   assert.equal((await ownerRequest(root,'POST',{id:randomUUID(),title:'Новое'})).status,409);

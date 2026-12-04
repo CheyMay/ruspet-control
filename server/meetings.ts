@@ -8,6 +8,7 @@ import type {Meeting,MeetingListItem} from '../shared/meetings.js';
 const fields=`m.id,m.title,m.created_at,m.finished_at,m.summary IS NOT NULL AS has_summary,
  (SELECT count(*)::int FROM owner_meeting_parts p WHERE p.meeting_id=m.id) AS part_count`;
 const summaries=new Map<string,Promise<void>>();
+const emptyRecordingPhrase=/^продолжение\s+следует[\s.!?…]*$/iu;
 
 function assertOwner(actor:User){
  assert(actor.root_access,403,'Совещания пока доступны только владельцу.');
@@ -26,12 +27,14 @@ export async function listMeetings(actor:User){
 
 export async function meetingDetail(actor:User,id:string,db:Db=pool){
  assertOwner(actor);
- const {rows:[result]}=await db.query<Meeting>(`SELECT `+fields+`,m.summary,
-  coalesce((SELECT string_agg(p.transcript,E'\\n\\n' ORDER BY part) FROM owner_meeting_parts p
-   WHERE p.meeting_id=m.id AND p.transcript<>''),'') AS transcript
+ const {rows:[result]}=await db.query<Omit<Meeting,'transcript'>&{parts:string[]}>(`SELECT `+fields+`,m.summary,
+  ARRAY(SELECT p.transcript FROM owner_meeting_parts p WHERE p.meeting_id=m.id ORDER BY p.part) AS parts
   FROM owner_meetings m WHERE m.id=$1 AND m.owner_id=$2`,[id,actor.id]);
  assert(result,404,'Совещание не найдено.');
- return result;
+ const {parts,...meeting}=result;
+ const transcript=parts.map(part=>part.trim()).filter(part=>part&&!emptyRecordingPhrase.test(part)).join('\n\n');
+ const summary=transcript?meeting.summary:null;
+ return {...meeting,transcript,summary,has_summary:summary!==null};
 }
 
 export async function createMeeting(actor:User,id:string,title:string){
@@ -74,7 +77,8 @@ export async function finishMeeting(actor:User,id:string,parts:number){
 
 export async function makeMeetingSummary(actor:User,id:string){
  const current=await meetingDetail(actor,id);
- assert(current.finished_at&&current.transcript,409,'Сначала завершите запись с речью.');
+ assert(current.finished_at,409,'Сначала завершите запись.');
+ assert(current.transcript,422,'В записи не удалось распознать речь.');
  if(current.summary)return current;
  let work=summaries.get(id);
  if(!work){
