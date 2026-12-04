@@ -4,6 +4,7 @@ import {lockDelegationChain} from './delegation-lock.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {bitrixId,remoteTask,stage} from './bitrix-sync.js';
 import {fieldValue,fullSelection} from './bitrix-fields.js';
+import {bitrixUserIds} from './bitrix-people.js';
 import {queueRefresh} from './bitrix-events.js';
 import {ruspetTaskReference,withRuspetTaskReference} from './bitrix-task-reference.js';
 import {taskPrice} from '../shared/pricing.js';
@@ -14,10 +15,8 @@ type Configuration={price_field:string|null};
 const transientCodes=['QUERY_LIMIT_EXCEEDED','OPERATION_TIME_LIMIT','OVERLOAD_LIMIT'];
 
 async function createFields(task:Task,cfg:Configuration){
- const {rows}=await pool.query<{user_id:string;external_id:string}>('SELECT user_id,external_id::text FROM bitrix_user_links WHERE user_id=ANY($1)',
-  [[task.creator_id,task.assignee_id]]);
- const creator=rows.find(row=>row.user_id===task.creator_id)?.external_id;
- const assignee=rows.find(row=>row.user_id===task.assignee_id)?.external_id;
+ const ids=await bitrixUserIds([task.creator_id,task.assignee_id]);
+ const creator=ids.get(task.creator_id),assignee=ids.get(task.assignee_id);
  assert(creator&&assignee,409,'Для создания в Битрикс24 свяжите профили постановщика и исполнителя.');
  const fields:Record<string,unknown>={TITLE:task.title,DESCRIPTION:withRuspetTaskReference(task.description,task.id),
   CREATED_BY:creator,RESPONSIBLE_ID:assignee,TASK_CONTROL:creator===assignee?'N':'Y'};
@@ -91,10 +90,7 @@ export async function linkCreatedTaskFromEvent(portal:string,raw:Record<string,u
  if(link){assert(link.external_id===remote.id,409,'Задача РУСПЭТ уже связана с другим номером Битрикс24.');return false;}
  assert(!['sent','canceled'].includes(op.state)&&op.task_id===marker,409,'Не подтверждена связь с задачей РУСПЭТ из входящего события.');
  const original=op.payload.data.after;
- const mapped=(await pool.query<{user_id:string;external_id:string}>(
-  'SELECT user_id,external_id::text FROM bitrix_user_links WHERE user_id=ANY($1)',[[original.creator_id,original.assignee_id]]
- )).rows;
- const ids=new Map(mapped.map(row=>[row.user_id,row.external_id]));
+ const ids=await bitrixUserIds([original.creator_id,original.assignee_id]);
  assert(ids.has(original.creator_id)&&ids.has(original.assignee_id)&&ids.get(original.creator_id)===remote.createdBy&&ids.get(original.assignee_id)===remote.responsibleId,
   409,'Битрикс24 указал другого постановщика или исполнителя. Проверьте назначение задачи.');
  await transaction(db=>finishCreation(db,portal,op,raw));

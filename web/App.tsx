@@ -609,9 +609,10 @@ export function App(){
  const members=new Set(data.teamIds);
  const scopedTeam=data.salesTeams&&isTeamScope(currentScope)?new Set(data.salesTeams[currentScope]):null;
  const inEpic=(task:Task)=>!groupFilter||groups.items[task.id]===groupFilter||groups.companyItems[task.id]===groupFilter;
- const scopedTasks=linkedIds?data.tasks.filter(t=>linkedIds.includes(t.id)):currentScope==='mine'?data.tasks.filter(t=>t.assignee_id===data.user.id):
-  currentScope==='created'?data.tasks.filter(t=>t.creator_id===data.user.id):
-  currentScope==='personal'?data.tasks.filter(t=>t.assignee_id===data.user.id||t.creator_id===data.user.id):
+ const personalIds=new Set([data.user.id,data.user.owner_work_profile_id]);
+ const scopedTasks=linkedIds?data.tasks.filter(t=>linkedIds.includes(t.id)):currentScope==='mine'?data.tasks.filter(t=>personalIds.has(t.assignee_id)):
+  currentScope==='created'?data.tasks.filter(t=>personalIds.has(t.creator_id)):
+  currentScope==='personal'?data.tasks.filter(t=>personalIds.has(t.assignee_id)||personalIds.has(t.creator_id)):
   scopedTeam?data.tasks.filter(t=>scopedTeam.has(t.id)):currentScope==='team'?data.tasks.filter(t=>members.has(t.assignee_id)):data.tasks;
  const taskIndex=new Map(data.tasks.map(task=>[task.id,task]));
  const ownerSelection=readFilterSelection(owner),selectedOwners=new Set(ownerSelection);

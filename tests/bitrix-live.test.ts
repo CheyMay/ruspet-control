@@ -11,6 +11,7 @@ import type {BitrixRequest,BitrixMethod} from '../server/bitrix-rest.js';
 let server:Server,base:string;const savedDemo=process.env.DEMO_AUTH;
 let db:typeof import('../server/db.js'),service:typeof import('../server/service.js'),workflow:typeof import('../server/workflow.js'),live:typeof import('../server/bitrix-live.js'),fields:typeof import('../server/bitrix-fields.js'),adminConnection:pg.Client,director:User,anna:User,ivan:User;
 const database='ruspet_live_test_'+randomBytes(6).toString('hex'),savedWrite=process.env.BITRIX_WRITE_ENABLED;
+const deadlineInDays=(days:number)=>new Date(Date.now()+days*86_400_000).toISOString();
 const remote=new Map<string,Record<string,any>>(),calls:{method:BitrixMethod;body:any}[]=[];let lostComment=false;
 const messages=new Map<string,{id:number;date:string;author_id:number;text:string}[]>();let lostBeforeDelivery=false,lostCreation=false;
 const transport:BitrixRequest=async<T>(method:BitrixMethod,body:any,_observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3]):Promise<T>=>{
@@ -73,10 +74,50 @@ test('verified event mode skips background task scans and reads an idle task onl
  await db.pool.query('UPDATE bitrix_event_capture SET enabled=false,verified_at=NULL WHERE id=1');await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
 });
 
+test('a root task blocked before creation uses the linked employee and keeps the local owner on refresh',async()=>{
+ const root=(await db.pool.query<User>(`INSERT INTO users(id,name,role,branch_id,position,root_access)
+  VALUES('fixture-root','Владелец','admin','Офис','Владелец',true) RETURNING *`)).rows[0];
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ let id:string|undefined;
+ try{
+  ({id}=await workflow.createTask(root,{title:'Задача рабочего профиля владельца',description:'Сверка создания',assigneeId:anna.id,
+   price:100,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null}));
+  const before=calls.length;
+  await live.tickLiveSync(request,{taskIds:[id],poll:false});
+  const op=(await db.pool.query("SELECT event_id,state,phase FROM bitrix_operations WHERE task_id=$1 AND payload->>'kind'='created'",[id])).rows[0];
+  assert.equal(op.state,'blocked');assert.equal(op.phase,'reading');
+  assert.equal(calls.slice(before).filter(call=>call.method==='tasks.task.add').length,0);
+  await db.pool.query('UPDATE users SET owner_work_profile_id=$2 WHERE id=$1',[root.id,director.id]);
+  await live.recoverOperation(request,op.event_id,'retry');
+  await live.tickLiveSync(request,{taskIds:[id],poll:false});
+  const additions=calls.slice(before).filter(call=>call.method==='tasks.task.add');
+  assert.equal(additions.length,1);
+  assert.equal(additions[0].body.fields.CREATED_BY,'201');
+  assert.equal(additions[0].body.fields.RESPONSIBLE_ID,'202');
+  const link=(await db.pool.query<{external_id:string}>('SELECT external_id::text FROM bitrix_task_links WHERE task_id=$1',[id])).rows[0];
+  assert(link);
+  remote.get(link.external_id)!.title='Название изменилось в Битрикс24';
+  await queueRefresh(db.pool,request.portal,'task_inbound',link.external_id);
+  await tickInboundTasks(request,link.external_id);
+  const refreshed=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+  assert.equal(refreshed.title,'Название изменилось в Битрикс24');
+  assert.equal(refreshed.creator_id,root.id);
+  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM bitrix_user_links WHERE external_id=201")).rows[0].n,1);
+ }finally{
+  await db.pool.query("UPDATE bitrix_operations SET state='canceled' WHERE task_id=$1 AND state<>'sent'",[id]);
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+ }
+});
+
 test('a Bitrix price change keeps a pending request with its new version and price',async()=>{
- const task=await makeLinked('9798');
+ const linked=await makeLinked('9798');
+ await live.tickLiveSync(transport,{taskIds:[linked.id],poll:false});
+ const task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[linked.id])).rows[0];
  const {id}=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Требуется время на проверку исходных данных',
-  plan:'Проверить данные и отправить результат',proposedDeadline:'2035-02-01T09:00:00.000Z',expectedVersion:task.version});
+  plan:'Проверить данные и отправить результат',proposedDeadline:deadlineInDays(14),expectedVersion:task.version});
  const old=(await db.pool.query('SELECT * FROM approvals WHERE id=$1',[id])).rows[0];
  remote.get('9798')!.ufPrice=7488;
  await live.tickLiveSync(transport,{taskIds:[task.id],poll:false});
@@ -104,7 +145,7 @@ test('new RUSPET task creates one Bitrix task even if the result is lost and the
  await db.pool.query("UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1");
  try {
   const title='Новая связанная задача через РУСПЭТ',description='Проверить данные заявки';
-  const task=await workflow.createTask(director,{title,description,assigneeId:anna.id,price:7488,deadline:'2035-03-01T12:00:00.000Z',
+  const task=await workflow.createTask(director,{title,description,assigneeId:anna.id,price:7488,deadline:deadlineInDays(30),
    plannedStart:null,plannedEnd:null,important:true,customerRisk:false,parentId:null});
   await service.addComment(anna,task.id,'Комментарий в ожидании создания');
   assert.equal((await taskIntegration(director,task.id)).state,'pending');
@@ -250,7 +291,7 @@ test('staff undo reverses a verified linked deadline in Bitrix and blocks uncert
  const staff={...admin,staff_undo_access:true};
  const {staffUndoHistory,undoStaffAction}=await import('../server/undo.js');
  const request=Object.assign((...args:Parameters<BitrixRequest>)=>transport(...args),{portal:'fixture.bitrix24.ru',mode:'webhook' as const}) as BitrixRequest;
- const deadline='2036-12-12T15:00:00.000Z';
+ const deadline=deadlineInDays(14);
  const previousRules=await service.config();
  const previousEnabled=(await db.pool.query('SELECT enabled FROM bitrix_live_config WHERE id=1')).rows[0].enabled;
  try{
@@ -348,14 +389,15 @@ test('pilot readiness and queue are admin-only, while all source fields require 
 
 test('initial baseline does not invent deadline transfers; a proposed deadline waits for approval and bot confirmation queues a comment once',async()=>{
  let task=await makeLinked('907');
+ const initialDeadline=deadlineInDays(10),proposedDeadline=deadlineInDays(20);
  await db.pool.query('UPDATE bitrix_live_config SET enabled=false WHERE id=1');await live.deactivateLiveTask(task.id);
- remote.get('907')!.deadline='2034-01-01T09:00:00.000Z';assert.equal((await live.activateLiveTask(transport,task.id)).activated,false);await live.activateLiveTask(transport,task.id,true);
+ remote.get('907')!.deadline=initialDeadline;assert.equal((await live.activateLiveTask(transport,task.id)).activated,false);await live.activateLiveTask(transport,task.id,true);
  task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0];assert.equal(task.transfer_count,0);
  const cfg=await service.config(),admin=(await db.pool.query<User>("SELECT * FROM users WHERE role='admin'")).rows[0];await service.saveRules(admin,{...cfg.config,routes:{deadline:['creator'],completion:['creator']}},cfg.version);
  await db.pool.query('UPDATE bitrix_live_config SET enabled=true WHERE id=1');
- const request=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Требуется дополнительное время для проверки',plan:'Завершить проверку и передать результат',proposedDeadline:'2035-02-01T09:00:00.000Z',expectedVersion:task.version});
- await live.tickLiveSync(transport);assert.equal(remote.get('907')!.deadline,'2034-01-01T09:00:00.000Z');
- await service.decide(director,request.id,{decision:'approve',comment:'Срок подтверждён руководителем',expectedStep:0});await live.tickLiveSync(transport);assert.equal(remote.get('907')!.deadline,'2035-02-01T09:00:00.000Z');
+ const request=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Требуется дополнительное время для проверки',plan:'Завершить проверку и передать результат',proposedDeadline,expectedVersion:task.version});
+ await live.tickLiveSync(transport);assert.equal(remote.get('907')!.deadline,initialDeadline);
+ await service.decide(director,request.id,{decision:'approve',comment:'Срок подтверждён руководителем',expectedStep:0});await live.tickLiveSync(transport);assert.equal(remote.get('907')!.deadline,proposedDeadline);
  await assert.rejects(()=>service.decide(director,request.id,{decision:'approve',comment:'Повтор',expectedStep:0}),/принято|устарел|уже обработан/);
  const {botView,botClick,botText}=await import('../server/bot.js'),channel='fixture-pilot';
  const view=await botView(anna,channel,{op:'task',id:task.id});

@@ -9,6 +9,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
+import {retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
@@ -143,12 +144,12 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    if(held.has('status'))held.add('completed_at');
   }
   const authoritative=!linkedExchange&&process.env.BITRIX_INBOUND_AUTHORITATIVE==='true';
-  const next:Values={title:remote.title,description:remote.description,deadline:remote.deadline,status:state,
+  const next:Values=await retainOwnerTaskParties({title:remote.title,description:remote.description,deadline:remote.deadline,status:state,
    assignee_id:people.get(remote.responsibleId!)!,creator_id:people.get(remote.createdBy!)!,
    planned_start:fieldValue(raw,'START_DATE_PLAN')===undefined?local.planned_start:readDate(raw,'START_DATE_PLAN'),
    planned_end:fieldValue(raw,'END_DATE_PLAN')===undefined?local.planned_end:readDate(raw,'END_DATE_PLAN'),
    completed_at:state==='completed'?readDate(raw,'CLOSED_DATE'):null,price:field?price:local.price,
-   bitrix_task_control:control??local.bitrix_task_control};
+   bitrix_task_control:control??local.bitrix_task_control},local,db);
   const workflowFields:Property[]=['status','assignee_id','creator_id','completed_at'];
   const permissionConflict=!authoritative&&workflowFields.some(key=>!equal(local[key],base[key])&&!equal(local[key],next[key]));
   // Result review can be local until the creator decides it. Keep it while the portal
