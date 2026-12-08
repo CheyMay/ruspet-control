@@ -82,6 +82,35 @@ async function signIn(username:string,password:string){
  return response.headers.getSetCookie().find(item=>item.startsWith('ruspet_session='))!.split(';')[0];
 }
 
+test('parallel password checks consume the login allowance before hashing and leave other logins available',async()=>{
+ const send=(username:string,password:string,source:string)=>fetch(base+'/api/auth/login',{method:'POST',
+  headers:{'Content-Type':'application/json','X-Forwarded-For':source},body:JSON.stringify({username,password})});
+ const responses=await Promise.all(Array.from({length:12},(_,i)=>send('missing.fixture','wrong-fixture','192.0.2.'+(i+1))));
+ assert.equal(responses.filter(response=>response.status===401).length,8);
+ const limited=responses.filter(response=>response.status===429);
+ assert.equal(limited.length,4);
+ assert(limited.every(response=>Number(response.headers.get('retry-after'))>0));
+ assert.equal((await send('director',originalPassword,'192.0.2.20')).status,200);
+});
+
+test('a configured local reverse proxy keeps source allowances separate',async()=>{
+ const {createApp}=await import('../server/app.js');
+ const previous=process.env.TRUST_LOOPBACK_PROXY;
+ process.env.TRUST_LOOPBACK_PROXY='true';
+ const proxied=createApp().listen(0,'127.0.0.1');
+ if(previous===undefined)delete process.env.TRUST_LOOPBACK_PROXY;
+ else process.env.TRUST_LOOPBACK_PROXY=previous;
+ await new Promise<void>(resolve=>proxied.once('listening',resolve));
+ try{
+  const url=`http://127.0.0.1:${(proxied.address() as {port:number}).port}/api/auth/login`;
+  const send=(address:string)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':address},
+   body:JSON.stringify({username:'missing.fixture',password:'wrong-fixture'})});
+  for(let i=0;i<8;i++)assert.equal((await send('198.51.100.15')).status,401);
+  assert.equal((await send('198.51.100.15')).status,429);
+  assert.equal((await send('198.51.100.16')).status,401);
+ }finally{await new Promise<void>(resolve=>proxied.close(()=>resolve()));}
+});
+
 test('personal credential change verifies the current password and keeps only the current session',async()=>{
  const {hashPassword}=await import('../server/passwords.js');
  await db.pool.query("INSERT INTO login_accounts(username,user_id,password_hash) VALUES('self.anna','anna',$1)",[await hashPassword(originalPassword)]);

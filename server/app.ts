@@ -47,6 +47,8 @@ import express from 'express';
 import compression from 'compression';
 import {constants as zlib} from 'node:zlib';
 import {verifyPassword} from './passwords.js';
+import {AuthAttempts} from './auth-attempts.js';
+import {isIP} from 'node:net';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -90,10 +92,12 @@ const workRoutes=new Set(['alerts','approvals','bootstrap','bot','controls','del
  'task-creator-views','task-groups','task-templates','tasks','undo','voice','work-design','workspace-search']);
 const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 const accountUsername=z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/);
+const missingAccountHash='scrypt:'+'00'.repeat(16)+':'+'00'.repeat(64);
 const webBotChannel=(req:express.Request)=>(req.query.channel==='mobile'?'mobile':'preview')+(req.actor.owner_account_id?':owner':'');
 export function createApp({managerPreview=false,projectDocumentsDir=resolve('.secrets/project-documents')}:
  {managerPreview?:boolean;projectDocumentsDir?:string}={}) {
  const app=express(); app.disable('x-powered-by');
+ if(process.env.TRUST_LOOPBACK_PROXY==='true')app.set('trust proxy','loopback');
  const compress=compression({level:3,brotli:{params:{[zlib.BROTLI_PARAM_QUALITY]:3}}});
  const voiceInputs=new Map<string,Promise<BotScreen>>();
  app.use('/api',async(req,res,next)=>{
@@ -116,7 +120,7 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  });
  app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'})); app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});
- const loginAttempts=new Map<string,{count:number;since:number}>();
+ const loginAttempts=new AuthAttempts(),credentialChanges=new AuthAttempts();
  app.use((req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'");next();});
  app.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.get('origin')){const allowed=[`http://${req.get('host')}`,'http://127.0.0.1:5173','http://localhost:5173'];if(process.env.PUBLIC_ORIGIN)allowed.push(new URL(process.env.PUBLIC_ORIGIN).origin);if(!allowed.includes(req.get('origin')!))return res.status(403).json({error:'Запрос с другого сайта запрещён.'});}next();});
  app.get('/api/health',async(_req,res)=>{await pool.query('SELECT 1');res.json({ok:true,database:'postgresql',taskProvider:'mock',telegram:(await pool.query('SELECT enabled FROM telegram_settings WHERE id=1')).rows[0]?.enabled?'personal-pilot':'disabled'});});
@@ -132,20 +136,30 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
   res.cookie('ruspet_session',token,sessionCookieOptions());res.json({user});
  });
  app.post('/api/auth/login',async(req,res)=>{
-  const key=req.ip||'unknown',now=Date.now(),attempt=loginAttempts.get(key);
-  if(attempt&&now-attempt.since<60_000&&attempt.count>=8)throw new AppError(429,'Слишком много попыток. Повторите через минуту.');
   const {username,password}=z.object({username:z.string().trim().toLowerCase().min(3).max(32),password:z.string().min(1).max(200)}).parse(req.body);
-  const account=(await pool.query('SELECT a.password_hash,u.* FROM login_accounts a JOIN users u ON u.id=a.user_id WHERE a.username=$1 AND a.enabled AND a.password_login',[username])).rows[0];
-  if(!account||!await verifyPassword(password,account.password_hash)){loginAttempts.set(key,{count:now-(attempt?.since||0)<60_000?(attempt?.count||0)+1:1,since:now-(attempt?.since||0)<60_000?attempt!.since:now});throw new AppError(401,'Неверный логин или пароль.');}
-  loginAttempts.delete(key);
+  const ip=req.ip??'',source=isIP(ip)?ip:'unknown';
+  const attempt=loginAttempts.enter([{key:source,attempts:60},{key:source+'/'+username,attempts:8}]);
+  if('retryAfter' in attempt){
+   res.set('Retry-After',String(attempt.retryAfter));
+   if(attempt.report)console.warn('[auth] password login throttled',JSON.stringify({source,retryAfter:attempt.retryAfter}));
+   throw new AppError(429,'Слишком много попыток. Повторите через минуту.');
+  }
+  let account:(User&{password_hash:string})|undefined,failed=false;
+  try{
+   account=(await pool.query<User&{password_hash:string}>('SELECT a.password_hash,u.* FROM login_accounts a JOIN users u ON u.id=a.user_id WHERE a.username=$1 AND a.enabled AND a.password_login',[username])).rows[0];
+   const verified=await verifyPassword(password,account?.password_hash??missingAccountHash);
+   failed=!account||!verified;
+  }finally{attempt.finish(failed);}
+  assert(account&&!failed,401,'Неверный логин или пароль.');
+  const {password_hash:storedHash,...user}=account;
   const token=randomBytes(32).toString('hex');
   const session=await pool.query(`INSERT INTO sessions(token_hash,user_id,expires_at)
    SELECT $1,user_id,now()+$3::interval FROM login_accounts
-   WHERE user_id=$2 AND username=$4 AND password_hash=$5 AND enabled AND password_login FOR SHARE`,[hash(token),account.id,sessionIdleInterval,username,account.password_hash]);
+   WHERE user_id=$2 AND username=$4 AND password_hash=$5 AND enabled AND password_login FOR SHARE`,[hash(token),user.id,sessionIdleInterval,username,storedHash]);
   assert(session.rowCount,401,'Данные входа изменились. Войдите снова.');
   res.cookie('ruspet_session',token,sessionCookieOptions());
   await clearBrowserLogin(req,res);
-  delete account.password_hash;res.json({user:await workingUser(account)});
+  res.json({user:await workingUser(user)});
  });
  app.get('/api/auth/me',async(req,res)=>{const token=readCookie(req,'ruspet_session');if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token);if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(await workingUser(user));});
  app.post('/api/auth/logout',async(req,res)=>{const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(token)]);await clearBrowserLogin(req,res);res.clearCookie('ruspet_session',{path:'/'});res.json({ok:true});});
@@ -163,12 +177,17 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  app.put('/api/auth/accounts/:username',async(req,res)=>{
   const input=z.object({username:accountUsername,password:z.string().min(10).max(200).optional(),
    currentPassword:z.string().min(1).max(200).optional()}).strict().parse(req.body);
-  const key='account:'+req.actor.id,now=Date.now(),attempt=loginAttempts.get(key);
-  const count=attempt&&now-attempt.since<60_000?attempt.count:0;
-  assert(count<8,429,'Слишком много попыток. Повторите через минуту.');
-  loginAttempts.set(key,{count:count+1,since:count?attempt!.since:now});
-  const result=await updateOwnAccount(req.actor,hash(readCookie(req,'ruspet_session')!),accountUsername.parse(req.params.username),input);
-  loginAttempts.delete(key);res.json(result);
+  const attempt=credentialChanges.enter([{key:req.actor.id,attempts:8}]);
+  if('retryAfter' in attempt){
+   res.set('Retry-After',String(attempt.retryAfter));
+   throw new AppError(429,'Слишком много попыток. Повторите через минуту.');
+  }
+  let failed=true;
+  try{
+   const result=await updateOwnAccount(req.actor,hash(readCookie(req,'ruspet_session')!),accountUsername.parse(req.params.username),input);
+   failed=false;
+   res.json(result);
+  }finally{attempt.finish(failed);}
  });
  app.get('/api/bootstrap',compress,async(req,res)=>{
   const {serverTime,...workspace}=await service.bootstrap(req.actor,false,req.query.view==='workspace',req.get(viewAsHeader)===undefined);
