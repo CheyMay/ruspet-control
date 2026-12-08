@@ -7,8 +7,8 @@ import {startAutomation} from './automation.js';
 import {startWebTaskNotices} from './web-push.js';
 
 const host=process.env.HOST||'127.0.0.1';
-if(!['127.0.0.1','localhost','::1'].includes(host))throw new Error('MVP uses demo login; bind to loopback only. Production authentication is not implemented.');
-const server=createApp().listen(Number(process.env.PORT||4310),host,()=>console.log(`РУСПЭТ: http://${host}:${process.env.PORT||4310}`));
+if(!['127.0.0.1','localhost','::1'].includes(host))throw new Error('The RUSPET backend must bind to loopback.');
+const server=createApp({allowLocalDemo:false}).listen(Number(process.env.PORT||4310),host,()=>console.log(`РУСПЭТ: http://${host}:${process.env.PORT||4310}`));
 const stopAutomation=startAutomation(),stopTelegram=startPilot(),stopWorkDesign=startWorkDesign(),stopWebNotices=startWebTaskNotices();
 let stopping=false;
 async function stop(){

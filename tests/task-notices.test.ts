@@ -50,7 +50,7 @@ before(async()=>{
  admin=new pg.Client({connectionString:original});await admin.connect();await admin.query('CREATE DATABASE '+name);
  const url=new URL(original);url.pathname='/'+name;process.env.DATABASE_URL=url.toString();process.env.DEMO_AUTH='true';
  folder=await mkdtemp(join(tmpdir(),'ruspet-notices-'));keys=webpush.generateVAPIDKeys();
- process.env.WEB_PUSH_KEYS_FILE=join(folder,'vapid.json');process.env.PUBLIC_ORIGIN='https://fixture.example';
+ process.env.WEB_PUSH_KEYS_FILE=join(folder,'vapid.json');process.env.PUBLIC_ORIGIN='https://127.0.0.1:4311';
  await writeFile(process.env.WEB_PUSH_KEYS_FILE,JSON.stringify(keys),{mode:0o600});
  db=await import('../server/db.js');await (await import('../scripts/migrate.js')).migrate();
  const seed=await import('../scripts/seed.js');await seed.seed();
@@ -896,7 +896,7 @@ test('push invitations are daily, target active accounts without push and stop a
   const invitations=sent.filter(message=>message.chat_id===chat&&message.text===first.body);
   assert.equal(invitations.length,1);
   assert.equal(invitations[0].chat_id,chat);
-  assert.equal(invitations[0].reply_markup.inline_keyboard[0][0].url,'https://fixture.example/mobile?view=notifications&setup=1');
+  assert.equal(invitations[0].reply_markup.inline_keyboard[0][0].url,'https://127.0.0.1:4311/mobile?view=notifications&setup=1');
  }finally{
   globalThis.fetch=originalFetch;
   if(originalToken===undefined)delete process.env.TELEGRAM_BOT_TOKEN;else process.env.TELEGRAM_BOT_TOKEN=originalToken;

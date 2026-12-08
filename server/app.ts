@@ -48,6 +48,7 @@ import compression from 'compression';
 import {constants as zlib} from 'node:zlib';
 import {verifyPassword} from './passwords.js';
 import {AuthAttempts} from './auth-attempts.js';
+import {demoAuthAllowed} from './demo-auth.js';
 import {isIP} from 'node:net';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -94,18 +95,19 @@ const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 const accountUsername=z.string().trim().toLowerCase().regex(/^[a-z0-9._-]{3,32}$/);
 const missingAccountHash='scrypt:'+'00'.repeat(16)+':'+'00'.repeat(64);
 const webBotChannel=(req:express.Request)=>(req.query.channel==='mobile'?'mobile':'preview')+(req.actor.owner_account_id?':owner':'');
-export function createApp({managerPreview=false,projectDocumentsDir=resolve('.secrets/project-documents')}:
- {managerPreview?:boolean;projectDocumentsDir?:string}={}) {
+export function createApp({managerPreview=false,allowLocalDemo=true,projectDocumentsDir=resolve('.secrets/project-documents')}:
+ {managerPreview?:boolean;allowLocalDemo?:boolean;projectDocumentsDir?:string}={}) {
  const app=express(); app.disable('x-powered-by');
  if(process.env.TRUST_LOOPBACK_PROXY==='true')app.set('trust proxy','loopback');
  const compress=compression({level:3,brotli:{params:{[zlib.BROTLI_PARAM_QUALITY]:3}}});
  const voiceInputs=new Map<string,Promise<BotScreen>>();
+ const allowDemo=(req:express.Request)=>allowLocalDemo&&!managerPreview&&demoAuthAllowed(req);
  app.use('/api',async(req,res,next)=>{
   const target=req.get(viewAsHeader);
   if(target===undefined)return next();
   res.setHeader('Cache-Control','no-store');
   const token=req.headers.cookie?.split('; ').find(value=>value.startsWith('ruspet_session='))?.slice(15);
-  const administrator=token?await sessionUser(token):null;
+  const administrator=token?await sessionUser(token,allowDemo(req)):null;
   assert(administrator,401,'Войдите в систему.');
   assert(administrator.role==='admin',403,'Просмотр от имени сотрудника доступен администратору.');
   assert(req.method==='GET'&&(viewAsReads.has(req.path)||viewAsTaskRead.test(req.path)||viewAsReportRead.test(req.path)),403,'В режиме просмотра доступны только рабочие данные для чтения.');
@@ -124,15 +126,15 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  app.use((req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'");next();});
  app.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');if(!['GET','HEAD','OPTIONS'].includes(req.method)&&req.get('origin')){const allowed=[`http://${req.get('host')}`,'http://127.0.0.1:5173','http://localhost:5173'];if(process.env.PUBLIC_ORIGIN)allowed.push(new URL(process.env.PUBLIC_ORIGIN).origin);if(!allowed.includes(req.get('origin')!))return res.status(403).json({error:'Запрос с другого сайта запрещён.'});}next();});
  app.get('/api/health',async(_req,res)=>{await pool.query('SELECT 1');res.json({ok:true,database:'postgresql',taskProvider:'mock',telegram:(await pool.query('SELECT enabled FROM telegram_settings WHERE id=1')).rows[0]?.enabled?'personal-pilot':'disabled'});});
- app.get('/api/auth/mode',(_req,res)=>res.json({demo:process.env.DEMO_AUTH!=='false'}));
+ app.get('/api/auth/mode',(req,res)=>res.json({demo:allowDemo(req)}));
  app.use('/api/auth/qr',telegramLoginRouter());
- app.get('/api/demo/users',async(_req,res)=>{assert(process.env.DEMO_AUTH!=='false',403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT * FROM users WHERE NOT root_access ORDER BY id')).rows);});
+ app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT * FROM users WHERE NOT root_access ORDER BY id')).rows);});
  app.post('/api/demo/login',async(req,res)=>{
-  assert(process.env.DEMO_AUTH!=='false',403,'Демонстрационный вход отключён.');
+  assert(allowDemo(req),403,'Демонстрационный вход отключён.');
   const {userId}=z.object({userId:text}).parse(req.body);const user=(await pool.query('SELECT * FROM users WHERE id=$1',[userId])).rows[0];assert(user,400,'Пользователь не найден.');
   assert(!user.root_access,403,'Для доступа владельца нужен отдельный вход.');
   const old=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(old)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(old)]);
-  const token=randomBytes(32).toString('hex');await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+$3::interval)",[hash(token),userId,sessionIdleInterval]);
+  const token=randomBytes(32).toString('hex');await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at,auth_method) VALUES($1,$2,now()+$3::interval,'demo')",[hash(token),userId,sessionIdleInterval]);
   res.cookie('ruspet_session',token,sessionCookieOptions());res.json({user});
  });
  app.post('/api/auth/login',async(req,res)=>{
@@ -161,12 +163,12 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
   await clearBrowserLogin(req,res);
   res.json({user:await workingUser(user)});
  });
- app.get('/api/auth/me',async(req,res)=>{const token=readCookie(req,'ruspet_session');if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token);if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(await workingUser(user));});
+ app.get('/api/auth/me',async(req,res)=>{const token=readCookie(req,'ruspet_session');if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token,allowDemo(req));if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(await workingUser(user));});
  app.post('/api/auth/logout',async(req,res)=>{const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(token)]);await clearBrowserLogin(req,res);res.clearCookie('ruspet_session',{path:'/'});res.json({ok:true});});
  app.use('/api',async(req,_res,next)=>{
   if(req.actor)return next();
   const token=readCookie(req,'ruspet_session');assert(token,401,'Выберите пользователя для входа.');
-  const user=await sessionUser(token);assert(user,401,'Сессия завершена. Войдите снова.');
+  const user=await sessionUser(token,allowDemo(req));assert(user,401,'Сессия завершена. Войдите снова.');
   req.actor=workRoutes.has(req.path.split('/')[1]?.toLowerCase())?await workingUser(user):user;next();
  });
  app.post('/api/auth/activity',async(req,res)=>{
@@ -596,7 +598,7 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  app.get('/api/reports',async(req,res)=>{const input=z.object({view:reportView.optional(),kind:z.string().max(40).optional(),from:z.iso.date().optional(),to:z.iso.date().optional(),page:z.coerce.number().int().min(0).max(100000).default(0)}).parse(req.query);assert(!input.from||!input.to||input.from<=input.to,400,'Дата начала позже даты окончания.');res.json(await service.listReports(req.actor,input));});
  app.get('/api/reports/:id',async(req,res)=>res.json(await service.getReport(req.actor,z.uuid().parse(req.params.id))));
  app.put('/api/rules',async(req,res)=>{const data=z.object({rules,expectedVersion:z.number().int().positive()}).parse(req.body);res.json(await service.saveRules(req.actor,data.rules,data.expectedVersion));});
- app.post('/api/tasks/:id/mock-change',async(req,res)=>{assert(process.env.DEMO_AUTH!=='false',404,'Действие недоступно.');await service.simulateExternalChange(req.actor,String(req.params.id),z.object({expectedVersion:z.number().int().positive()}).parse(req.body).expectedVersion);res.json({ok:true});});
+ app.post('/api/tasks/:id/mock-change',async(req,res)=>{assert(allowDemo(req),404,'Действие недоступно.');await service.simulateExternalChange(req.actor,String(req.params.id),z.object({expectedVersion:z.number().int().positive()}).parse(req.body).expectedVersion);res.json({ok:true});});
  app.get('/api/reports/:id/pdf',async(req,res)=>{const report=await service.getReport(req.actor,z.uuid().parse(req.params.id));const bytes=await reportPdf(report);res.setHeader('Content-Disposition',`inline; filename=ruspet-${report.day}.pdf`);res.type('application/pdf').send(bytes);});
  app.get('/api/reports/:id/print',async(req,res)=>{const report=await service.getReport(req.actor,z.uuid().parse(req.params.id));res.type('html').send(printReport(report));});
  app.get('/api/reports/:id/csv',async(req,res)=>{const report=await service.getReport(req.actor,z.uuid().parse(req.params.id));const data={users:(await pool.query('SELECT id,name FROM users')).rows};const cell=(v:unknown)=>{let s=String(v??'');if(/^[\s]*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};const rows=[['ID','Задача','Ответственный','Цена','Категория цены','Срок','Статус','Переносов'],...report.rows.map((t:any)=>[t.id,t.title,report.analysis?.team.find((u:{id:string;name:string})=>u.id===t.assignee_id)?.name||data.users.find(u=>u.id===t.assignee_id)?.name||t.assignee_id,formatPrice(t),priceLabels[priceBand(t)],t.deadline?new Date(t.deadline).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}):'Без срока',({active:'В работе',review:'Ждёт приёмки',completed:'Завершена'} as Record<string,string>)[t.status],t.transfer_count])];res.setHeader('Content-Disposition',`attachment; filename="ruspet-${report.day}.csv"`);res.type('text/csv').send('\uFEFF'+rows.map(row=>row.map(cell).join(';')).join('\r\n'));});
@@ -626,7 +628,7 @@ export function createApp({managerPreview=false,projectDocumentsDir=resolve('.se
  app.get('/time',async(req,res)=>{
   res.setHeader('Cache-Control','private, no-store');
   const token=req.headers.cookie?.split('; ').find(value=>value.startsWith('ruspet_session='))?.slice(15);
-  const user=token?await sessionUser(token):null;
+  const user=token?await sessionUser(token,allowDemo(req)):null;
   if(!user?.root_access)return res.status(user?403:401).sendFile(resolve('server/time/locked.html'));
   await touchSession(token!,res);
   res.sendFile(resolve('server/time/plan.html'));

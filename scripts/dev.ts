@@ -1,5 +1,6 @@
 import { localDatabase } from './local-db.js';
 const pg=await localDatabase();
+if(pg)process.env.DEMO_AUTH??='true';
 const {migrate}=await import('./migrate.js');await migrate();
 const {importSource}=await import('./import-source.js');await importSource();
 const {createApp}=await import('../server/app.js');const {pool}=await import('../server/db.js');

@@ -14,6 +14,7 @@ before(async()=>{
  const current=process.env.DATABASE_URL||JSON.parse(await readFile('.local/connection.json','utf8')).url;
  adminConnection=new pg.Client({connectionString:current});await adminConnection.connect();await adminConnection.query(`CREATE DATABASE ${database}`);
  const url=new URL(current);url.pathname='/'+database;process.env.DATABASE_URL=url.toString();
+ process.env.DEMO_AUTH='true';
  db=await import('../server/db.js');await (await import('../scripts/migrate.js')).migrate();
  const fixture=await import('../scripts/seed.js');await fixture.seed();admin=fixture.demoUsers.find(u=>u.role==='admin')!;
  await db.pool.query('UPDATE users SET account_manage_access=true WHERE id=$1',[admin.id]);
@@ -109,6 +110,44 @@ test('a configured local reverse proxy keeps source allowances separate',async()
   assert.equal((await send('198.51.100.15')).status,429);
   assert.equal((await send('198.51.100.16')).status,401);
  }finally{await new Promise<void>(resolve=>proxied.close(()=>resolve()));}
+});
+
+test('only explicit local demo access can issue or use demo sessions',async()=>{
+ const originalDemo=process.env.DEMO_AUTH,originalOrigin=process.env.PUBLIC_ORIGIN;
+ const demoCookie=cookies.get('anna')!;
+ const mode=async()=>await (await request('/auth/mode')).json();
+ try{
+  assert.deepEqual(await mode(),{demo:true});
+  assert.equal((await request('/auth/me',demoCookie)).status,200);
+  delete process.env.DEMO_AUTH;
+  assert.deepEqual(await mode(),{demo:false});
+  assert.equal((await request('/demo/users')).status,403);
+  assert.equal((await request('/auth/me',demoCookie)).status,401);
+  process.env.DEMO_AUTH='tru';
+  assert.deepEqual(await mode(),{demo:false});
+  process.env.DEMO_AUTH='true';
+  process.env.PUBLIC_ORIGIN='https://panel.example';
+  assert.deepEqual(await mode(),{demo:false});
+  assert.equal((await request('/demo/login','','POST',{userId:'anna'})).status,403);
+  assert.equal((await request('/bootstrap',demoCookie)).status,401);
+  const normalCookie=await signIn('director',originalPassword);
+  assert.equal((await request('/auth/me',normalCookie)).status,200);
+  delete process.env.PUBLIC_ORIGIN;
+  const forwarded=await fetch(base+'/api/auth/mode',{headers:{'X-Forwarded-For':'198.51.100.11'}});
+  assert.deepEqual(await forwarded.json(),{demo:false});
+  const {createApp}=await import('../server/app.js');
+  const production=createApp({allowLocalDemo:false}).listen(0,'127.0.0.1');
+  await new Promise<void>(resolve=>production.once('listening',resolve));
+  try{
+   const url=`http://127.0.0.1:${(production.address() as {port:number}).port}/api`;
+   const response=await fetch(url+'/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:'anna'})});
+   assert.equal(response.status,403);
+   assert.equal((await fetch(url+'/auth/me',{headers:{Cookie:demoCookie}})).status,401);
+  }finally{await new Promise<void>(resolve=>production.close(()=>resolve()));}
+ }finally{
+  if(originalDemo===undefined)delete process.env.DEMO_AUTH;else process.env.DEMO_AUTH=originalDemo;
+  if(originalOrigin===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=originalOrigin;
+ }
 });
 
 test('personal credential change verifies the current password and keeps only the current session',async()=>{

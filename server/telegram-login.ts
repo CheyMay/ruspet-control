@@ -15,15 +15,16 @@ export const sessionIdleInterval='7 days';
 export const sessionCookieOptions=()=>({httpOnly:true,sameSite:'strict' as const,secure:!!process.env.PUBLIC_ORIGIN?.startsWith('https://'),maxAge:7*24*60*60*1000,path:'/'});
 const browserOptions=()=>({...sessionCookieOptions(),path:'/api/auth',maxAge:10*60*1000});
 export const readCookie=(req:express.Request,name:string)=>req.headers.cookie?.split(/;\s*/).find(v=>v.startsWith(name+'='))?.slice(name.length+1);
-export async function sessionUser(token:string){
+export async function sessionUser(token:string,allowDemo=false){
  return (await pool.query(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
   WHERE s.token_hash=$1 AND s.expires_at>now()
+   AND (s.auth_method<>'demo' OR $2)
    AND ((NOT u.root_access AND NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id))
     OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled))
    AND (s.auth_method<>'telegram' OR
    (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.id=s.telegram_binding_id AND b.user_id=u.id)
-   AND EXISTS(SELECT 1 FROM telegram_settings WHERE id=1 AND enabled)))`,[digest(token)])).rows[0];
+   AND EXISTS(SELECT 1 FROM telegram_settings WHERE id=1 AND enabled)))`,[digest(token),allowDemo])).rows[0];
 }
 export async function touchSession(token:string,res:express.Response){
  const result=await pool.query('UPDATE sessions SET expires_at=now()+$2::interval WHERE token_hash=$1 AND expires_at>now()',

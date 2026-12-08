@@ -32,6 +32,7 @@ before(async()=>{
  const current=process.env.DATABASE_URL||JSON.parse(await readFile('.local/connection.json','utf8')).url;
  adminConnection=new pg.Client({connectionString:current});await adminConnection.connect();await adminConnection.query(`CREATE DATABASE ${database}`);
  const url=new URL(current);url.pathname='/'+database;process.env.DATABASE_URL=url.toString();
+ process.env.DEMO_AUTH='true';
  db=await import('../server/db.js');service=await import('../server/service.js');
  await (await import('../scripts/migrate.js')).migrate();const fixture=await import('../scripts/seed.js');users=fixture.demoUsers;await fixture.seed();
  const {createApp}=await import('../server/app.js');server=createApp().listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
