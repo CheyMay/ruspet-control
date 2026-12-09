@@ -1,3 +1,5 @@
+import {captureOwnerPetDay} from './owner-pet-days.js';
+import {accountUserId} from '../shared/work-user.js';
 import {scheduleClientRequestChecks} from './client-request-checks.js';
 import {pool,transaction} from './db.js';
 import {assert} from './domain.js';
@@ -31,6 +33,9 @@ export async function tick(now=new Date()){
   if(!actor)return;
   const batch=async(kinds:string[],slot:string)=>{const ids:string[]=[];for(const kind of kinds)ids.push((await makeReport(actor,kind,slot,now)).id);return ids;};
   const jobs:{key:string;run:()=>Promise<string[]>}[]=[];
+  if(actor.root_access&&workday&&hhmm>='09:00'&&hhmm<'12:00'&&hhmm<cfg.evening)jobs.push({
+   key:`owner-pet:morning:${day}`,run:async()=>{await captureOwnerPetDay(actor.id,accountUserId(actor),now,cfg.evening);return [];}
+  });
   if(weekday===1&&hhmm>=cfg.morning)jobs.push({key:`weekly-deadline-watch:${day}`,run:async()=>{await sendMondayTaskReview(now);return [];}});
   if(workday&&hhmm>=cfg.morning)jobs.push({key:`reports-v5:morning:${day}`,run:()=>batch(['snapshot'],'scheduled-morning')});
   if(workday&&hhmm>=cfg.morning&&hhmm<'12:00')jobs.push({key:`management:morning:${day}`,run:async()=>{

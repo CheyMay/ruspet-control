@@ -1,5 +1,6 @@
+import {ownerPetDaily} from './owner-pet-days.js';
 import { businessDay } from '../shared/queues.js';
-import { petAchievements, type OwnerPetProgress } from '../shared/owner-pet.js';
+import { petAchievements, type OwnerPetProgress, type PetReminder } from '../shared/owner-pet.js';
 import type { Task } from '../shared/types.js';
 import type { Db } from './db.js';
 
@@ -22,16 +23,17 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
       b.state->>'deadline' AS deadline, b.state->>'assignment_epoch' AS assignment_epoch
     FROM task_events e
     CROSS JOIN LATERAL (SELECT e.data->'before' AS state) b
-    WHERE e.actor_id=ANY($1) AND e.task_id IS NOT NULL
+    WHERE e.actor_id=ANY($1) AND e.task_id IS NOT NULL AND e.created_at<=$2
       AND e.kind IN ('review_submitted', 'task_completed', 'review_returned')
       AND NOT EXISTS (SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
-    ORDER BY e.created_at, e.id`, [identities]);
+    ORDER BY e.created_at, e.id`, [identities,now.toISOString()]);
 
   const day = businessDay(now);
   const completed = new Map<string, string>();
   const inTime = new Map<string, string>();
   const reviewed = new Map<string, string>();
   const doneToday = new Set<string>();
+  const lateCompletedToday=new Set<string>();
 
   for (const action of activity) {
     if (identities.includes(action.assignee_id) && action.status === 'active' && action.kind !== 'review_returned') {
@@ -41,6 +43,7 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
       }
       if (businessDay(action.created_at) === day) {
         doneToday.add(JSON.stringify([action.task_id, Number(action.assignment_epoch ?? 1)]));
+        if(action.deadline&&Date.parse(action.created_at)>Date.parse(action.deadline))lateCompletedToday.add(action.task_id);
       }
     } else if (identities.includes(action.creator_id) && !identities.includes(action.assignee_id) && action.status === 'review'
       && action.kind !== 'review_submitted' && !reviewed.has(action.task_id)) {
@@ -58,24 +61,49 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
   const plans = new Map(personalPlans.map(plan => [plan.task_id, plan.planned_at]));
   const plan: OwnerPetProgress['plan'] = [];
   for (const task of ownTasks.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||a.id.localeCompare(b.id))) {
-    const at = plans.get(task.id) ?? task.planned_end;
+    const at = task.fixed_start ?? plans.get(task.id) ?? task.planned_end;
     if (!at || businessDay(at) !== day) continue;
 
-    const done = task.status !== 'active' && doneToday.has(JSON.stringify([task.id, task.assignment_epoch ?? 1]));
+    const done = (task.status==='review'||task.status==='completed') && doneToday.has(JSON.stringify([task.id, task.assignment_epoch ?? 1]));
     if (task.status === 'active' || done) plan.push({ id: task.id, title: task.title, done });
   }
 
+  const [{rows:[time]}, {rows:alerts}]=await Promise.all([
+    db.query<{logged:boolean;remind:boolean}>(`SELECT
+      EXISTS(SELECT 1 FROM owner_time_days WHERE user_id=$1 AND work_date=$2 AND worked_minutes IS NOT NULL) AS logged,
+      coalesce((SELECT reminders FROM owner_time_preferences WHERE user_id=$1),true) AS remind`,[userId,day]),
+    db.query<{id:string;body:string;task_id:string|null}>(`SELECT a.id,a.body,a.task_id
+      FROM task_alerts a LEFT JOIN tasks t ON t.id=a.task_id
+      WHERE a.recipient_id=ANY($1) AND a.kind='task' AND a.personal_plan_epoch IS NULL
+       AND a.canceled_at IS NULL AND a.acknowledged_at IS NULL AND a.due_at<=$2 AND a.expires_at>$2
+       AND (a.task_id IS NULL OR a.task_id=ANY($3) AND t.status IN ('active','review'))
+      ORDER BY a.due_at DESC,a.id LIMIT 6`,[identities,now.toISOString(),tasks.filter(task=>!task.workspace_read_only).map(task=>task.id)])
+  ]);
+  const reminders:PetReminder[]=alerts.map(alert=>({id:'reminder:'+alert.id,text:alert.body,taskId:alert.task_id??undefined,kind:'reminder'}));
+  if(time.remind&&!time.logged&&new Date(+now+3*3600000).getUTCHours()>=21)
+    reminders.push({id:'hours:'+day,text:'Запиши, сколько времени отработал сегодня.',to:'time',kind:'clock'});
+  const {daily,streakBadge,pointBadge}=await ownerPetDaily(db,userId,now,time.logged);
   const progress = (actions: Map<string, string>, target: number) => ({
     count: Math.min(actions.size, target),
     earnedAt: [...actions.values()][target - 1] ?? null,
   });
   return {
-    day, plan,
+    day, plan, daily, reminders, lateCompletedToday:lateCompletedToday.size,
     achievements: {
       firstTask: progress(completed, petAchievements.firstTask.target),
       onTime: progress(inTime, petAchievements.onTime.target),
       reviewer: progress(reviewed, petAchievements.reviewer.target),
       tenTasks: progress(completed, petAchievements.tenTasks.target),
+      fiftyTasks: progress(completed, petAchievements.fiftyTasks.target),
+      twentyOnTime: progress(inTime, petAchievements.twentyOnTime.target),
+      tenReviews: progress(reviewed, petAchievements.tenReviews.target),
+      overdueStreak3: streakBadge('overdue',3),
+      overdueStreak7: streakBadge('overdue',7),
+      dailyStreak3: streakBadge('full',3),
+      dailyStreak7: streakBadge('full',7),
+      dailyStreak14: streakBadge('full',14),
+      points100: pointBadge(100),
+      points500: pointBadge(500),
     },
   };
 }

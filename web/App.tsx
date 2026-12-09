@@ -43,7 +43,7 @@ import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingsButton} from './Meetings.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {OwnerPanel} from './OwnerPanel.js';
-import {OwnerPet,petPictureInPicture} from './OwnerPet.js';
+import {OwnerPet} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
 import {ImportantNotices,NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {syncDeviceNotifications} from './DeviceNotifications.js';
@@ -378,8 +378,7 @@ export function App(){
   if(!data)return;
   let polling=false;
   const refreshVisible=()=>{
-   const floating=data.user.root_access&&petPictureInPicture()?.window;
-   if((document.visibilityState!=='visible'&&!floating)||polling||writeRunning.current||!navigator.onLine)return;
+   if(document.visibilityState!=='visible'||polling||writeRunning.current||!navigator.onLine)return;
    polling=true;
    void refresh().catch(()=>{}).finally(()=>{polling=false;});
   };
@@ -594,7 +593,7 @@ export function App(){
  const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'&&data.user.root_access?data.pet:undefined;
  if(mobileView){
   return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
-   {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} obstructed={commandOpen}
+   {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):openCommandPage(area)}/>}
    {commandPanel}</TaskNumbers>;

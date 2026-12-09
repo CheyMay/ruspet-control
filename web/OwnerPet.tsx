@@ -1,269 +1,248 @@
-import { ArrowUpRight, Bell, CalendarDays, Check, Clock3, PictureInPicture2, Trophy, X } from 'lucide-react';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { createPortal } from 'react-dom';
-import { petAchievements, type OwnerPetProgress, type PetAchievement } from '../shared/owner-pet.js';
-import type { Notification } from '../shared/types.js';
-import type { WorkTask } from '../shared/work-queue.js';
+import {ArrowUpRight,Bell,CalendarDays,Check,Clock3,Flame,Trophy,X} from 'lucide-react';
+import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import {petAchievements,petDailyGoals,type OwnerPetProgress,type PetAchievement} from '../shared/owner-pet.js';
+import type {Notification} from '../shared/types.js';
+import type {WorkTask} from '../shared/work-queue.js';
 import bottle from './assets/pet-bottle.png';
-import petStyles from './owner-pet.css?inline';
 import './owner-pet.css';
 
-type PictureInPicture = {
-  window: Window | null;
-  requestWindow(options: { width: number; height: number }): Promise<Window>;
+type Mood='idle'|'rest'|'progress'|'goal'|'achievement'|'notice'|'important'|'overdue'|'missed'|'reminder';
+type Reaction={
+  id:string;
+  mood:Exclude<Mood,'idle'|'rest'>;
+  text:string;
+  taskId?:string;
+  tab?:WorkTask['tab'];
+  destination?:'notifications'|'overdue'|'calendar'|'time';
+};
+type Props={
+  progress:OwnerPetProgress;
+  notices:Notification[];
+  overdue:WorkTask[];
+  home:boolean;
+  mobile?:boolean;
+  obstructed?:boolean;
+  openTask:(id:string,tab?:WorkTask['tab'])=>void;
+  openPage:(page:'overview'|'calendar'|'notifications'|'overdue')=>void;
 };
 
-export function petPictureInPicture() {
-  return (window as Window & { documentPictureInPicture?: PictureInPicture }).documentPictureInPicture;
+const achievementKeys=Object.keys(petAchievements) as PetAchievement[];
+const badgeDate=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'medium'});
+const clock=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
+const visibleNotice=(item:Notification)=>!item.read_at&&!item.push_invitation&&Date.now()-Date.parse(item.created_at)<=86400000;
+const lateId=({task}:WorkTask)=>task.id+':'+task.deadline;
+const brief=(text:string)=>text.trim().replace(/\s+/gu,' ').replace(/^(.{165})[^]*$/u,'$1…');
+const priority:Record<Reaction['mood'],number>={important:0,missed:1,reminder:2,overdue:3,goal:4,achievement:5,notice:6,progress:7};
+const lifecycle=(day:string)=>'ruspet-pet:'+day;
+
+function seenMessages(day:string){
+  try{return new Set<string>(JSON.parse(sessionStorage.getItem(lifecycle(day))||'[]'));}
+  catch{return new Set<string>();}
 }
 
-type Mood = 'idle' | 'progress' | 'goal' | 'achievement' | 'notice' | 'important' | 'overdue';
-type Reaction = {
-  id: string;
-  mood: Exclude<Mood, 'idle'>;
-  text: string;
-  taskId?: string;
-  tab?: WorkTask['tab'];
-  destination?: 'notifications' | 'overdue';
-};
-type Props = {
-  progress: OwnerPetProgress;
-  notices: Notification[];
-  overdue: WorkTask[];
-  home: boolean;
-  obstructed?: boolean;
-  openTask: (id: string, tab?: WorkTask['tab']) => void;
-  openPage: (page: 'overview' | 'calendar' | 'notifications' | 'overdue') => void;
-};
-
-const achievementKeys = Object.keys(petAchievements) as PetAchievement[];
-const badgeDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'medium' });
-const noticeIds = (notices: Notification[]) => new Set(notices.map(item => item.id));
-const lateId = ({ task }: WorkTask) => JSON.stringify([task.id, task.deadline]);
-
-function Bottle({ fill, mood }: { fill: number; mood: Mood }) {
+function Bottle({fill,mood,animationId}:{fill:number;mood:Mood;animationId:string}){
   return <span className="pet-bottle-stage" aria-hidden="true">
-    <span className="pet-bottle" data-mood={mood} style={{ '--pet-fill': (6 + fill * 60) + '%' } as CSSProperties}>
-      <span className="pet-bottle-interior">
-        <span className="pet-bottle-water">
-          <i /><i /><i />
-        </span>
-      </span>
-      <img src={bottle} alt="" draggable={false} width="32" height="48" />
-      <span className="pet-bottle-eyes" />
-      <span className="pet-bottle-signal"><i /><i /><i /></span>
+    <span className="pet-bottle" key={animationId} data-mood={mood} style={{'--pet-fill':(6+fill*60)+'%'} as CSSProperties}>
+      <span className="pet-bottle-interior"><span className="pet-bottle-water"><i/><i/><i/></span></span>
+      <img src={bottle} alt="" draggable={false} width="32" height="48"/>
+      <span className="pet-bottle-eyes"/><span className="pet-bottle-mouth"/>
+      <span className="pet-bottle-signal"><i/><i/><i/></span>
     </span>
   </span>;
 }
 
-function noticeReaction(notice: Notification): Reaction {
-  const body = notice.body.trim().replace(/\s+/gu, ' ');
-  const text = body.length <= 135 ? body : body.slice(0, 132).trimEnd() + '…';
-  return {
-    id: notice.id, mood: notice.important ? 'important' : 'notice', text,
-    taskId: notice.task_id ?? undefined, destination: 'notifications',
-  };
+function noticeReaction(notice:Notification):Reaction{
+  return {id:notice.id,mood:notice.important?'important':'notice',text:brief(notice.body),
+    taskId:notice.task_id??undefined,destination:'notifications'};
 }
 
-function overdueReaction(overdue: WorkTask[]): Reaction {
-  const first = overdue[0];
-  const single = overdue.length === 1;
-  return {
-    id: lateId(first), mood: 'overdue',
-    text: single ? 'Крайний срок прошёл. Посмотрим задачу?' : `Просрочено задач: ${overdue.length}. Посмотрим список?`,
-    ...(single ? { taskId: first.task.id, tab: first.tab } : { destination: 'overdue' }),
-  };
+function overdueReaction(open:WorkTask[],day:string):Reaction{
+  const first=open[0];
+  const single=open.length===1;
+  return {id:'late:'+day+':'+open.map(lateId).join('|'),mood:'overdue',
+    text:single?'Просрочена задача «'+brief(first.task.title)+'».':`Просрочено задач: ${open.length}.`,
+    ...(single?{taskId:first.task.id,tab:first.tab}:{destination:'overdue'})};
 }
 
-export function OwnerPet({ progress, notices, overdue, home, obstructed, openTask, openPage }: Props) {
-  const completed = progress.plan.filter(task => task.done).length;
-  const total = progress.plan.length;
-  const remaining = total - completed;
-  const fill = total ? completed / total : 0;
-  const earned = achievementKeys.filter(key => progress.achievements[key].earnedAt);
-  const next = progress.plan.find(task => !task.done);
-  const [reactions, setReactions] = useState<Reaction[]>([]);
-  const [dismissedNotice, setDismissedNotice] = useState<string>();
-  const [floatWindow, setFloatWindow] = useState<Window | null>(null);
-  const [floatError, setFloatError] = useState('');
-  const floatRef = useRef<Window | null>(null);
-  const mounted = useRef(false);
-  const opening = useRef(false);
-  const previous = useRef({
-    day: progress.day, completed, earned,
-    notices: noticeIds(notices), overdue: new Set(overdue.map(lateId)),
+export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTask,openPage}:Props){
+  const [reactions,setReactions]=useState<Reaction[]>([]);
+  const [rest,setRest]=useState(0);
+  const [initialMessages]=useState(()=>({day:progress.day,seen:seenMessages(progress.day)}));
+  const recent=useRef(initialMessages);
+  const lastActivity=useRef(Date.now());
+  const nudged=useRef(false);
+  const presented=useRef(false);
+  const completed=progress.plan.filter(task=>task.done).length;
+  const total=progress.plan.length;
+  const remaining=total-completed;
+  const next=progress.plan.find(task=>!task.done);
+  const achieved=achievementKeys.filter(key=>progress.achievements[key]?.earnedAt);
+  const late=overdue.filter(({task})=>task.status==='active');
+  const lateGoal=progress.daily?.goals.find(goal=>goal.id==='overdue');
+  const planGoal=progress.daily?.goals.find(goal=>goal.id==='plan');
+  const dailyMissed=[planGoal,lateGoal].filter(goal=>goal?.state==='missed').map(goal=>goal!.id);
+  const previous=useRef({
+    day:progress.day,completed,achieved,lateGoal:lateGoal?.state,missed:dailyMissed,lateCompleted:progress.lateCompletedToday??0,
+    notices:new Set(notices.map(item=>item.id)),late:new Set(late.map(lateId)),
   });
+  const upcomingReminders:Reaction[]=(progress.reminders??[]).map(reminder=>({
+    id:reminder.id,text:brief(reminder.text),mood:'reminder',taskId:reminder.taskId,destination:reminder.to,
+  }));
+  const current=reactions[0];
+  const live=useRef({late,next,notices,upcomingReminders,day:progress.day,obstructed,current});
+  live.current={late,next,notices,upcomingReminders,day:progress.day,obstructed,current};
 
-  const important = notices.find(item => item.important && !item.read_at && !item.push_invitation);
-  const reaction = reactions[0];
-  const reminder = important ? noticeReaction(important) : overdue.length ? overdueReaction(overdue) : undefined;
-  const message = reaction ?? (reminder?.id !== dismissedNotice ? reminder : undefined);
-  const mood = reaction?.mood ?? 'idle';
+  function queue(events:Reaction[]){
+    const seen=recent.current.seen;
+    const fresh=events.filter(event=>{
+      if(seen.has(event.id)||!event.text)return false;
+      seen.add(event.id);
+      return true;
+    });
+    if(!fresh.length)return;
+    try{sessionStorage.setItem(lifecycle(recent.current.day),JSON.stringify([...seen].slice(-150)));}catch{}
+    setReactions(old=>[
+      ...old.slice(0,1),
+      ...[...old.slice(1),...fresh].sort((a,b)=>priority[a.mood]-priority[b.mood]).slice(0,7),
+    ]);
+  }
 
-  useEffect(() => {
-    const before = previous.current;
-    const incoming = notices.filter(item => !item.read_at && !item.push_invitation && !before.notices.has(item.id));
-    const importantNotice = incoming.find(item => item.important);
-    const ordinaryNotice = incoming.find(item => !item.important);
-    const newBadge = earned.find(key => !before.earned.includes(key));
-    const sameDay = before.day === progress.day;
-    const didWork = sameDay && completed > before.completed;
-    const finished = didWork && completed === total && before.completed < total;
-    const newLate = overdue.some(item => !before.overdue.has(lateId(item)));
-    previous.current = { day: progress.day, completed, earned, notices: noticeIds(notices), overdue: new Set(overdue.map(lateId)) };
-
-    const events: Reaction[] = [];
-    if (importantNotice) events.push(noticeReaction(importantNotice));
-    if (newBadge) events.push({ id: 'badge-' + newBadge, mood: 'achievement', text: 'Ачивка «' + petAchievements[newBadge].title + '» получена!' });
-    if (finished) events.push({ id: 'goal-' + progress.day, mood: 'goal', text: 'Весь план на сегодня выполнен!' });
-    if (newLate) events.push(overdueReaction(overdue));
-    if (ordinaryNotice) events.push(noticeReaction(ordinaryNotice));
-    if (didWork && !finished && !newBadge) {
-      events.push({ id: 'progress-' + progress.day + '-' + completed, mood: 'progress',
-        text: remaining === 1 ? 'Осталась одна задача до цели!' : `По плану готово ${completed} из ${total}. Продолжаем!` });
-    }
-    if (events.length) setReactions(current => [...current, ...events].slice(0, 8));
-  }, [completed, total, remaining, progress, notices, overdue]);
-
-  useEffect(() => {
-    if (!reaction) return;
-    const timer = window.setTimeout(() => setReactions(current => current.slice(1)), reaction.mood === 'important' ? 10000 : 5500);
-    return () => window.clearTimeout(timer);
-  }, [reaction]);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      floatRef.current?.close();
+  useEffect(()=>{
+    const update=()=>{lastActivity.current=Date.now();nudged.current=false;};
+    const pauseOnReturn=()=>{if(document.visibilityState==='visible')update();};
+    window.addEventListener('pointerdown',update,{passive:true});
+    window.addEventListener('keydown',update);
+    document.addEventListener('visibilitychange',pauseOnReturn);
+    const timer=window.setInterval(()=>{
+      const latest=live.current;
+      if(document.visibilityState!=='visible'||latest.obstructed||latest.current)return;
+      setRest(Date.now());
+      if(Date.now()-lastActivity.current<300000||nudged.current)return;
+      const important=latest.notices.find(item=>item.important&&visibleNotice(item));
+      const pending=latest.upcomingReminders.find(item=>!recent.current.seen.has(item.id));
+      const reminder=important&&!recent.current.seen.has(important.id)?noticeReaction(important):pending;
+      if(reminder)queue([reminder]);
+      else if(latest.late.length)queue([{...overdueReaction(latest.late,latest.day),id:'idle-overdue:'+latest.day+':'+latest.late[0].task.id}]);
+      else if(latest.next)queue([{id:'idle-plan:'+latest.day+':'+latest.next.id,mood:'reminder',
+        text:'На сегодня ещё «'+brief(latest.next.title)+'».',taskId:latest.next.id}]);
+      nudged.current=true;
+    },60000);
+    return()=>{
+      window.clearInterval(timer);
+      window.removeEventListener('pointerdown',update);
+      window.removeEventListener('keydown',update);
+      document.removeEventListener('visibilitychange',pauseOnReturn);
     };
-  }, []);
+  },[]);
 
-  async function toggleFloating() {
-    const api = petPictureInPicture();
-    if (!api || opening.current) return;
-    if (floatRef.current && !floatRef.current.closed) {
-      floatRef.current.close();
-      return;
+  useEffect(()=>{
+    const before=previous.current;
+    const first=!presented.current;
+    const sameDay=before.day===progress.day;
+    presented.current=true;
+    if(!sameDay){
+      recent.current={day:progress.day,seen:seenMessages(progress.day)};
+      setReactions([]);
     }
-    opening.current = true;
-    setFloatError('');
-    try {
-      const popup = await api.requestWindow({ width: 350, height: 190 });
-      if (!mounted.current) {
-        popup.close();
-        return;
-      }
-      popup.document.title = 'Питомец РУСПЭТ';
-      popup.document.documentElement.lang = 'ru';
-      popup.document.body.className = 'owner-pet-window';
-      const css = popup.document.createElement('style');
-      css.textContent = petStyles;
-      popup.document.head.append(css);
-      floatRef.current = popup;
-      popup.addEventListener('pagehide', () => {
-        if (floatRef.current === popup) {
-          floatRef.current = null;
-          if (mounted.current) setFloatWindow(null);
-        }
-      }, { once: true });
-      setFloatWindow(popup);
-    } catch {
-      if (mounted.current) setFloatError('Не удалось открыть плавающее окно. Попробуйте ещё раз.');
-    } finally {
-      opening.current = false;
-    }
-  }
+    const incoming=notices.filter(item=>visibleNotice(item)&&(first?item.important:!before.notices.has(item.id)));
+    const newBadge=achieved.find(key=>!before.achieved.includes(key));
+    const didWork=sameDay&&completed>before.completed;
+    const finished=didWork&&completed===total;
+    const newLate=late.some(item=>!before.late.has(lateId(item)));
+    const missed=dailyMissed.some(key=>!sameDay||!before.missed.includes(key))||first&&dailyMissed.length>0;
+    const cleared=sameDay&&lateGoal?.state==='done'&&before.lateGoal!=='done';
+    const clearedLate=sameDay&&before.late.size>0&&!late.length&&(progress.lateCompletedToday??0)>before.lateCompleted;
+    previous.current={day:progress.day,completed,achieved,lateGoal:lateGoal?.state,missed:dailyMissed,lateCompleted:progress.lateCompletedToday??0,
+      notices:new Set(notices.map(item=>item.id)),late:new Set(late.map(lateId))};
 
-  function showInPanel(action: () => void) {
-    if (floatRef.current) window.focus();
-    action();
-  }
+    const events=[...incoming.slice(0,3).map(noticeReaction),...upcomingReminders.slice(0,3)];
+    if(missed)events.push({id:'missed:'+progress.day+':'+dailyMissed.join(','),mood:'missed',
+      text:lateGoal?.state==='missed'?'Утренние просрочки остались после '+clock.format(new Date(progress.daily.cutoff!))+' МСК.':
+        'Утренний план остался незакрытым после '+clock.format(new Date(progress.daily.cutoff!))+' МСК.',
+      destination:lateGoal?.state==='missed'?'overdue':'calendar'});
+    if(newLate)events.push(overdueReaction(late,progress.day));
+    if(newBadge)events.push({id:'badge:'+newBadge,mood:'achievement',text:'Ачивка «'+petAchievements[newBadge].title+'» получена!'});
+    if(cleared||clearedLate)events.push({id:'clear:'+progress.day,mood:'goal',text:cleared?'Утренние просрочки разобраны к контрольному времени!':'Все текущие просрочки разобраны!'});
+    if(finished)events.push({id:'goal:'+progress.day,mood:'goal',text:'Весь план на сегодня выполнен!'});
+    else if(didWork&&!newBadge)events.push({id:'progress:'+progress.day+':'+completed,mood:'progress',
+      text:remaining===1?'До выполнения плана осталась одна задача.':`По плану готово ${completed} из ${total}. Осталось ${remaining}.`});
+    queue(events.sort((a,b)=>priority[a.mood]-priority[b.mood]));
+  },[progress,notices,overdue]);
 
-  function dismissMessage() {
-    if (reaction) setReactions(current => current.slice(1));
-    if (message?.mood === 'important' || message?.mood === 'overdue') setDismissedNotice(message.id);
-  }
+  useEffect(()=>{
+    if(!current||obstructed)return;
+    const timer=window.setTimeout(()=>setReactions(items=>items.slice(1)),current.mood==='important'?10000:7000);
+    return()=>window.clearTimeout(timer);
+  },[current,obstructed]);
 
-  const statusText = total === 0 ? 'План на сегодня пока пуст' : remaining === 0 ? 'Цель на сегодня выполнена' : `Ещё ${remaining} до цели`;
-  const meter = total > 0 && <progress className="pet-meter" value={completed} max={total} aria-label="Личный план на сегодня" />;
-  const badgeLabel = `Ачивки · ${earned.length} из ${achievementKeys.length}`;
-  const openNext = () => {
-    if (next) openTask(next.id);
-  };
-  const caption = message && <div className="pet-message" data-mood={message.mood} role="status">
-    {message.mood === 'overdue' ? <Clock3 size={15} aria-hidden="true" /> :
-      message.mood === 'achievement' || message.mood === 'goal' ? <Trophy size={15} aria-hidden="true" /> :
-        message.mood === 'progress' ? <Check size={15} aria-hidden="true" /> : <Bell size={15} aria-hidden="true" />}
-    <p>{message.text}</p>
-    {(message.taskId || message.destination) && <button className="pet-link" type="button" onClick={() => showInPanel(() => {
-      if (message.taskId) openTask(message.taskId, message.tab);
-      else if (message.destination) openPage(message.destination);
-    })}>Открыть <ArrowUpRight size={13} aria-hidden="true" /></button>}
-    <button className="pet-icon" type="button" aria-label="Скрыть сообщение питомца" onClick={dismissMessage}><X size={15} /></button>
+  const statusText=total===0?'План на сегодня пока пуст':remaining===0?'План на сегодня выполнен':`Осталось по плану ${remaining}`;
+  const mascot=<Bottle fill={total?completed/total:0} mood={current?.mood??(Date.now()-rest<1700?'rest':'idle')} animationId={current?.id??'rest:'+rest}/>;
+  const caption=current&&<div className="pet-message" data-mood={current.mood} role="status">
+    {current.mood==='overdue'||current.mood==='missed'||current.mood==='reminder'?<Clock3 size={15}/>:
+      current.mood==='achievement'||current.mood==='goal'?<Trophy size={15}/>:current.mood==='progress'?<Check size={15}/>:<Bell size={15}/>}
+    <p>{current.text}</p>
+    {current.destination==='time'?<a className="pet-link" href="/time">Записать часы <ArrowUpRight size={13}/></a>:
+      (current.taskId||current.destination)&&<button className="pet-link" type="button" onClick={()=>{
+        if(current.taskId)openTask(current.taskId,current.tab);
+        else if(current.destination&&current.destination!=='time')openPage(current.destination);
+      }}>Открыть <ArrowUpRight size={13}/></button>}
+    <button className="pet-icon" type="button" aria-label="Скрыть сообщение питомца" onClick={()=>setReactions(items=>items.slice(1))}><X size={15}/></button>
   </div>;
-  const mini = <div className="pet-mini-content">
-    <Bottle fill={fill} mood={mood} />
-    <div>
-      <strong>{total ? `${completed} из ${total}` : 'План на сегодня'}</strong>
-      <p>{total ? statusText : 'Пока без задач'}</p>
-      {meter}
-      <button type="button" className="pet-link" onClick={() => showInPanel(() => openPage('overview'))}>В панель <ArrowUpRight size={13} aria-hidden="true" /></button>
-    </div>
-  </div>;
+  if(!home)return obstructed?null:<aside className="pet-corner" data-mobile={mobile||undefined} aria-label="Питомец">
+    {caption}
+    <button type="button" className="pet-corner-button" title={statusText} onClick={()=>openPage('overview')}>
+      {mascot}
+      <span>{total?`${completed}/${total}`:'Мой план'}</span>
+    </button>
+  </aside>;
 
-  return <>
-    {home && <section className="panel owner-pet" aria-label="Личный прогресс">
-      <div className="pet-main">
-        <div className="pet-scene">
-          <Bottle fill={fill} mood={mood} />
+  const daily=progress.daily;
+  return <section className="panel owner-pet" aria-label="Личный прогресс">
+    <div className="pet-main">
+      <div className="pet-scene">{mascot}</div>
+      <div className="pet-plan">
+        <h2>План на сегодня</h2>
+        <div className="pet-progress">
+          {total>0&&<strong>{completed} <small>из {total}</small></strong>}
+          <span>{statusText}</span>
         </div>
-        <div className="pet-plan">
-          <div className="pet-title">
-            <h2>План на сегодня</h2>
-            {petPictureInPicture() && <button type="button" className="pet-link" onClick={() => void toggleFloating()}>
-              <PictureInPicture2 size={16} aria-hidden="true" />{floatWindow ? 'Закрыть окно' : 'Поверх окон'}
-            </button>}
-          </div>
-          <div className="pet-progress">
-            {total > 0 && <strong>{completed} <small>из {total}</small></strong>}
-            <span>{statusText}</span>
-          </div>
-          {meter}
-          <div className="pet-actions">
-            {remaining > 0 && <button className="pet-link pet-next" type="button" onClick={openNext} title={next?.title}>
-              <span>{next?.title}</span> <ArrowUpRight size={14} aria-hidden="true" />
-            </button>}
-            <button type="button" className="pet-link" onClick={() => openPage('calendar')}>
-              <CalendarDays size={15} aria-hidden="true" />{total ? 'Календарь' : 'Запланировать задачи'}
-            </button>
-          </div>
-          {floatError && <p className="pet-error" role="status">{floatError}</p>}
-          {caption}
+        {total>0&&<progress className="pet-meter" value={completed} max={total} aria-label="Личный план на сегодня"/>}
+        <div className="pet-actions">
+          {next&&<button className="pet-link pet-next" type="button" onClick={()=>openTask(next.id)} title={next.title}>
+            <span>{next.title}</span><ArrowUpRight size={14}/>
+          </button>}
+          <button type="button" className="pet-link" onClick={()=>openPage('calendar')}>
+            <CalendarDays size={15}/>{total?'Календарь':'Запланировать задачи'}
+          </button>
         </div>
+        {caption}
       </div>
-      <details className="pet-achievements">
-        <summary><Trophy size={16} aria-hidden="true" />{badgeLabel}</summary>
-        <ul>{achievementKeys.map(key => {
-          const item = petAchievements[key], info = progress.achievements[key];
-          return <li key={key} data-earned={!!info.earnedAt}>
-            <span className="pet-medal">{info.earnedAt ? <Check size={16} /> : <Trophy size={16} />}</span>
-            <div><h3>{item.title}</h3><p>{item.description}</p></div>
-            <small>{info.earnedAt ? badgeDate.format(new Date(info.earnedAt)) : `${info.count} из ${item.target}`}</small>
-          </li>;
-        })}</ul>
-      </details>
+    </div>
+    {daily&&<section className="pet-daily" aria-label="Дневные цели и серии">
+      <div className="pet-title"><h3>Дневные цели</h3><span><strong>{daily.score}</strong> баллов{daily.scoreToday>0&&` · +${daily.scoreToday} сегодня`}</span></div>
+      <div className="pet-streaks">
+        <span><Flame size={15}/> Все цели <strong>{daily.fullStreak}</strong> · рекорд {daily.bestFull}</span>
+        <span><Flame size={15}/> Утренние просрочки <strong>{daily.overdueStreak}</strong> · рекорд {daily.bestOverdue}</span>
+      </div>
+      {daily.cutoff&&<p className="pet-cutoff">Сдача и завершение задач из утреннего списка засчитываются до {clock.format(new Date(daily.cutoff))} МСК.</p>}
+      <ul className="pet-daily-list">
+        {daily.goals.map(goal=><li key={goal.id} data-state={goal.state}>
+          <span>{goal.id==='hours'?<a className="pet-link" href="/time">{petDailyGoals[goal.id]}</a>:petDailyGoals[goal.id]}</span>
+          <small>{goal.state==='skipped'?'В утреннем списке пусто':`${goal.count}/${goal.target}${goal.state==='missed'?' · время вышло':goal.state==='done'?' · готово':''}`}</small>
+        </li>)}
+      </ul>
+      {daily.cutoff&&<p className="pet-cutoff">Дневная цель даёт 10 баллов, полный день — ещё 20. Выходные сохраняют серию.</p>}
     </section>}
-    {!home && !obstructed && !floatWindow && <aside className="pet-corner" aria-label="Питомец">
-      {caption}
-      <button type="button" className="pet-corner-button" title={statusText} onClick={() => openPage('overview')}>
-        <Bottle fill={fill} mood={mood} />
-        <span>{total ? `${completed}/${total}` : 'Мой план'}</span>
-      </button>
-    </aside>}
-    {floatWindow && !floatWindow.closed && createPortal(<aside className="pet-floating" aria-label="Питомец">
-      {mini}
-      {caption}
-    </aside>, floatWindow.document.body)}
-  </>;
+    <details className="pet-achievements">
+      <summary><Trophy size={16}/> Достижения · {achieved.length} из {achievementKeys.length}</summary>
+      <ul>{achievementKeys.map(key=>{
+        const item=petAchievements[key],info=progress.achievements[key];
+        return <li key={key} data-earned={!!info?.earnedAt}>
+          <span className="pet-medal">{info?.earnedAt?<Check size={16}/>:<Trophy size={16}/>}</span>
+          <div><h3>{item.title}</h3><p>{item.description}</p></div>
+          <small>{info?.earnedAt?badgeDate.format(new Date(info.earnedAt)):`${info?.count??0} из ${item.target}`}</small>
+        </li>;
+      })}</ul>
+    </details>
+  </section>;
 }

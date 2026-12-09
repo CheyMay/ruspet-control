@@ -227,3 +227,59 @@ test('only root receives pet progress and can plan their own tasks without an ac
  assert.equal(Object.hasOwn(staffWorkspace,'pet'),false);
  assert.equal(Object.hasOwn(preview,'pet'),false);
 });
+
+test('pet streaks use distinct captured workdays, the evening cutoff and unretracted results',async()=>{
+ const {captureOwnerPetDay,ownerPetDaily}=await import('../server/owner-pet-days.js');
+ const workdays=['2026-03-06','2026-03-09','2026-03-10','2026-03-11'];
+ const eventIds:string[]=[];
+ for(const [index,day] of workdays.entries()){
+  const taskId='streak-task-'+index;
+  const task=(await db.pool.query<Task>(`INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,deadline,status,priority,code)
+   VALUES($1,$1,'','',$2,$2,$3,'active','normal','') RETURNING *`,[taskId,owner.id,day+'T08:30:00+03:00'])).rows[0];
+  const morning=new Date(day+'T09:00:00+03:00');
+  await captureOwnerPetDay(owner.id,owner.id,morning,'18:00');
+  // A later reload must not replace the target with the completed state.
+  await db.pool.query("UPDATE tasks SET status='completed' WHERE id=$1",[taskId]);
+  await captureOwnerPetDay(owner.id,owner.id,new Date(day+'T10:00:00+03:00'),'18:30');
+  await db.pool.query('INSERT INTO owner_time_days(user_id,work_date,worked_minutes) VALUES($1,$2,480) ON CONFLICT(user_id,work_date) DO UPDATE SET worked_minutes=480',[owner.id,day]);
+  const eventId=randomUUID();eventIds.push(eventId);
+  await db.pool.query(`INSERT INTO task_events(id,task_id,actor_id,kind,message,data,created_at)
+   VALUES($1,$2,$3,'task_completed','Фикстура',$4,$5)`,
+   [eventId,taskId,owner.id,{before:task,after:{...task,status:'completed'}},day+(index===3?'T18:05:00+03:00':'T16:30:00+03:00')]);
+ }
+ const qualified=await ownerPetDaily(db.pool,owner.id,new Date('2026-03-10T19:00:00+03:00'),true);
+ assert.equal(qualified.daily.fullStreak,3);
+ assert.equal(qualified.daily.overdueStreak,3);
+ assert.equal(qualified.daily.score,120);
+ assert(qualified.streakBadge('overdue',3).earnedAt);
+ const missed=await ownerPetDaily(db.pool,owner.id,new Date('2026-03-11T21:00:00+03:00'),true);
+ assert.equal(missed.daily.overdueStreak,0);
+ assert.equal(missed.daily.fullStreak,0);
+ assert.equal(missed.daily.bestOverdue,3);
+ assert.equal(missed.daily.goals.find(goal=>goal.id==='overdue')?.state,'missed');
+ const undoId=randomUUID();
+ await db.pool.query("INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state,undone_at) VALUES($1,'streak-task-1',$2,'Фикстура','{}','{}',now())",[undoId,owner.id]);
+ await db.pool.query('INSERT INTO event_retractions(event_id,undo_id) VALUES($1,$2)',[eventIds[1],undoId]);
+ const corrected=await ownerPetDaily(db.pool,owner.id,new Date('2026-03-11T21:00:00+03:00'),true);
+ assert.equal(corrected.daily.bestOverdue,1);
+ assert.equal(corrected.streakBadge('overdue',3).earnedAt,null);
+ assert.equal(corrected.daily.score,100);
+});
+
+test('owner pet shows active task reminders and the hours prompt only while hours are missing',async()=>{
+ const {ownerPetProgress}=await import('../server/owner-pet.js');
+ const day='2026-08-03';
+ await db.pool.query('INSERT INTO owner_time_preferences(user_id,reminders) VALUES($1,true) ON CONFLICT(user_id) DO UPDATE SET reminders=true',[owner.id]);
+ const task=(await db.pool.query<Task>("SELECT * FROM tasks WHERE id='pet-open'")).rows[0];
+ const due=day+'T21:00:00+03:00',expires=day+'T22:00:00+03:00';
+ const reminder=randomUUID();
+ await db.pool.query("INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at) VALUES($1,$2,$3,$4,'task','Согласованный звонок',$5,$6)",
+  [reminder,'fixture-pet:'+reminder,owner.id,task.id,due,expires]);
+ const now=new Date(day+'T21:10:00+03:00');
+ const first=await ownerPetProgress(db.pool,owner.id,[task],now);
+ assert.deepEqual(first.reminders.map(item=>item.kind),['reminder','clock']);
+ assert.equal(first.reminders[0].text,'Согласованный звонок');
+ await db.pool.query('INSERT INTO owner_time_days(user_id,work_date,worked_minutes) VALUES($1,$2,480)',[owner.id,day]);
+ await db.pool.query('UPDATE task_alerts SET acknowledged_at=$2 WHERE id=$1',[reminder,now.toISOString()]);
+ assert.deepEqual((await ownerPetProgress(db.pool,owner.id,[task],now)).reminders,[]);
+});
