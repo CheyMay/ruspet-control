@@ -42,6 +42,11 @@ export async function setTaskReviewers(actor:User,id:string,input:z.infer<typeof
   const allowed=new Set((await reviewerCandidates(db,task)).map(user=>user.id));
   assert([...deadline,...completion].every(id=>allowed.has(id)),422,'Выберите сотрудников с действующим доступом к задаче.');
   await db.query('UPDATE tasks SET deadline_reviewers=$2,completion_reviewers=$3,reviewer_revision=reviewer_revision+1 WHERE id=$1',[id,deadline,completion]);
+  if(task.completion_reviewers?.length&&!completion.length){
+   await db.query(`INSERT INTO delegation_review_checks(source_id,trigger_task_id)
+    SELECT $1,id FROM tasks WHERE delegated_from_id=$1 AND status='completed' ORDER BY completed_at DESC,id LIMIT 1
+    ON CONFLICT(source_id) DO NOTHING`,[id]);
+  }
   await event(db,id,actor.id,'task_reviewers_changed','Изменены дополнительные согласующие для будущих запросов',{deadline,completion});
   return {ok:true};
  });
@@ -66,7 +71,7 @@ export async function validateAdditionalReviewers(db:Db,task:Task,ids:string[],r
 
 // Upstream changes cannot supply decisions that exist only in the local route.
 export async function blocksExternalCompletion(db:Db,task:Task,status:Task['status']){
- if(status===task.status||status==='active')return false;
+ if(status===task.status||status==='active'&&task.status!=='review')return false;
  if(task.completion_reviewers?.length)return true;
  return !!(await db.query(`SELECT 1 FROM approvals WHERE task_id=$1 AND type='completion' AND state='pending'
   AND canceled_at IS NULL AND cardinality(additional_reviewers)>0`,[task.id])).rowCount;

@@ -141,6 +141,39 @@ test('turning off work control stops automatic checks while new assignments and 
  }
 });
 
+test('a fixed-time reminder is delivered once with general digests off',async()=>{
+ const {saveFixedTime}=await import('../server/fixed-task-time.js');
+ const {deliver}=await import('../server/telegram-pilot.js');
+ const day=futureDay(3),now=at(day,'08:02');
+ const id=await makeTask('Фиксированная встреча',null);
+ await saveFixedTime(director,id,{start:at(day,'11:00').toISOString(),end:at(day,'12:00').toISOString(),version:1,revision:0});
+ const config=(await db.pool.query('SELECT delivery,task_delivery,deadline_delivery FROM telegram_settings WHERE id=1')).rows[0];
+ const originalFetch=globalThis.fetch,token=process.env.TELEGRAM_BOT_TOKEN,proxy=process.env.TELEGRAM_PROXY_URL;
+ const sent:{text:string;chat_id:string}[]=[];
+ process.env.TELEGRAM_BOT_TOKEN='fixture-fixed-time';
+ delete process.env.TELEGRAM_PROXY_URL;
+ globalThis.fetch=async(_input,options)=>{
+  sent.push(JSON.parse(String(options?.body)));
+  return new Response(JSON.stringify({ok:true,result:{message_id:902}}));
+ };
+ try{
+  await db.pool.query('UPDATE telegram_settings SET delivery=false,task_delivery=false,deadline_delivery=false WHERE id=1');
+  await deliver(now);await deliver(now);
+  const reminders=sent.filter(message=>message.text.includes('Фиксированная задача'));
+  assert.equal(reminders.length,1);
+  assert.equal(reminders[0].chat_id,chat);
+  assert.match(reminders[0].text,/Фиксированная встреча/);
+ }finally{
+  globalThis.fetch=originalFetch;
+  for(const [key,value] of Object.entries({TELEGRAM_BOT_TOKEN:token,TELEGRAM_PROXY_URL:proxy})){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  await db.pool.query('UPDATE telegram_settings SET delivery=$1,task_delivery=$2,deadline_delivery=$3 WHERE id=1',
+   [config.delivery,config.task_delivery,config.deadline_delivery]);
+  await setStatus(id,'completed');
+ }
+});
+
 test('new assignments wait ten minutes and a concurrent tick only claims one personal batch',async()=>{
  const day='2035-01-03',tick=(time:string)=>notices.claimTelegramTaskNotice(worker,chat,at(day,time));
  const first=await makeTask('Назначение первое',null),second=await makeTask('Назначение второе',null),next=await makeTask('Назначение следующей пачки',null);

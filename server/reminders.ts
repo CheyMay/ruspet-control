@@ -1,4 +1,3 @@
-import {refreshFixedTaskAlerts} from './fixed-task-time.js';
 import {makeReport} from './service.js';
 import {reportText} from './report-content.js';
 import {reportScopes} from './reports-v5.js';
@@ -90,7 +89,6 @@ export async function cancelOneTimeReminder(u:User,id:string){
 }
 /** Persist current-day alerts independently of report scheduling. Multiple workers are safe. */
 export async function tickTaskReminders(now=new Date()){
- await refreshFixedTaskAlerts(now);
  await reportTransaction('task-alert-tick',async db=>{
   const cfg=(await db.query('SELECT enabled,delivery FROM telegram_settings WHERE id=1')).rows[0];if(!cfg?.enabled)return;
   const day=businessDay(now),shifted=new Date(now.getTime()+10800000),weekday=shifted.getUTCDay()||7,hhmm=shifted.toISOString().slice(11,16),expires=new Date(at(day,'00:00').getTime()+86400000);

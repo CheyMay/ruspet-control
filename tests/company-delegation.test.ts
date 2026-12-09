@@ -207,6 +207,19 @@ test('an active source approval defers automatic completion until it is resolved
  assert.equal(await reviews.runDelegationReviews(),0);assert.equal((await row(id)).version,2);
 });
 
+test('removing additional acceptance resumes automatic completion of a delegated source',async()=>{
+ const id=await source(),child=await workflow.delegateTask(lead,id,{assigneeId:anna.id,expectedVersion:1});
+ await db.pool.query('INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$2,$3)',[admin.id,admin.id,'unused test hash']);
+ assert.equal((await request(director,'/tasks/'+id+'/reviewers',{revision:0,deadline:[],completion:[admin.id]},'PUT')).status,200);
+ await submit(child.id,anna);await accept(child.id);
+ assert.equal(await reviews.runDelegationReviews(),0);
+ assert.equal((await row(id)).status,'active');
+ assert.equal((await request(director,'/tasks/'+id+'/reviewers',{revision:1,deadline:[],completion:[]},'PUT')).status,200);
+ assert.equal(await reviews.runDelegationReviews(),1);
+ assert.equal((await row(id)).status,'completed');
+ assert.equal(await reviews.runDelegationReviews(),0);
+});
+
 test('undo of a contributing acceptance reopens the source and preserves history',async()=>{
  const id=await source(),child=await workflow.delegateTask(lead,id,{assigneeId:anna.id,expectedVersion:1});await submit(child.id,anna);await accept(child.id);
  const undo=await import('../server/undo.js'),action=await undo.lastUndo(lead,child.id);assert(action);await undo.undoLastAction(lead,action.id);

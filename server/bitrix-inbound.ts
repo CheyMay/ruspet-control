@@ -164,7 +164,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    (linkedExchange?key!=='status'||!localReview:authoritative||equal(local[key],base[key])&&
     !(permissionConflict&&workflowFields.includes(key))));
   const conflicts=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&
-   (protectedFields.has(key)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
+   (protectedFields.has(key)&&!(key==='status'&&localReview)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
   const merged={...local,...Object.fromEntries(changed.map(key=>[key,next[key]]))};
   const owner=(await db.query<User>('SELECT * FROM users WHERE id=$1',[merged.assignee_id])).rows[0];
   if(changed.length){

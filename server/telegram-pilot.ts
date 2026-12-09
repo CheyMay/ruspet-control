@@ -13,6 +13,7 @@ import {visibleControlNotice} from './pending-task-work.js';
 import {approvalNoticeKind,needsPush,pushInvitationPrefix,topicOn} from './notifications.js';
 import {groupNotifications} from '../shared/notifications.js';
 import {tickTaskReminders,pendingAlerts} from './reminders.js';
+import {refreshFixedTaskAlerts} from './fixed-task-time.js';
 import {claimTelegramTaskNotice,taskNoticeScreen} from './task-notices.js';
 import {visibleTasks} from './service.js';
 import {readFile} from 'node:fs/promises';
@@ -205,9 +206,10 @@ export async function pendingOutbox(user:User,enabledAt:string|null,pairedAt:str
 export async function deliver(now=new Date()){
  const cfg=(await pool.query('SELECT * FROM telegram_settings WHERE id=1')).rows[0];if(!cfg.enabled)return;
  if(cfg.delivery)await deliverPushInvitations(now);
+ await refreshFixedTaskAlerts(now);
  const personal=cfg.delivery?null:(await pool.query(`SELECT
   EXISTS(SELECT 1 FROM task_reminders WHERE enabled AND personal_delivery) AS schedules,
-  EXISTS(SELECT 1 FROM task_alerts WHERE (dedupe_key LIKE 'task-once:%' OR personal_plan_epoch IS NOT NULL)
+  EXISTS(SELECT 1 FROM task_alerts WHERE (dedupe_key LIKE 'task-once:%' OR dedupe_key LIKE 'fixed-task:%' OR personal_plan_epoch IS NOT NULL)
    AND due_at<=$1 AND expires_at>$1 AND acknowledged_at IS NULL AND canceled_at IS NULL) AS due`,[now.toISOString()])).rows[0];
  const hasAlerts=cfg.delivery||personal?.schedules||personal?.due;
  if(cfg.delivery||personal?.schedules)await tickTaskReminders(now);

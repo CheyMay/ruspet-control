@@ -197,8 +197,9 @@ export function canRestoreLinkedFields(before:Task,after:Task,cfg:Config){
 }
 async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,cfg:Config,recovering=false){
  const remote=await remoteValues(raw,cfg,before),old=localValues(before),next=localValues(after),changed=writeFields(before,after,cfg);
+ const localReview=old.status==='review'&&remote.status==='active'&&(cfg.sync_linked_tasks||!!before.completion_reviewers?.length);
  const conflicts=changed.filter(k=>!same(remote[k],old[k])&&!(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
-  !(cfg.sync_linked_tasks&&k==='status'&&old.status==='review'&&remote.status==='active'));
+  !(k==='status'&&localReview));
  assert(cfg.sync_linked_tasks||!conflicts.length,409,'Одновременно изменены поля: '+conflicts.join(', '));
  assert(next.creator_id===old.creator_id,409,'Смена постановщика не поддержана пилотом.');
  const roleChanged=remote.creator_id!==old.creator_id||remote.assignee_id!==old.assignee_id&&

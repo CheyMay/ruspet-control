@@ -61,6 +61,7 @@ before(async()=>{
  await fields.discoverTaskFields(transport);await live.configureLive('123','UF_PRICE');
  for(const [person,id] of [[director,'201'],[anna,'202'],[ivan,'203']] as const){await fields.mapBitrixUser(transport,person.id,id,true);await db.pool.query('INSERT INTO bitrix_pilot_members(user_id,pilot_role) VALUES($1,$2)',[person.id,person.role==='employee'?'manager':'leader']);}
  await db.pool.query('UPDATE bitrix_live_config SET enabled=true WHERE id=1');
+ await db.pool.query("INSERT INTO login_accounts(username,user_id,password_hash) VALUES('admin','admin','unused test hash')");
  server=(await import('../server/app.js')).createApp().listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
 });
 after(async()=>{if(server)await new Promise<void>(r=>server.close(()=>r()));if(savedDemo===undefined)delete process.env.DEMO_AUTH;else process.env.DEMO_AUTH=savedDemo;if(savedWrite===undefined)delete process.env.BITRIX_WRITE_ENABLED;else process.env.BITRIX_WRITE_ENABLED=savedWrite;await db?.pool.end();if(adminConnection){await adminConnection.query(`DROP DATABASE IF EXISTS ${database}`);await adminConnection.end();}});
@@ -214,6 +215,62 @@ test('new RUSPET task creates one Bitrix task even if the result is lost and the
   lostCreation=false;
   await db.pool.query("UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1");
  }
+});
+
+test('Bitrix changes cannot return or close a task during additional acceptance',async()=>{
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ const {setTaskReviewers}=await import('../server/task-reviewers.js');
+ const admin=(await db.pool.query<User>("SELECT * FROM users WHERE id='admin'")).rows[0];
+ const id='9711',portalTask={id,chatId:id,title:'Тестовая задача с дополнительной приёмкой',description:'Сверка приёмки',
+  status:'2',responsibleId:'202',createdBy:'201',createdDate:new Date().toISOString(),taskControl:'Y',deadline:null};
+ remote.set(id,portalTask);
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ const refresh=async()=>{
+  await queueRefresh(db.pool,request.portal,'task_inbound',id);
+  const refreshed=await tickInboundTasks(request,id);
+  assert(refreshed?.result,JSON.stringify(refreshed));
+  assert('conflict' in refreshed.result);
+  return refreshed.result.conflict;
+ };
+ try{
+  await queueRefresh(db.pool,request.portal,'task_inbound_new',id);
+  assert.equal((await tickInboundTasks(request,id))?.id,id);
+  await setTaskReviewers(director,id,{revision:0,deadline:[],completion:[admin.id]});
+  await workflow.reviewTask(anna,id,'submit','Тестовый результат выполнен',1);
+  assert.equal(await refresh(),false);
+  portalTask.status='4';
+  assert.equal(await refresh(),false);
+  for(const status of ['2','5']){
+   portalTask.status=status;
+   assert.equal(await refresh(),true);
+   assert.equal((await service.detail(director,id)).task.status,'review');
+  }
+  const approval=(await service.detail(director,id)).approvals.find(row=>row.type==='completion'&&row.state==='pending')!;
+  await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
+  await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
+  portalTask.status='2';
+  await live.tickLiveSync(request,{taskIds:[id],poll:false});
+  assert.equal(portalTask.status,'5');
+ }finally{
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+ }
+});
+
+test('legacy live exchange sends completion when additional acceptance was local',async()=>{
+ const task=await makeLinked('9712');
+ const admin=(await db.pool.query<User>("SELECT * FROM users WHERE id='admin'")).rows[0];
+ const {setTaskReviewers}=await import('../server/task-reviewers.js');
+ await setTaskReviewers(director,task.id,{revision:0,deadline:[],completion:[admin.id]});
+ await workflow.reviewTask(anna,task.id,'submit','Тестовый результат выполнен',1);
+ assert.equal(remote.get('9712')?.status,'2');
+ const approval=(await service.detail(director,task.id)).approvals.find(row=>row.type==='completion'&&row.state==='pending')!;
+ await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
+ await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
+ for(let i=0;i<3;i++)await live.tickLiveSync(transport,{taskIds:[task.id],poll:false});
+ const operations=(await db.pool.query("SELECT payload->>'kind' kind,state,error FROM bitrix_operations WHERE task_id=$1 ORDER BY sequence",[task.id])).rows;
+ assert.equal(remote.get('9712')?.status,'5',JSON.stringify(operations));
 });
 
 test('delegated acceptance arriving from Bitrix closes its source through the existing transport',async()=>{
