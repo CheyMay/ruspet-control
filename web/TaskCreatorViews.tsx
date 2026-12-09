@@ -6,7 +6,7 @@ import {api} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
 import {TaskId} from './TaskId.js';
 
-const statuses:Record<Task['status'],string>={active:'В работе',review:'На приёмке',completed:'Завершена'};
+const statuses:Record<Task['status'],string>={active:'В работе',review:'На приёмке',completed:'Завершена',canceled:'Отменена'};
 const pageSize=25;
 
 export function TaskCreatorViews({views,open,openFirst=false}:{views:CreatorView[];open:(id:string)=>void;openFirst?:boolean}){

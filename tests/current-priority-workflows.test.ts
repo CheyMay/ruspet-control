@@ -118,3 +118,76 @@ test('the evening question is idempotent and only accepts a self-assigned task f
  const rows=(await(await import('../server/pilot-monitoring.js')).pilotMonitoring(admin,date)).checks;
  assert.deepEqual(rows.find(row=>row.id===worker.id)?.taskIds,[created.id]);
 });
+
+test('optional plan deferral and a shortened deadline preserve acceptance and retire the stale plan',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const day=(offset:number)=>businessDay(new Date(Date.now()+offset*86400000));
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline:day(6)+'T18:00:00+03:00'});
+ const initial=await calendar.taskPersonalPlan(worker,await task(id));
+ const waiting=await calendar.saveTaskPlan(worker,id,{epoch:initial!.epoch,revision:initial!.revision,accept:initial!.needsAcceptance,
+  deferral:{reason:'Ожидаю подтверждения клиента',reviewOn:day(1)}});
+ assert.equal(waiting.plannedDay,null);
+ assert.equal(waiting.reviewOn,day(1));
+ const selected=await calendar.saveTaskPlan(worker,id,{epoch:waiting.epoch,revision:waiting.revision,accept:false,plannedDay:day(5)});
+ assert.equal(selected.plannedDay,day(5));
+ assert.equal((await service.requestApproval(director,id,{type:'deadline',reason:'Клиенту нужен результат раньше',
+  proposedDeadline:day(2)+'T18:00:00+03:00',expectedVersion:1})).applied,true);
+ const detail=await service.detail(worker,id);
+ assert.equal(detail.personalPlan?.plannedDay,null);
+ assert.equal(detail.personalPlan?.acceptedAt,waiting.acceptedAt);
+ assert.match(detail.personalPlan?.planReason??'',/нового крайнего срока/);
+ assert.equal((await db.pool.query('SELECT 1 FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL AND canceled_at IS NULL',[id])).rowCount,0);
+});
+
+test('current reviewer replacement preserves earlier decisions and invalidates the old button',async()=>{
+ const {setTaskReviewers,replaceCurrentReviewer}=await import('../server/task-reviewers.js');
+ const {id}=await workflow.createTask(director,input(worker.id));
+ await setTaskReviewers(director,id,{revision:0,deadline:[],completion:[admin.id]});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Тестовый результат готов',1);
+ const approval=(await service.detail(director,id)).approvals.find(item=>item.state==='pending')!;
+ await service.decide(director,approval.id,{decision:'approve',comment:'Принято постановщиком',expectedStep:0});
+ await replaceCurrentReviewer(director,approval.id,{userId:head.id,reason:'Согласующий в отпуске',revision:approval.action_revision,step:1});
+ const detail=await service.detail(director,id);
+ const current=detail.approvals.find(item=>item.id===approval.id)!;
+ assert.equal(current.current_step,1);
+ assert.equal(current.route[1].substituteFor,admin.id);
+ assert.equal(detail.decisions.filter(decision=>decision.decision==='approve').length,1);
+ await assert.rejects(service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1,expectedRevision:approval.action_revision}),/Версия согласования/);
+ await service.decide(head,approval.id,{decision:'approve',comment:'',expectedStep:1,expectedRevision:current.action_revision});
+ assert.equal((await task(id)).status,'completed');
+});
+
+test('submission withdrawal, task cancellation and reopening preserve distinct states and history',async()=>{
+ const {changeTaskLifecycle}=await import('../server/task-lifecycle.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),acceptanceRequired:true});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Тестовый результат готов',1);
+ await changeTaskLifecycle(worker,id,{action:'withdraw',version:2,reason:'Детали результата нужно перепроверить'});
+ assert.equal((await service.detail(director,id)).submissions[0].state,'withdrawn');
+ await changeTaskLifecycle(director,id,{action:'cancel',version:3,reason:'Услуга больше не нужна клиенту'});
+ const canceled=await task(id);
+ assert.equal(canceled.status,'canceled');
+ assert.equal(canceled.completed_at,null);
+ await assert.rejects(workflow.reviewTask(director,id,'complete','Закрытие отменённой задачи',4));
+ await changeTaskLifecycle(director,id,{action:'reopen',version:4,reason:'Клиент подтвердил новый объём работ'});
+ const opened=await service.detail(worker,id);
+ assert.equal(opened.task.status,'active');
+ assert.equal(opened.personalPlan?.epoch,(canceled.assignment_epoch??0)+1);
+ assert.ok(opened.events.some(item=>item.kind==='task_canceled'));
+});
+
+test('delegated dates stay within the main deadline and a proposed day awaits the executor',async()=>{
+ const day=(offset:number)=>businessDay(new Date(Date.now()+offset*86400000));
+ const {id}=await workflow.createTask(director,{...input(lead.id),deadline:day(6)+'T18:00:00+03:00'});
+ const {workload}=await workflow.delegationTargets(lead,id);
+ assert(workload[worker.id].days?.some(item=>item.day===day(3)));
+ const child=await workflow.delegateTask(lead,id,{assigneeId:worker.id,expectedVersion:1,proposedDay:day(3)});
+ const assigneeView=await service.detail(worker,child.id);
+ assert.equal(assigneeView.personalPlan?.suggestedDay,day(3));
+ assert.equal(assigneeView.personalPlan?.plannedDay,null);
+ await assert.rejects(service.requestApproval(worker,child.id,{type:'deadline',reason:'Запрос новой даты на проверке',
+  proposedDeadline:day(8)+'T18:00:00+03:00',expectedVersion:1}),/пределах срока исходной задачи/);
+ await assert.rejects(service.requestApproval(director,id,{type:'deadline',reason:'Запрос новой даты на проверке',
+  proposedDeadline:day(2)+'T18:00:00+03:00',expectedVersion:1}),/сроки открытых поручений/);
+});

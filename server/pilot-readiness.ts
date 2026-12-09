@@ -41,7 +41,7 @@ export async function pilotReadiness(){
   if(member.pilot_role!=='manager')continue;
   const managerId=reporting.rows.find(r=>r.employee_id===person.id)?.manager_id;
   add(leaders.some(p=>p.user_id===managerId),`${person.name}: назначен руководитель из пилота.`);
-  const own=tasks.rows.filter(t=>t.assignee_id===person.id&&!exclusionReason(t)&&t.status!=='completed');
+  const own=tasks.rows.filter(t=>t.assignee_id===person.id&&!exclusionReason(t)&&(t.status==='active'||t.status==='review'));
   const included=own.filter(t=>links.rows.some(l=>l.task_id===t.id&&l.live_enabled));
   add(included.length>0,`${person.name}: в пилот включено задач ${included.length}.`);
   add(own.length===included.length,`${person.name}: ещё ${own.length-included.length} задач остаются локальными; они не будут отправляться автоматически.`,true);

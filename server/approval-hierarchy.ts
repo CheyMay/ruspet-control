@@ -43,7 +43,7 @@ export async function setApprovalWatch(actor:User,id:string,enabled:boolean){
   const hierarchy=await approvalHierarchy(db);
   assert(!hierarchy?.direct_assignee_ids||hierarchy.creator_first,409,'Контроль сейчас определяется списком сотрудников.');
   assert(hierarchy?.sales_head_id===actor.id,403,'Отметку контроля ставит руководитель продаж.');
-  assert(task.status!=='completed',409,'Задача уже завершена.');
+  assert((task.status==='active'||task.status==='review'),409,'Задача уже завершена.');
   const was=await hasWatch(db,id,actor.id);
   if(was===enabled)return {enabled};
   if(enabled)await db.query('INSERT INTO task_approval_watch(task_id,user_id) VALUES($1,$2) ON CONFLICT(task_id) DO UPDATE SET user_id=excluded.user_id,created_at=now()',[id,actor.id]);
@@ -92,7 +92,7 @@ export async function setApprovalHierarchy(actor:User,branchId:string,salesId:st
   if(!saved.creator_first&&direct&&(!sameScope||current?.sales_head_id!==salesId))await applyDirectScope(db,actor.id,saved,direct);
   if(!saved.creator_first&&!direct&&!onlySelf&&all&&!current?.sales_head_approves_all){
    const updated=await db.query<{id:string;task_id:string}>(`UPDATE approvals a SET route=a.route || $2::jsonb
-    FROM tasks t WHERE a.task_id=t.id AND a.task_version=t.version AND t.status<>'completed'
+    FROM tasks t WHERE a.task_id=t.id AND a.task_version=t.version AND t.status IN ('active','review')
     AND a.state='pending' AND a.canceled_at IS NULL AND a.requester_id<>$1
     AND a.type='deadline' AND t.creator_id IS DISTINCT FROM $3 AND NOT (t.assignee_id=ANY($4))
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.route) step WHERE step->>'userId'=$1)
@@ -113,7 +113,7 @@ async function applyDirectScope(db:Db,actorId:string,hierarchy:Hierarchy,assigne
  const {rows}=await db.query<{id:string;task_id:string;eligible:boolean;previous_route:unknown}>(`WITH candidates AS (
    SELECT a.id,a.route AS previous_route,t.assignee_id=ANY($1) AND a.requester_id<>$2 AS eligible
    FROM approvals a JOIN tasks t ON t.id=a.task_id
-   WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status<>'completed'
+   WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status IN ('active','review')
    AND NOT $4 AND t.creator_id IS DISTINCT FROM $5 AND NOT(t.assignee_id=ANY($6))
    AND (NOT (t.assignee_id=ANY($1)) OR a.route<>$3::jsonb OR a.requester_id=$2)
    FOR UPDATE OF a
@@ -174,7 +174,7 @@ export const needsSalesDeadlineApproval=(user:User)=>isSalesManager(user)||/ру
 
 async function alignPolicyRequests(db:Db,actorId:string,hierarchy:Hierarchy,taskId?:string){
  const {rows}=await db.query<Approval&{task:Task}>(`SELECT a.*,row_to_json(t) AS task FROM approvals a JOIN tasks t ON t.id=a.task_id
-  WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status<>'completed'
+  WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status IN ('active','review')
    AND ($4::text IS NULL OR a.task_id=$4)
    AND (CASE WHEN $5 THEN a.current_step=0 ELSE $1 OR t.creator_id=$2 OR t.assignee_id=ANY($3) END)
   ORDER BY a.id FOR UPDATE OF a`,[hierarchy.only_self_direct,hierarchy.creator_approver_id,hierarchy.extra_deadline_assignee_ids,taskId??null,hierarchy.creator_first]);

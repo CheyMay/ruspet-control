@@ -1,3 +1,4 @@
+import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {clientRequestScreen} from './client-request-checks.js';
 import {button,date,screen,type BotScreen,type Payload} from './bot-ui.js';
 import {deadlineProposalButton,renderBotTask} from './bot-task.js';
@@ -84,13 +85,20 @@ async function renderView(u:User,ch:string,p:Payload):Promise<BotScreen>{
  if(p.op==='delegate_list'||p.op==='delegate_preview'){
   const companyId=p.values?.companyId;
   const chosen:Record<string,string>=companyId?{companyId}:{};
-  const {people,version,responsibility}=await delegationTargets(u,p.id!,companyId);
+  const {people,version,responsibility,workload}=await delegationTargets(u,p.id!,companyId);
   const automatic=p.op==='delegate_list'&&p.filter!=='manual'&&!!responsibility.managerId;
   if(p.op==='delegate_preview'||automatic){
    const person=people.find(person=>person.id===(automatic?responsibility.managerId:p.target));
    assert(person,403,'Выберите подчинённого из доступного списка.');
-   return screen(u,ch,`Создать поручение по задаче #${await displayTaskNumber(p.id!)} для ${person.name}?${automatic?'\nМенеджер клиента «'+responsibility.companyName+'» · '+responsibilityLabels[responsibility.source!]:''}\nПосле приёмки всех поручений основная задача закроется автоматически. Бюджет и крайний срок основной задачи сохранятся.`,[
-    [button('Создать поручение','confirm',{kind:'delegate',id:p.id,list:p.list,version,target:person.id,values:automatic?{...chosen,assignment:'auto',responsibilityToken:responsibility.token!}:chosen})],
+   const load=workload[person.id],suggested=load?.suggestedDay;
+   const days=(load?.days??[]).slice(0,5).map(day=>dayText(day.day)+' · задач '+day.tasks+
+    (day.fixed.length?' · занято '+day.fixed.map(slot=>date(slot.start).slice(-5)+'–'+date(slot.end).slice(-5)).join(', '):''));
+   const values=automatic?{...chosen,assignment:'auto',responsibilityToken:responsibility.token!}:chosen;
+   const create=(label:string,proposedDay?:string)=>button(label,'confirm',{kind:'delegate',id:p.id,list:p.list,version,target:person.id,
+    values:proposedDay?{...values,proposedDay}:values});
+   return screen(u,ch,`Создать поручение по задаче #${await displayTaskNumber(p.id!)} для ${person.name}?${automatic?'\nМенеджер клиента «'+responsibility.companyName+'» · '+responsibilityLabels[responsibility.source!]:''}${days.length?'\n\nЗагрузка по дням · МСК\n'+days.join('\n'):''}`,[
+    ...(suggested?[[create('Предложить '+dayText(suggested),suggested)]]:[]),
+    [create('Создать поручение')],
     [button('Другой сотрудник','delegate_list',{id:p.id,list:p.list,filter:'manual',values:chosen}),button('К задаче','task',{id:p.id,list:p.list})]
    ]);
   }
@@ -161,14 +169,14 @@ async function prompt(u:User,ch:string,d:Dialog,db:Db){
  const deadlineComment=d.payload.kind==='approve_with_deadline'&&d.fields[d.index]?.key==='comment';
  const heading=d.payload.id?'Задача #'+await displayTaskNumber(d.payload.id,db):'Новая задача';
  const cancel=button('Отменить ввод','cancel',{id:d.payload.id,list:d.payload.list});
- if(planAction(d.payload.kind)){
+ if(planAction(d.payload.kind)&&d.values.deferPlan!=='true'){
   const {task,personalPlan}=await detail(u,d.payload.id!,db);
   assert(personalPlan&&task.status==='active',403,'План задачи выбирает исполнитель, пока задача в работе.');
   assert(personalPlan.epoch===d.payload.version,409,'Исполнитель изменился. Откройте актуальную задачу.');
   const now=new Date(),today=businessDay(now),tomorrow=businessDay(new Date(+now+86400000));
   const lastDay=task.deadline?businessDay(task.deadline):null;
   const choose=(label:string,day:string)=>button(label,'confirm',{...d.payload,op:'confirm',values:{plannedDay:day}});
-  if(lastDay&&lastDay<today){
+  if(task.deadline&&Date.parse(task.deadline)<=+now){
    await saveDialog(db,u,ch,{payload:{op:'context',id:d.payload.id},fields:[],index:0,values:{}},15);
    const card=await renderBotTask(u,ch,{op:'task',id:d.payload.id,list:d.payload.list},db);
    const ack=d.payload.kind==='accept_assignment' ? await screen(u,ch,'',[
@@ -179,7 +187,10 @@ async function prompt(u:User,ch:string,d:Dialog,db:Db){
   const quick=[choose('Сегодня',today)];
   if(!lastDay||tomorrow<=lastDay)quick.push(choose('Завтра',tomorrow));
   if(lastDay&&lastDay>tomorrow)quick.push(choose('В день крайнего срока',lastDay));
-  return screen(u,ch,heading+'\n'+missingLabel(d)+(lastDay?'\nПоследний день для плана — '+dayText(lastDay)+' МСК.':''),[quick,[cancel]],db);
+  const suggested=personalPlan?.suggestedDay;
+  const recommendation=suggested?[[choose((personalPlan.suggestedByManager?'Рукфил предложил: ':'Рекомендуем: ')+dayText(suggested),suggested)]]:[];
+  const later=button('Пока без плана','form',{...d.payload,values:{deferPlan:'true'}});
+  return screen(u,ch,heading+'\n'+missingLabel(d)+(lastDay?'\nПоследний день для плана — '+dayText(lastDay)+' МСК.':''),[...recommendation,quick,[later,cancel]],db);
  }
  return screen(u,ch,heading+(deadlineComment?'\nИтоговый крайний срок: '+date(d.values.deadline)+' МСК':'')+'\n'+missingLabel(d),
   [...(deadlineComment?
@@ -201,6 +212,7 @@ async function draftSummary(d:Dialog,db:Db){
   const value=d.values[f.key];
   if(!value)continue;
   if(f.key==='deadline')result.push((d.payload.kind==='approve_with_deadline'?'Итоговый крайний срок: ':'Дата: ')+(value==='none'?'Без срока':date(value)+' МСК'));
+  else if(f.key==='reviewOn')result.push('Повторная проверка · '+dayText(value));
   else if(f.key==='plannedDay')result.push('День работы · '+dayText(value)+' МСК');
   else if(f.key==='comment'&&d.payload.kind==='approve_with_deadline')result.push('Комментарий\n'+value);
   else result.push(f.label+'\n'+value);
@@ -209,14 +221,14 @@ async function draftSummary(d:Dialog,db:Db){
 }
 async function confirmation(u:User,ch:string,d:Dialog,db:Db,heading?:string,offerResult=false){
  const summary=await draftSummary(d,db);
- const action=planAction(d.payload.kind)?'Запланировать день':d.payload.kind==='answer'?'Сохранить объяснение':d.payload.kind==='deadline'?'Запросить перенос':d.payload.kind==='approve_with_deadline'?'Согласовать с новым сроком':d.payload.kind==='complete'?'Завершить задачу':'Проверьте перед отправкой';
+ const action=d.values.deferPlan==='true'?'Сохранить без плана':planAction(d.payload.kind)?'Запланировать день':d.payload.kind==='answer'?'Сохранить объяснение':d.payload.kind==='deadline'?'Запросить перенос':d.payload.kind==='approve_with_deadline'?'Согласовать с новым сроком':d.payload.kind==='complete'?'Завершить задачу':'Проверьте перед отправкой';
  const title=heading??(d.payload.id?action+' · #'+await displayTaskNumber(d.payload.id,db):'Проверьте новую задачу');
  const redo={...d.payload,values:d.payload.kind==='reminder'?{days:d.values.days}:undefined};
  const withdrawsDeadline=(d.payload.kind==='submit'||d.payload.kind==='complete')&&d.payload.id&&
   (await db.query("SELECT 1 FROM approvals WHERE task_id=$1 AND type='deadline' AND state='pending' AND canceled_at IS NULL",[d.payload.id])).rowCount;
  const hint=withdrawsDeadline?'\n\nЗапрос на перенос снимется. Крайний срок останется прежним.':'';
  return screen(u,ch,`${title}${hint}\n\n${summary.length>3100?summary.slice(0,3100)+'\n… Введённые ответы сохранены полностью.':summary}`,[
-  [button(planAction(d.payload.kind)?'Сохранить день':'Подтвердить и отправить','confirm',{...d.payload,op:'confirm',values:d.values})],
+  [button(planAction(d.payload.kind)?(d.values.deferPlan==='true'?'Сохранить причину':'Сохранить день'):'Подтвердить и отправить','confirm',{...d.payload,op:'confirm',values:d.values})],
   [...(offerResult?[button('Добавить результат','form',{...redo,withResult:true})]:
    d.fields.length?[button('Ввести заново','form',redo)]:[]),button('Отмена','cancel',{id:d.payload.id,list:d.payload.list})]
  ],db);
@@ -358,16 +370,18 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    const accept=p.kind==='accept_assignment';
    const detailPlan=accept&&p.op==='ack_assignment'?await detail(u,p.id!,db):null;
    const fixed=detailPlan?.task.fixed_start;
-   const fixedDay=fixed&&businessDay(fixed)>=businessDay(new Date())?businessDay(fixed):undefined;
+   const fixedDay=fixed&&detailPlan?.task.fixed_end&&Date.parse(detailPlan.task.fixed_end)>Date.now()?businessDay(fixed):undefined;
    const plannedDay=fixedDay??p.values?.plannedDay??(p.values?.deadline?businessDay(p.values.deadline):undefined);
-   if(!fixed&&(p.op!=='confirm'||!plannedDay&&p.values?.skipPlan!=='true')){
-    const d:Dialog={payload:{...p,op:'form',values:undefined},fields:taskActionFields(p.kind,1),index:0,values:{}};
+   const defer=p.values?.deferPlan==='true';
+   if(!fixed&&(p.op!=='confirm'||!plannedDay&&!defer&&p.values?.skipPlan!=='true')){
+    const d:Dialog={payload:{...p,op:'form',values:undefined},
+     fields:taskActionFields(defer?'defer_plan':p.kind,1),index:0,values:defer?{deferPlan:'true'}:{}};
     await saveDialog(db,u,ch,d);
     return prompt(u,ch,d,db);
    }
-   const saved=await saveTaskPlan(u,p.id!,taskPlanInput.parse({epoch:p.version,revision:p.revision,accept,plannedDay}));
+   const saved=await saveTaskPlan(u,p.id!,taskPlanInput.parse({epoch:p.version,revision:p.revision,accept,plannedDay,deferral:defer?{reason:p.values?.reason,reviewOn:p.values?.reviewOn}:undefined}));
    const card=await renderBotTask(u,ch,{op:'task',id:p.id,list:p.list},db);
-   const text=(accept?'Ознакомление подтверждено. ':'')+(saved.plannedDay?'День в календаре — '+dayText(saved.plannedDay)+' МСК.':'');
+   const text=(accept?'Ознакомление подтверждено. ':'')+(saved.plannedDay?'День в календаре — '+dayText(saved.plannedDay)+' МСК.':saved.reviewOn?'Повторная проверка — '+dayText(saved.reviewOn)+'.':'');
    const response={...card,text:text.trim()+'\n\n'+card.text};
    await db.query('UPDATE bot_buttons SET receipt=$2 WHERE token=$1',[token,JSON.stringify(response)]);
    await saveDialog(db,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);
@@ -435,6 +449,11 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    result=integration&&!integration.number?'Задача поставлена. Номер появится после подтверждения в Битрикс24.':
     'Задача #'+(integration?.number??await displayTaskNumber(created.id,db))+' поставлена.';
   }
+  else if(p.kind==='withdraw_submission'||p.kind==='cancel_task'||p.kind==='reopen_task'){
+   const action=p.kind==='withdraw_submission'?'withdraw':p.kind==='cancel_task'?'cancel':'reopen';
+   await changeTaskLifecycle(u,p.id!,lifecycleInput.parse({action,version:p.version,reason:v.reason}));
+   result=action==='cancel'?'Задача отменена.':action==='withdraw'?'Сдача отозвана.':'Задача снова в работе.';
+  }
   else if(p.kind==='notify_branch_lead'){
    const notice=await notifyTaskBranchLead(u,p.id!,p.version!,v.note);
    result=(notice.sent?'Уведомление отправлено · ':'Руководитель уже уведомлён · ')+notice.recipient;
@@ -443,8 +462,8 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   else if(p.kind==='undo'){await undoLastAction(u,p.target!);result='Действие отменено. Исходная запись и отмена сохранены в истории.'}
   else if(p.kind==='delegate'){
    const copy=await delegateTask(u,p.id!,{...(v.assignment==='auto'?{responsibilityToken:v.responsibilityToken}:{assigneeId:v.assignee||p.target!}),
-    companyId:v.companyId,expectedVersion:p.version!,instruction:v.instruction||undefined});
-   resultTask=copy.id;result='Поручение #'+await displayTaskNumber(copy.id,db)+' создано. После приёмки всех поручений основная задача закроется автоматически.';
+    companyId:v.companyId,expectedVersion:p.version!,instruction:v.instruction||undefined,proposedDay:v.proposedDay});
+   resultTask=copy.id;result='Поручение #'+await displayTaskNumber(copy.id,db)+' создано. После приёмки поручений основная задача продолжит свой маршрут.';
   }
   else if(p.kind==='comment'){await addComment(u,p.id!,v.comment,p.target);result='Комментарий сохранён в обсуждении задачи и доступен руководителю.'}
   else if(p.kind==='reminder'){await saveTaskReminder(u,p.id!,{recipientId:u.id,days:v.days.split(',').map(Number),times:v.times.split(',').map(s=>s.trim()),weeks:Number(v.weeks)},true);result='Напоминание сохранено. Время московское. Для доставки привяжите свой чат в панели.'}
@@ -469,7 +488,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    result='Объяснение сохранено.';
    if(task&&canSee(u,task)){
     const status=botTaskStatus(task,new Date(),task.pending);
-    result+='\n'+status+(task.deadline&&task.status!=='completed'?' · крайний срок '+date(task.deadline)+' МСК':'');
+    result+='\n'+status+(task.deadline&&(task.status==='active'||task.status==='review')?' · крайний срок '+date(task.deadline)+' МСК':'');
     if(task.pending)nextActions.push([button('Посмотреть согласование','task_approval',{id:task.id,list:p.list})]);
     else if(task.status==='active'&&canRequest(u,task)){
      if(!task.fixed_start)nextActions.push([deadlineProposalButton(task,p.list,{reason:v.reason})]);

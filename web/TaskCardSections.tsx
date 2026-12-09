@@ -17,7 +17,7 @@ export function TaskCardDisclosure({section,label,children}:{section?:string;lab
  </details>;
 }
 
-export const submissionState={review:'Ожидает приёмки',returned:'Возвращена на доработку',accepted:'Принята'} as const;
+export const submissionState={review:'Ожидает приёмки',returned:'Возвращена на доработку',accepted:'Принята',withdrawn:'Отозвана'} as const;
 export function TaskSubmissionRecord({submission,name,date}:{
  submission:Submission;name:(id:string)=>string|undefined;date:(value:string|null,full?:boolean)=>string;
 }){

@@ -91,7 +91,8 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
     (SELECT count(*)::int FROM bitrix_task_snapshots s WHERE NOT EXISTS(SELECT 1 FROM bitrix_task_links l WHERE l.external_id=s.external_id)) AS unlinked,
     (SELECT max(fetched_at) FROM bitrix_task_snapshots) AS "lastSnapshot"
    FROM (SELECT 1) a LEFT JOIN LATERAL (SELECT file_name,imported_at,row_count FROM import_batches ORDER BY imported_at DESC LIMIT 1) b ON true`),
-  pool.query<Task&{analyst:boolean;hasChild:boolean;clarification:string|null;assignmentAt:string|null;awaiting:boolean}>(`SELECT t.*,${linkedTaskNumber},
+  pool.query<Task&{analyst:boolean;hasChild:boolean;clarification:string|null;assignmentAt:string|null;awaiting:boolean;plan_reason:string|null;review_on:string|null}>(`SELECT t.*,${linkedTaskNumber},
+   p.plan_reason,p.review_on,
    creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL AS analyst,
    EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id) AS "hasChild",
    cl.reason AS clarification,o.created_at AS "assignmentAt",COALESCE(p.requires_acceptance AND p.accepted_at IS NULL,false) AS awaiting
@@ -118,6 +119,8 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
  const controls={
   morning:visible.filter(t=>t.deadline&&Date.parse(t.deadline)<=+now).map(t=>({...compact(t),reason:'Разобрать просрочку',nextAt:reviewAt(morning)})),
   day:visible.filter(t=>t.awaiting).map(t=>({...compact(t),reason:'Ждёт ознакомления',nextAt:delayed(t)})),
+  planning:visible.filter(t=>t.review_on&&!t.fixed_start).sort((a,b)=>a.review_on!.localeCompare(b.review_on!))
+   .map(t=>({...compact(t),reason:t.plan_reason??'Требуется заново выбрать день работы',nextAt:new Date(t.review_on+'T'+morning.slice(0,5)+':00+03:00').toISOString()})),
   evening:clientChecks.rows.filter(row=>row.hasRequests===null||row.hasRequests&&!row.taskIds.length).map(row=>({...row,nextAt:new Date(Date.parse(row.requestedAt)+30*60000).toISOString()})),
  };
  const checkTaskIds=[...new Set(clientChecks.rows.flatMap(row=>row.taskIds))];

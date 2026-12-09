@@ -13,7 +13,7 @@ type Props={data:Bootstrap;queue:WorkQueue;open:(id:string,tab?:string)=>void;ta
 const timestamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 
 export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,calendar,complete,busy=false}:Props){
- const own=data.tasks.filter(task=>task.assignee_id===data.user.id&&task.status!=='completed');
+ const own=data.tasks.filter(task=>task.assignee_id===data.user.id&&(task.status==='active'||task.status==='review'));
  const focus=[...queue.overdue,...queue.today];
  const metrics=[{bucket:'overdue',Icon:Clock3},{bucket:'today',Icon:CalendarDays},{bucket:'next',Icon:ListTodo},{bucket:'waiting',Icon:Clock3},{bucket:'planned',Icon:ListTodo}] as const;
  return <div className="personal-workspace">

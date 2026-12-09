@@ -20,16 +20,16 @@ export const visibleAssignmentNotice=`(NOT o.task_assignment OR EXISTS(
 )) AND o.task_notice->>'acceptanceOnly' IS DISTINCT FROM 'true'`;
 
 export const visibleControlNotice=`(o.read_at IS NOT NULL OR (o.dedupe_key NOT LIKE 'control:%' AND o.dedupe_key NOT LIKE 'remind:%') OR
- NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.status<>'completed' AND ${hasPendingTaskApproval}))`;
+ NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}))`;
 
 export const visibleDeadlineNotice=`(o.read_at IS NOT NULL OR o.task_notice->>'hasDeadlines' IS DISTINCT FROM 'true' OR NOT EXISTS(
  SELECT 1 FROM jsonb_array_elements_text(COALESCE(o.task_notice->'deadlineTaskIds',o.task_notice->'taskIds','[]')) n(task_id)
- JOIN tasks t ON t.id=n.task_id WHERE t.status<>'completed' AND ${hasPendingTaskApproval}
+ JOIN tasks t ON t.id=n.task_id WHERE t.status IN ('active','review') AND ${hasPendingTaskApproval}
 ))`;
 
 export async function pendingTaskWorkIds(db:Db,ids:readonly string[]){
  if(!ids.length)return new Set<string>();
  const {rows}=await db.query<{id:string}>(`SELECT t.id FROM tasks t
-  WHERE t.id=ANY($1::text[]) AND t.status<>'completed' AND ${hasPendingTaskApproval}`,[ids]);
+  WHERE t.id=ANY($1::text[]) AND t.status IN ('active','review') AND ${hasPendingTaskApproval}`,[ids]);
  return new Set(rows.map(row=>row.id));
 }

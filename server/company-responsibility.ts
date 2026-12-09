@@ -26,7 +26,7 @@ async function readEvidence(db:Db,taskId:string):Promise<PeopleEvidence>{
  const people=(await db.query<Pick<User,'id'|'name'>>("SELECT id,name FROM users WHERE role='employee'")).rows;
  const work=(await db.query<WorkingClient>(`SELECT t.company_id,t.assignee_id,t.source_fields->>'Компания' AS client
   FROM tasks t JOIN users u ON u.id=t.assignee_id
-  WHERE t.id<>$1 AND t.status<>'completed' AND u.role='employee'
+  WHERE t.id<>$1 AND t.status IN ('active','review') AND u.role='employee'
    AND (t.company_id IS NOT NULL OR nullif(t.source_fields->>'Компания','') IS NOT NULL)`,[taskId])).rows;
  const bitrix=(await db.query<{external_id:string;user_id:string}>('SELECT external_id,user_id FROM bitrix_user_links')).rows;
  return {people,work,bitrix:new Map(bitrix.map(row=>[String(row.external_id),row.user_id]))};

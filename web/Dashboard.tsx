@@ -20,7 +20,7 @@ export function Dashboard({data,now,go}:{data:Bootstrap;now:Date;go:(filter:stri
  const click=(filter:string,price?:string)=>go(filter,owner==='all'?undefined:owner,price);
  const showLoad=data.rules.showPlanning&&tab==='load';
  const waiting=tasks.filter(task=>data.controls.some(control=>control.task_id===task.id&&['waiting','escalated'].includes(control.state))).length;
- const risk=tasks.filter(task=>task.customer_risk&&task.status!=='completed').length;
+ const risk=tasks.filter(task=>task.customer_risk&&(task.status==='active'||task.status==='review')).length;
 
  return <div className="task-metrics-content">
   <div className="dashboard-toolbar">

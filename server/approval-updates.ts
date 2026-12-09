@@ -62,7 +62,12 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
   const calculated=approval.type==='completion'?completionApprovalRoute(after):
    low===null?[]:low!==undefined?await withBranchReview(db,after,approval.requester_id,low,approval.branch_review_user_id):
    hierarchy&&recheck?(hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,after,approval.requester_id,approval.branch_review_user_id):configuredApprovalRoute(hierarchy,after,approval.requester_id)):null;
-  const next=calculated?appendTaskReviewers(calculated,approval.additional_reviewers??[],approval.requester_id):null;
+  const next=calculated?appendTaskReviewers(calculated,approval.additional_reviewers??[],approval.requester_id).map(step=>{
+   const replacement=approval.route.find(saved=>saved.substituteFor===step.userId);
+   if(replacement&&replacement.userId!==after.assignee_id&&!calculated.some(base=>base.userId===replacement.userId))
+    return {...step,userId:replacement.userId,substituteFor:step.userId};
+   return step;
+  }):null;
   const route=next?.length?next:approval.route;
   const routeIssue=next?.length===0||approval.type==='deadline'&&(recheck?route.some(step=>step.userId===approval.requester_id):!!approval.task_change?.routeIssue);
   const routeChanged=route.length!==approval.route.length||route.some((step,i)=>step.userId!==approval.route[i].userId);

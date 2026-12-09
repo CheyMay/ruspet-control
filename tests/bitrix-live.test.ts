@@ -31,7 +31,7 @@ const transport:BitrixRequest=async<T>(method:BitrixMethod,body:any,_observe?:Pa
  const task=remote.get(String(body.taskId||body.TASKID||body.fields?.taskId));assert(task,'fixture task exists');
  if(method==='tasks.task.get')return {task:{...task}} as T;
  if(method==='tasks.task.update'){
-  const names={TITLE:'title',DESCRIPTION:'description',DEADLINE:'deadline',RESPONSIBLE_ID:'responsibleId',UF_PRICE:'ufPrice'};
+  const names={TITLE:'title',DESCRIPTION:'description',DEADLINE:'deadline',RESPONSIBLE_ID:'responsibleId',UF_PRICE:'ufPrice',TASK_CONTROL:'taskControl'};
   for(const [key,value] of Object.entries(body.fields))task[names[key as keyof typeof names]||key]=value;
   return {task:{...task}} as T;
  }
@@ -273,7 +273,7 @@ test('legacy live exchange sends completion when additional acceptance was local
  assert.equal(remote.get('9712')?.status,'5',JSON.stringify(operations));
 });
 
-test('delegated acceptance arriving from Bitrix closes its source through the existing transport',async()=>{
+test('delegated acceptance from Bitrix submits a source for its own acceptance before closing it',async()=>{
  const lead=(await db.pool.query<User>("SELECT * FROM users WHERE id='lead-msk'")).rows[0];
  await fields.mapBitrixUser(transport,lead.id,'204',true);await db.pool.query("INSERT INTO bitrix_pilot_members(user_id,pilot_role) VALUES($1,'leader')",[lead.id]);
  const source=await workflow.createTask(director,{title:'РЗМ* Источник поручения',description:'Фикстура автоматической сдачи',assigneeId:lead.id,price:55000,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
@@ -286,10 +286,14 @@ test('delegated acceptance arriving from Bitrix closes its source through the ex
  await workflow.reviewTask(anna,child.id,'submit','Результат делегированного поручения готов',1);await live.tickLiveSync(transport);
  assert.equal(remote.get('9802')!.status,'4');assert.equal((await db.pool.query('SELECT status FROM tasks WHERE id=$1',[source.id])).rows[0].status,'active');
  remote.get('9802')!.status='5';await live.tickLiveSync(transport);
- assert.equal((await db.pool.query('SELECT status FROM tasks WHERE id=$1',[source.id])).rows[0].status,'completed');
+ const states=(await db.pool.query('SELECT t.id,t.status,l.conflict FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id WHERE t.id=ANY($1)',[[source.id,child.id]])).rows;
+ assert.equal(states.find(row=>row.id===source.id)?.status,'review',JSON.stringify(states));
  assert.equal((await db.pool.query('SELECT state FROM task_submissions WHERE task_id=$1 AND withdrawn_at IS NULL',[child.id])).rows[0].state,'accepted');
  const parentSubmission=(await db.pool.query('SELECT * FROM task_submissions WHERE task_id=$1',[source.id])).rows[0];assert.equal(parentSubmission.automatic,true);assert.match(parentSubmission.result,/Результат делегированного поручения готов/);
- await live.tickLiveSync(transport);assert.equal(remote.get('9801')!.status,'5');
+ const route=(await service.detail(director,source.id)).approvals.find(item=>item.state==='pending')!;
+ await service.decide(director,route.id,{decision:'approve',comment:'',expectedStep:0});
+ for(let i=0;i<2;i++)await live.tickLiveSync(transport);
+ assert.equal(remote.get('9801')!.status,'5');
  assert.equal((await db.pool.query('SELECT count(*)::int n FROM delegation_auto_reviews WHERE source_id=$1',[source.id])).rows[0].n,1);
  const oldSource=await workflow.createTask(director,{title:'РЗМ* Историческая сверка',description:'Фикстура первичного выравнивания',assigneeId:lead.id,price:0,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
  const oldChild=await workflow.delegateTask(lead,oldSource.id,{assigneeId:anna.id,expectedVersion:1}),oldTask=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[oldChild.id])).rows[0];
@@ -320,6 +324,32 @@ test('all task fields survive staging and a live queue synchronizes edits, price
  assert.equal((await db.pool.query("SELECT count(*)::int n FROM bitrix_operations WHERE task_id=$1 AND state='sent'",[task.id])).rows[0].n,4);
  await assert.rejects(()=>fields.taskIntegration(anna,task.id),/недоступна/);
  const {lastUndo,undoLastAction}=await import('../server/undo.js');const undo=await lastUndo(director,task.id);assert(undo);await assert.rejects(()=>undoLastAction(director,undo.id),/Битрикс24/);
+});
+
+test('task acceptance can be changed independently of the result and verified against the portal snapshot',async()=>{
+ const id='9713',task=await makeLinked(id),portalTask=remote.get(id)!;
+ await workflow.editTask(director,task.id,{title:task.title.replace('РЗМ','РПМ'),description:task.description,deadline:task.deadline,
+  plannedStart:null,plannedEnd:null,assigneeId:anna.id,important:task.important,customerRisk:task.customer_risk,
+  parentId:null,acceptanceRequired:false,resultRequired:true},1,'Изменено правило приёмки');
+ await live.tickLiveSync(transport,{taskIds:[task.id],poll:false});
+ const integration=await fields.taskIntegration(director,task.id);
+ const comparison=integration.changes?.find(row=>row.field==='Обязательная приёмка');
+ assert.equal(portalTask.taskControl,'N');
+ assert.equal(comparison?.matched,true);
+ assert.equal(comparison?.local,false);
+ assert(integration.confirmedAt);
+ assert.notEqual((await service.detail(director,task.id)).task.result_required,false);
+ const previous=(await db.pool.query('SELECT portal FROM bitrix_event_capture WHERE id=1')).rows[0].portal;
+ try{
+  await db.pool.query("UPDATE bitrix_event_capture SET portal='fixture.bitrix24.ru' WHERE id=1");
+  const admin=(await db.pool.query<User>("SELECT * FROM users WHERE id='admin'")).rows[0];
+  await assert.rejects(fields.requestTaskReconciliation(director,task.id),/администратору/);
+  await fields.requestTaskReconciliation(admin,task.id);
+  assert.equal((await db.pool.query("SELECT state FROM bitrix_refresh_queue WHERE resource='task' AND external_id=$1",[id])).rows[0].state,'pending');
+ }finally{
+  await db.pool.query("DELETE FROM bitrix_refresh_queue WHERE portal='fixture.bitrix24.ru' AND external_id=$1",[id]);
+  await db.pool.query('UPDATE bitrix_event_capture SET portal=$1 WHERE id=1',[previous]);
+ }
 });
 
 test('remote changes pull in with history; conflicts and unknown comment sends block only their task without duplicate retries',async()=>{

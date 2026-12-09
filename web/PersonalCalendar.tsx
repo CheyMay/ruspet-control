@@ -20,10 +20,11 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task
  const today=businessDay(new Date());
  const lastDay=task.deadline?businessDay(task.deadline):undefined;
  const fixedDay=task.fixed_start?businessDay(task.fixed_start):undefined;
- const expired=!!lastDay&&lastDay<today||!!fixedDay&&fixedDay<today;
- const initialDay=fixedDay??(plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:today);
+ const expired=!!task.deadline&&Date.parse(task.deadline)<=Date.now()||!!task.fixed_end&&Date.parse(task.fixed_end)<=Date.now();
+ const initialDay=fixedDay??(plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:plan.suggestedDay??today);
  const [editing,setEditing]=useState(false),[submitted,setSubmitted]=useState(false);
- const [value,setValue]=useState(initialDay);
+ const [value,setValue]=useState(initialDay),[defer,setDefer]=useState(false);
+ const [reason,setReason]=useState(''),[reviewOn,setReviewOn]=useState(today);
  const path='/tasks/'+encodeURIComponent(task.id)+'/personal-plan';
  const showForm=task.status==='active'&&(plan.needsAcceptance||editing);
  return <section className={'task-card-section personal-task-plan'+(plan.needsAcceptance?' awaiting-acceptance':'')} aria-label="Мой план задачи">
@@ -31,24 +32,29 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task
   {plan.plannedDay&&!fixedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
   {task.status==='active'&&!fixedDay&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
    <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
+  {plan.planReason&&<p className="calendar-warning">{plan.planReason}{plan.reviewOn&&' Проверка '+dayTitle.format(dateOf(plan.reviewOn))+'.'}</p>}
+  {plan.suggestedDay&&!plan.plannedDay&&!expired&&!fixedDay&&
+   <p className="muted">{plan.suggestedByManager?'Руководитель предложил':'Рекомендуемый день'} · {dayTitle.format(dateOf(plan.suggestedDay))}</p>}
   {showForm&&<form onSubmit={async e=>{
    e.preventDefault();setSubmitted(true);
-   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(!expired?{plannedDay:fixedDay??value}:{})};
-   const message=plan.needsAcceptance?(expired?'Ознакомление подтверждено.':'Ознакомление подтверждено, день добавлен в календарь.'):'День работы сохранён.';
+   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(defer?{deferral:{reason,reviewOn}}:!expired?{plannedDay:fixedDay??value}:{})};
+   const message=defer?'Причина и дата проверки сохранены.':plan.needsAcceptance?(expired?'Ознакомление подтверждено.':'Ознакомление подтверждено, день добавлен в календарь.'):'День работы сохранён.';
    if(await act(path,body,'PUT',message))setEditing(false);
   }}>
-   {expired?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
+   {defer?<><label>Почему пока нельзя выбрать день<textarea minLength={5} maxLength={500} required value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <label>День повторной проверки<input type="date" min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
     <label>День работы · МСК<input type="date" required min={today} max={lastDay} value={value}
      onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
-    {(!expired||plan.needsAcceptance)&&<button type="submit" className="button primary" disabled={busy}>
-     {plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):'Сохранить день'}</button>}
+    {(defer||!expired||plan.needsAcceptance)&&<button type="submit" className="button primary" disabled={busy}>
+     {defer?(plan.needsAcceptance?'Ознакомиться и сохранить причину':'Сохранить проверку'):plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):'Сохранить день'}</button>}
+    {!fixedDay&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
     {deadlineAction&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={deadlineAction.run}>{deadlineAction.label}</button>}
     {!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>
   </form>}
   {task.status==='active'&&!showForm&&!fixedDay&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{
-   setValue(initialDay);setSubmitted(false);setEditing(true);
+   setValue(initialDay);setSubmitted(false);setDefer(false);setEditing(true);
   }}>{plan.plannedDay?'Изменить день':'Запланировать'}</button>}
   {submitted&&error&&<p className="calendar-warning" role="alert">{error}</p>}
  </section>;

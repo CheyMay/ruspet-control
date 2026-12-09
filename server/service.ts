@@ -12,7 +12,7 @@ import {taskEditAccess} from './task-edit-permissions.js';
 import {controlsTask,staffWorkIds} from './staff-rollout.js';
 import {approvalHierarchy,approvalScope,approvalWatch,branchApprover,creatorFirstRoute,hierarchyRoute,requiresDeadlineApproval} from './approval-hierarchy.js';
 import {branchCovers,canApproveBranch,unassignedBranch} from '../shared/branches.js';
-import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
+import {assertDelegationDeadline,lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {recordTaskAction} from './undo-record.js';
 import {enqueueBitrixOperation} from './bitrix-live.js';
 import {loadBitrixResults} from './bitrix-results.js';
@@ -42,7 +42,7 @@ const planningFindings=new Set(['planned_overdue','missing_plan_start','missing_
 export async function event(db:Db,taskId:string|null,actor:string|null,kind:string,message:string,data:object={}) {
  if(taskId&&['review_submitted','task_completed'].includes(kind))await requireAcceptedDelegations(db,taskId);
  const after=(data as {after?:Task}).after;
- if(taskId&&after?.version&&['created','task_edited','review_submitted','review_returned','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
+ if(taskId&&after?.version&&['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
  const id=randomUUID();
  await db.query('INSERT INTO task_events(id,task_id,actor_id,kind,message,data) VALUES ($1,$2,$3,$4,$5,$6)',[id,taskId,actor,kind,message,JSON.stringify(data)]);
  if(taskId)await enqueueBitrixOperation(db,id,taskId,kind,message,data as Record<string,unknown>,actor);
@@ -178,7 +178,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   (SELECT state FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled') ORDER BY sequence LIMIT 1) AS "exchangeState"`,[id])).rows[0];
  const hierarchy=await approvalHierarchy(db);
  const deadlineHistory=includeDeadlineHistory&&approvals.length?(await loadDeadlineHistories(db,[id]))[id]??[]:[];
- const personalPlan=includePrivate?await taskPersonalPlan(user,task,db):null;
+ const personalPlan=includePrivate?await taskPersonalPlan(user,task,db,true):null;
  return {
   participants:task.workspace_read_only?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[[task.assignee_id,task.creator_id]])).rows:[],
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,assignmentReceipt:await taskAssignmentReceipt(task,personalPlan,db),deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
@@ -308,7 +308,7 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    assert(!bitrixAllowsDirectCompletion(task),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
   }
   assert(task.version===input.expectedVersion,409,'Задача изменилась. Обновите карточку.');
-  assert(task.status!=='completed',409,'Задача уже завершена.');
+  assert((task.status==='active'||task.status==='review'),409,'Задача уже завершена.');
   const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' FOR UPDATE",[id])).rows[0];
   assert(!pending||input.type==='completion'&&pending.type==='deadline',409,'У задачи уже есть активное согласование.');
   const cfg=await config(db),min=cfg.config.responseMinLength;
@@ -316,6 +316,7 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   assert(input.reason.trim().length>=min,400,`Причина запроса: минимум ${min} символов.`);
   if(input.type==='completion'&&taskRequiresResult(task))assert(plan.length>=min,400,`Результат: минимум ${min} символов.`);
   if(input.type==='deadline') { assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.'); validateDeadlinePolicy(input.proposedDeadline,input.reason); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
+  if(input.type==='deadline')await assertDelegationDeadline(db,task,input.proposedDeadline!);
   const hierarchy=await approvalHierarchy(db,true);
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
   const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,requester):undefined;
@@ -358,7 +359,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   assert(a.state==='pending',409,a.state==='stale'?'Запрос устарел из-за изменения задачи. В актуальной карточке можно посмотреть текущий статус и срок.':'Этот запрос уже обработан. Откройте актуальную задачу, чтобы посмотреть решение.');
   assert(!a.task_change?.routeIssue,409,'Нужен другой согласующий. Проверьте участников и маршрут задачи.');
   const hierarchy=await approvalHierarchy(db);
-  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
+  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel&&!a.route[a.current_step]?.substituteFor)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
   else assert(!isWorkingUser(user,a.requester_id),403,'Нельзя согласовать собственный запрос.');
   const approverId=a.route[a.current_step]?.userId;
   assert(approverId&&isWorkingUser(user,approverId),403,'Сейчас решение принимает другой согласующий.');
@@ -437,6 +438,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    const approvedDeadline=a.type==='deadline'?(input.approvedDeadline??a.approved_deadline??a.proposed_deadline):null;
    const deadlineAlreadySet=!!approvedDeadline&&Date.parse(approvedDeadline)===Date.parse(task.deadline??'');
    if(a.type==='deadline'&&!deadlineAlreadySet)assert(approvedDeadline&&Date.parse(approvedDeadline)>Date.now(),409,'Предложенный срок уже прошёл. Выберите актуальный срок или отклоните запрос.');
+   if(a.type==='deadline'&&!deadlineAlreadySet)await assertDelegationDeadline(db,task,approvedDeadline);
    const deadlineChangedByApprover=!!approvedDeadline&&Date.parse(approvedDeadline)!==Date.parse(a.proposed_deadline??'');
    const next=deadlineAlreadySet?task:a.type==='deadline'?
     (await db.query('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[task.id,approvedDeadline])).rows[0]:

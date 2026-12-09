@@ -1,3 +1,4 @@
+import {isWorkingUser} from '../shared/work-user.js';
 import {TaskId} from './TaskId.js';
 import {taskNumber} from '../shared/task-number.js';
 import {TaskGroupPicker} from './TaskGroups.js';
@@ -38,7 +39,7 @@ export function ReviewActions({task,user,busy,act,scope,withdrawsDeadline=false,
  const [comment,setComment]=useState('');
  const submit=user.id===task.assignee_id||user.id===task.creator_id||['admin','director','sales_head','branch_manager'].includes(user.role);
  const reviewer=canReview(user,task,scope);
- if(task.status==='completed'||task.status==='active'&&(!submit||bitrixAllowsDirectCompletion(task)||canComplete(user,task,scope))||task.status==='review'&&!reviewer)return null;
+ if(task.status==='canceled'||task.status==='completed'||task.status==='active'&&(!submit||bitrixAllowsDirectCompletion(task)||canComplete(user,task,scope))||task.status==='review'&&!reviewer)return null;
  const returning=task.status==='review';
  const required=returning||taskRequiresResult(task);
  return <form className="review-actions" onSubmit={async event=>{
@@ -153,6 +154,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const branches=[...new Set(users.map(person=>person.branch_id).filter(id=>id&&id!==unassignedBranch))].sort((a,b)=>a.localeCompare(b,'ru'));
  const ownerAllowed=!!assignees?.some(person=>person.id===owner);
  const assignedToCreator=mode!=='conditional'&&owner===(task?.creator_id??user.id);
+ const acceptanceChoice=extra.acceptanceRequired??(initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
+ const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
  const codeRequiresResult=resultRequiredByCode(title);
  const resultRequired=(extra.resultRequired??String(initial?.result_required??true))==='true';
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
@@ -173,6 +176,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   const common={price:task&&price===''?undefined:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
    critical:(extra.critical??String(initial?.critical??false))==='true',resultRequired:resultRequired,
+   ...(canSetAcceptance?{acceptanceRequired:acceptanceChoice==='auto'?null:acceptanceChoice==='true'}:{}),
    ...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
@@ -250,6 +254,10 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
    {canChooseResult&&<label><input type="checkbox" disabled={assignedToCreator||codeRequiresResult!==undefined} checked={!assignedToCreator&&(codeRequiresResult??resultRequired)}
     onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>{assignedToCreator?'Для задачи себе описание результата необязательно':codeRequiresResult!==undefined?(codeRequiresResult?'Описание результата обязательно по коду':'По коду описание результата необязательно'):'Требовать описание результата'}</label>}
+   {canSetAcceptance&&<label>Приёмка результата<select value={acceptanceChoice}
+    onChange={event=>setExtra({...extra,acceptanceRequired:event.target.value})}>
+    <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>
+   </select></label>}
   </fieldset>}
   {mode==='repeat'&&<div className="editor-grid compose-core">
    <label>Повторять<select name="frequency" value={schedule.frequency??'daily'} onChange={e=>setSchedule({...schedule,frequency:e.target.value})}><option value="daily">По дням</option><option value="weekly">По неделям</option><option value="monthly">По месяцам</option></select></label>

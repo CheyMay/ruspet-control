@@ -31,7 +31,7 @@ export async function listTaskReminders(u:User,id:string){return transaction(asy
  return {schedules,alerts,bound,oneTime};
 });}
 export async function saveTaskReminder(u:User,id:string,raw:ReminderInput,personalDelivery=false){const input=reminderInput.parse(raw);return transaction(async db=>{
- const t=await task(db,u,id,true);assert(t.status!=='completed',409,'Задача уже завершена.');
+ const t=await task(db,u,id,true);assert((t.status==='active'||t.status==='review'),409,'Задача уже завершена.');
  assert(input.recipientId===u.id||input.recipientId===t.assignee_id&&canManageTaskReminders(u,t),403,'Напоминание другому исполнителю назначает постановщик или руководитель.');
  const recipient=(await db.query('SELECT * FROM users WHERE id=$1',[input.recipientId])).rows[0];assert(recipient&&canSee(recipient,t),403,'Получателю задача недоступна.');
  const normalizedDays=[...input.days].sort((a,b)=>a-b),normalizedTimes=[...input.times].sort(),start=businessDay(new Date());
@@ -68,7 +68,7 @@ async function add(db:Db,recipient:string,key:string,kind:string,body:string,due
 export async function saveOneTimeReminder(u:User,id:string,due:string){
  return transaction(async db=>{
   const t=await task(db,u,id,true),when=new Date(due);
-  assert(t.status!=='completed',409,'Задача уже завершена.');
+  assert((t.status==='active'||t.status==='review'),409,'Задача уже завершена.');
   assert(Number.isFinite(+when)&&+when>Date.now(),400,'Выберите будущее время напоминания.');
   const key='task-once:'+u.id+':'+id+':'+when.toISOString();
   const expires=new Date(+at(businessDay(when),'00:00')+86400000);
@@ -94,7 +94,7 @@ export async function tickTaskReminders(now=new Date()){
   const day=businessDay(now),shifted=new Date(now.getTime()+10800000),weekday=shifted.getUTCDay()||7,hhmm=shifted.toISOString().slice(11,16),expires=new Date(at(day,'00:00').getTime()+86400000);
   const schedules=(await db.query('SELECT r.*,row_to_json(t) task,row_to_json(u) recipient FROM task_reminders r JOIN tasks t ON t.id=r.task_id JOIN users u ON u.id=r.recipient_id WHERE r.enabled AND ($1 OR r.personal_delivery)',[cfg.delivery])).rows;
   for(const r of schedules){
-   if(r.task.status==='completed'||r.task.assignee_id!==r.recipient_id&&r.recipient_id!==r.created_by||!canSee(r.recipient,r.task)){await db.query('UPDATE task_alerts SET canceled_at=$2 WHERE reminder_id=$1 AND acknowledged_at IS NULL AND canceled_at IS NULL',[r.id,now.toISOString()]);continue;}
+   if(r.task.status==='completed'||r.task.status==='canceled'||r.task.assignee_id!==r.recipient_id&&r.recipient_id!==r.created_by||!canSee(r.recipient,r.task)){await db.query('UPDATE task_alerts SET canceled_at=$2 WHERE reminder_id=$1 AND acknowledged_at IS NULL AND canceled_at IS NULL',[r.id,now.toISOString()]);continue;}
    const delta=Math.floor((at(day,'00:00').getTime()-at(r.start_date,'00:00').getTime())/86400000);
    if(delta<0||delta>r.weeks*7||!r.days.includes(weekday))continue;
    for(const time of r.times){const due=at(day,time);if(time>hhmm||due.getTime()<Date.parse(r.created_at)||due.getTime()>=Date.parse(r.created_at)+r.weeks*7*86400000)continue;
@@ -122,7 +122,7 @@ export async function tickTaskReminders(now=new Date()){
 }
 
 export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,allDelivery=true){
- const allowed=(await visibleTasks(u)).filter(t=>t.status!=='completed').map(t=>t.id);
+ const allowed=(await visibleTasks(u)).filter(t=>(t.status==='active'||t.status==='review')).map(t=>t.id);
  return (await pool.query(`SELECT a.* FROM task_alerts a CROSS JOIN (SELECT staff_work_ids() ids) scope
   WHERE recipient_id=$1 AND acknowledged_at IS NULL
   AND (a.kind NOT IN ('morning','noon') OR scope.ids IS NULL OR a.recipient_id=ANY(scope.ids))
@@ -131,7 +131,7 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
   AND (a.kind NOT IN ('morning','noon') OR NOT EXISTS(
    SELECT 1 FROM reports r CROSS JOIN LATERAL jsonb_array_elements(r.rows) x(task)
    JOIN tasks t ON t.id=x.task->>'id'
-   WHERE r.id=a.report_id AND t.status<>'completed' AND ${hasPendingTaskApproval}
+   WHERE r.id=a.report_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}
   ))
   AND (a.personal_plan_epoch IS NULL OR ${validPlanAlert})
   AND ($6 OR a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'task-once:%' OR a.dedupe_key LIKE 'fixed-task:%' OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled AND r.personal_delivery))

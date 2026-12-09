@@ -45,6 +45,7 @@ export function reportText(r:Report,includeTeam=true){
  if(s.approvalQueue?.clarificationIds.length)add('Ждут ответа на уточнение',s.approvalQueue.clarificationIds.length,'approval_clarification');
  lines.push('','Результаты за период');
  add('Завершены',s.activity.closed,'closed');
+ if(s.activity.canceled)add('Отменены',s.activity.canceled);
  add('Сданы на приёмку',s.activity.submitted,'submitted');
  add(s.outcomes?'Срок изменён':'Переносы и объяснения',s.activity.transfers,s.outcomes?'transferred':undefined);
  if(s.outcomes)add('Запрошен перенос',s.outcomes.requestedTransferIds.length,'requested_transfer');

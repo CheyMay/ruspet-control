@@ -9,7 +9,7 @@ import {responsibilityLabels,type DelegationClient} from '../shared/company-resp
 type LinkedTask={id:string;title:string;status:Task['status'];assignee_id:string};
 type Links={canDelegate:boolean;source:LinkedTask|null;copies:LinkedTask[]};
 type Targets=import('../shared/company-responsibility.js').DelegationTargets;
-const status:Record<Task['status'],string>={active:'В работе',review:'Ждёт приёмки',completed:'Завершено'};
+const status:Record<Task['status'],string>={active:'В работе',review:'Ждёт приёмки',completed:'Завершено',canceled:'Отменено'};
 const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000).toISOString().slice(0,16):'';
 
 export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false}:{readOnly?:boolean;waitingClarification?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
@@ -18,6 +18,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
  const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(false),[targets,setTargets]=useState<Targets|null>(null);
  const available=!readOnly&&!waitingClarification&&(links?.canDelegate??(user.role!=='employee'&&task.assignee_id===user.id&&task.status==='active'));
  const [manual,setManual]=useState(false),[assignee,setAssignee]=useState('');
+ const [proposedDay,setProposedDay]=useState('');
  const [deadline,setDeadline]=useState(moscowInput(task.deadline));
  const policy=deadline===moscowInput(task.deadline)?'normal':deadlinePolicy(deadline&&deadline+':00+03:00');
  const target=manual||!targets?.responsibility.managerId?assignee:targets.responsibility.managerId;
@@ -59,7 +60,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   try{
    const copy=await api<{id:string}>('/tasks/'+encodeURIComponent(task.id)+'/delegate','POST',{
     ...(targets.responsibility.managerId&&!manual?{responsibilityToken:targets.responsibility.token}:{assigneeId:fields.get('assigneeId')}),instruction:fields.get('instruction'),deadlineReason:fields.get('deadlineReason')??undefined,expectedVersion:task.version,
-    ...(client?{companyId:client.id}:{}),
+    ...(client?{companyId:client.id}:{}),...(proposedDay?{proposedDay}:{}),
     ...(date!==moscowInput(task.deadline)?{deadline:date?new Date(date+':00+03:00').toISOString():null}:{})
    });
    setNewId(copy.id);setShow(false);onCreated();
@@ -67,7 +68,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
  }
  if(!available&&!links?.source&&!links?.copies.length&&!task.delegated_from_id)return null;
  return <section className="task-delegation">
-  <div className="automation-heading"><h3>Делегирование</h3>{available&&<button className="button secondary" type="button" onClick={()=>{setTargets(null);setManual(false);setAssignee('');setDeadline(moscowInput(task.deadline));setError('');setClient(null);setClientQuery('');setClients(null);setClientError('');setShow(true);}}>Делегировать задачу</button>}</div>
+  <div className="automation-heading"><h3>Делегирование</h3>{available&&<button className="button secondary" type="button" onClick={()=>{setTargets(null);setManual(false);setAssignee('');setDeadline(moscowInput(task.deadline));setProposedDay('');setError('');setClient(null);setClientQuery('');setClients(null);setClientError('');setShow(true);}}>Делегировать задачу</button>}</div>
   {available&&task.creator_id!==user.id&&task.creator_id!==task.assignee_id&&<details>
    <summary>Вернуть постановщику на уточнение</summary>
    <form onSubmit={async e=>{
@@ -95,7 +96,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   </div></div>)}
   {show&&<div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}>
    <div className="panel-heading"><div><h2>Делегировать задачу</h2><p><TaskId number={task.id}/> · {task.title}</p></div><button type="button" className="text-button" disabled={busy} onClick={()=>setShow(false)}>Закрыть</button></div>
-   <p className="muted">Поручение получит поля исходной задачи. Руководитель принимает результат. {task.completion_reviewers?.length?'После приёмки всех поручений сдайте исходную задачу на её дополнительную приёмку.':'После приёмки всех поручений исходная задача закроется автоматически.'}</p>
+   <p className="muted">Руководитель принимает результаты поручений. После этого основная задача переходит к своей приёмке или закрывается.</p>
    {error&&<p className="alert error" role="alert">{error}</p>}
    {!targets&&!error&&<p role="status">Загружаем подчинённых…</p>}
    {targets?.people.length===0&&<p>В вашей области нет доступных подчинённых.</p>}
@@ -111,8 +112,18 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
    {!!targets?.people.length&&<>
     {targets.responsibility.managerId&&!manual?<div className="inline-note"><p>Менеджер клиента «{targets.responsibility.companyName}» · <strong>{targets.responsibility.managerName}</strong>{targets.responsibility.source&&<> · {responsibilityLabels[targets.responsibility.source]}</>}</p><button type="button" className="text-button" onClick={()=>setManual(true)}>Выбрать другого сотрудника</button></div>:<><p className="muted">{targets.responsibility.reason||'Выберите другого доступного сотрудника.'}</p><label>Подчинённый<select name="assigneeId" value={assignee} onChange={e=>setAssignee(e.target.value)} required><option value="" disabled>Выберите сотрудника</option>{targets.people.map(person=><option value={person.id} key={person.id}>{person.name} · {person.branch_id}</option>)}</select></label></>}
     {workload&&<p className="muted">В работе {workload.active} · в плане на сегодня {workload.today} · просрочено {workload.overdue}</p>}
+    {!!workload?.days?.length&&<div>
+     <label>Предложить менеджеру день работы<select value={proposedDay} onChange={event=>setProposedDay(event.target.value)}>
+      <option value="">Менеджер сам выберет день</option>
+      {workload.days.filter(day=>!deadline||day.day<=deadline.slice(0,10)).map(day=><option key={day.day} value={day.day}>
+       {day.day.split('-').reverse().join('.')} · в плане {day.tasks}{day.day===workload.suggestedDay?' · рекомендуем':''}
+      </option>)}
+     </select></label>
+     {(workload.days.find(day=>day.day===(proposedDay||workload.suggestedDay))?.fixed??[]).map(slot=>
+      <p className="muted" key={slot.start}>Занято · {moscowInput(slot.start).slice(11)}–{moscowInput(slot.end).slice(11)} МСК</p>)}
+    </div>}
     <label>Крайний срок поручения · МСК<input name="deadline" type="datetime-local" max={moscowInput(task.deadline)||undefined}
-     required={!!task.deadline} value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
+     required={!!task.deadline} value={deadline} onChange={e=>{setDeadline(e.target.value);if(e.target.value&&proposedDay>e.target.value.slice(0,10))setProposedDay('');}}/></label>
     {policy==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea name="deadlineReason" required minLength={12} maxLength={1000} rows={2}/></label>}
     {policy==='excessive'&&<p className="alert error">Выберите срок в пределах шести месяцев.</p>}
     <p className="muted">Крайний срок исходной задачи · {moscowTimestamp(task.deadline)}</p>

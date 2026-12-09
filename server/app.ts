@@ -1,5 +1,6 @@
+import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
-import {reviewerInput,setTaskReviewers} from './task-reviewers.js';
+import {replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {pilotMonitoring} from './pilot-monitoring.js';
 import {notifyTaskBranchLead} from './notifications.js';
@@ -27,7 +28,7 @@ import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions} from 
 import {ownerControls} from './owner-controls.js';
 import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,removeMeeting} from './meetings.js';
 import {meetingMaxParts} from '../shared/meetings.js';
-import {taskIntegration} from './bitrix-fields.js';
+import {requestTaskReconciliation,taskIntegration} from './bitrix-fields.js';
 import {pilotReadiness,pilotQueue} from './pilot-readiness.js';
 import {managementProgress,resetObservation,setNudgePreference,nudgeTeam} from './management.js';
 import {lastUndo,staffUndoHistory,undoLastAction,undoStaffAction} from './undo.js';
@@ -269,6 +270,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/tasks/:id/results',compress,async(req,res)=>res.json(
   await service.taskBitrixResults(req.actor,String(req.params.id),req.get(viewAsHeader)===undefined)));
  app.get('/api/tasks/:id/integration',async(req,res)=>res.json(await taskIntegration(req.actor,String(req.params.id))));
+ app.post('/api/tasks/:id/integration/refresh',async(req,res)=>{
+  res.status(202).json(await requestTaskReconciliation(req.actor,String(req.params.id)));
+ });
  app.get('/api/pilot/monitoring',async(req,res)=>res.json(await pilotMonitoring(req.actor,z.iso.date().optional().parse(req.query.day))));
  app.get('/api/task-sync',async(req,res)=>{assert(req.actor.role==='admin',403,'Состояние интеграции доступно администратору.');res.json(await taskSyncStatus());});
  app.get('/api/alerts',async(req,res)=>res.json(await userAlerts(req.actor,req.get(viewAsHeader)===undefined)));
@@ -305,7 +309,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/delegate',async(req,res)=>res.status(201).json(await delegateTask(req.actor,String(req.params.id),z.object({
   assigneeId:z.string().trim().min(1).max(100).optional(),companyId:z.uuid().optional(),responsibilityToken:z.string().regex(/^[a-f0-9]{64}$/).optional(),expectedVersion:z.number().int().positive(),
-  instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),deadlineReason:z.string().trim().max(1000).optional()
+  instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),deadlineReason:z.string().trim().max(1000).optional()
  }).parse(req.body))));
  app.get('/api/tasks/:id/assignees',async(req,res)=>res.json(await taskAssignees(req.actor,String(req.params.id))));
  app.get('/api/task-assignees',async(req,res)=>res.json(await newTaskAssignees(req.actor)));
@@ -545,6 +549,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   }
   res.json({results});
  });
+ app.post('/api/tasks/:id/lifecycle',async(req,res)=>{
+  await taskWrite(req,res,200,()=>changeTaskLifecycle(req.actor,String(req.params.id),lifecycleInput.parse(req.body)));
+ });
  app.post('/api/tasks/:id/review',async(req,res)=>{
   const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),expectedVersion:z.number().int().positive()}).parse(req.body);
   await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion));
@@ -590,6 +597,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),proposedDeadline:date.optional(),expectedVersion:z.number().int().positive()}).parse(req.body))));
  app.post('/api/approvals/history-refresh',async(req,res)=>res.json(await service.queueApprovalHistories(req.actor)));
+ app.put('/api/approvals/:id/reviewer',async(req,res)=>{
+  res.json(await replaceCurrentReviewer(req.actor,z.uuid().parse(req.params.id),reviewerReplacementInput.parse(req.body)));
+ });
  app.post('/api/approvals/:id/decision',async(req,res)=>taskWrite(req,res,200,()=>service.decide(req.actor,z.uuid().parse(req.params.id),z.object({decision:z.enum(['approve','reject','later','clarify']),comment:z.string().trim().max(4000).default(''),expectedStep:z.number().int().min(0).optional(),expectedRevision:z.number().int().positive().optional(),approvedDeadline:date.optional(),forwardToBranch:z.boolean().optional(),remindMinutes:z.number().int().min(5).max(1440).optional()}).parse(req.body))));
  app.post('/api/approvals/:id/clarification',async(req,res)=>{
   const {answer,expectedRevision}=z.object({answer:z.string().trim().min(5).max(4000),expectedRevision:z.number().int().positive().optional()}).parse(req.body);
@@ -650,7 +660,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   if(error instanceof ZodError)return res.status(400).json({error:'Проверьте заполнение полей.',fields:error.issues.map(i=>({path:i.path,message:i.message}))});
   if(error instanceof AppError)return res.status(error.status).json({error:error.message});
   const code=(error as {code?:string}).code;if(code==='23505'||code==='40001'||code==='40P01')return res.status(409).json({error:'Данные уже изменены другим действием. Обновите страницу.'});
-  if(error instanceof Error&&['task_fixed_overlap','task_fixed_deadline'].includes((error as Error&{constraint?:string}).constraint??''))return res.status(409).json({error:error.message});
+  if(error instanceof Error&&['task_fixed_overlap','task_fixed_deadline','task_delegation_deadline'].includes((error as Error&{constraint?:string}).constraint??''))return res.status(409).json({error:error.message});
   if((error as {status?:number}).status===400)return res.status(400).json({error:'Некорректный запрос.'});
   if((error as {status?:number}).status===413)return res.status(413).json({error:'Файл превышает допустимый размер.'});
   console.error('Request failed',error instanceof Error?error.message:'unknown');res.status(500).json({error:'Не удалось выполнить действие. Попробуйте ещё раз.'});

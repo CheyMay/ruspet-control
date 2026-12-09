@@ -1,3 +1,6 @@
+import {parsePrice,taskPrice} from '../shared/pricing.js';
+import {taskAcceptanceSetting} from '../shared/actions.js';
+import {queueRefresh} from './bitrix-events.js';
 import {pool,type Db} from './db.js';
 import {assert,canSee} from './domain.js';
 import type {User,Task} from '../shared/types.js';
@@ -43,13 +46,46 @@ export async function taskIntegration(actor:User,id:string,includeFields=true){
  const link=(await pool.query('SELECT external_id,live_enabled,conflict,checked_at FROM bitrix_task_links WHERE task_id=$1',[id])).rows[0];
  const op=(await pool.query("SELECT event_id,state,error FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled') ORDER BY sequence LIMIT 1",[id])).rows[0];
  if(!link&&!op)return {linked:false,enabled:false,state:'local',fields:[],error:null};
- const cfg=(await pool.query('SELECT enabled,sync_linked_tasks FROM bitrix_live_config WHERE id=1')).rows[0];
+ const cfg=(await pool.query('SELECT enabled,sync_linked_tasks,price_field FROM bitrix_live_config WHERE id=1')).rows[0];
  if(!link)return {linked:false,enabled:cfg.sync_linked_tasks,state:op.state,operationId:op.event_id,paused:!cfg.enabled,fields:[],error:op.error};
- const source=(await pool.query('SELECT raw,fetched_at FROM bitrix_task_snapshots WHERE external_id=$1',[link.external_id])).rows[0];
+ const source=(await pool.query('SELECT raw,snapshot,fetched_at FROM bitrix_task_snapshots WHERE external_id=$1',[link.external_id])).rows[0];
  const enabled=link.live_enabled||cfg.sync_linked_tasks;
  const showFields=includeFields&&(actor.role==='admin'||link.live_enabled&&!link.conflict);
  const catalog=showFields?(await pool.query('SELECT code,description FROM bitrix_field_catalog')).rows:[];
  const raw=source?.raw||{};
  const fields=showFields?Object.entries(raw).map(([code,value])=>{const title=catalog.find(f=>f.code.replaceAll('_','').toLowerCase()===code.replaceAll('_','').toLowerCase())?.description.title;return {code,title:typeof title==='string'?title:code,value}}):[];
- return {linked:true,enabled,operationId:op?.event_id||null,paused:enabled&&!cfg.enabled,state:op?.state||(enabled?(link.conflict?'blocked':cfg.enabled?'synced':'paused'):'read_only'),error:op?.error||link.conflict||null,checkedAt:link.checked_at,fetchedAt:source?.fetched_at,externalId:String(link.external_id),fields};
+ const confirmedAt=(await pool.query("SELECT max(finished_at) AS at FROM bitrix_operations WHERE task_id=$1 AND state='sent'",[id])).rows[0].at;
+ const snapshot=source?.snapshot;
+ const pairs=snapshot&&includeFields?await pool.query<{id:string;name:string;external_id:string|null}>(
+  `SELECT u.id,u.name,l.external_id::text FROM users u LEFT JOIN bitrix_user_links l ON l.user_id=u.id
+   WHERE u.id=ANY($1) OR l.external_id::text=ANY($2)`,[[task.creator_id,task.assignee_id],[snapshot?.createdBy,snapshot?.responsibleId].filter(Boolean)]):null;
+ const person=(value:string|undefined,external=false)=>value?(pairs?.rows.find(row=>row[external?'external_id':'id']===value)?.name??value):null;
+ const linkedId=(userId:string)=>pairs?.rows.find(row=>row.id===userId)?.external_id;
+ const statuses:Record<string,string>={active:'В работе',review:'На приёмке',completed:'Завершена',canceled:'Отменена в РУСПЭТ'};
+ const bitrixStatus:Record<string,string>={'1':'В работе','2':'В работе','3':'В работе','4':'На приёмке','5':'Завершена','6':'Отложена','7':'В работе'};
+ const types=(local:unknown,remote:unknown,field:string,action:string,matched=JSON.stringify(local)===JSON.stringify(remote))=>({field,local,remote,
+  matched,checkedAt:source?.fetched_at??null,action});
+ const priceValue=cfg.price_field?fieldValue(raw,cfg.price_field):undefined;
+ const changes=includeFields&&(actor.role==='admin'||!link.conflict)&&snapshot?[
+  types(task.title,snapshot.title,'Название','Обмен в обе стороны'),
+  types(task.description,snapshot.description,'Описание','Обмен в обе стороны'),
+  types(task.deadline?new Date(task.deadline).toISOString():null,snapshot.deadline,'Крайний срок','В обе стороны по правилам задачи'),
+  types(statuses[task.status],bitrixStatus[snapshot.status]??snapshot.status,'Статус','Сверка с правилами приёмки'),
+  types(person(task.creator_id),person(snapshot.createdBy,true),'Постановщик','Смена в РУСПЭТ требует сверки',!!snapshot.createdBy&&linkedId(task.creator_id)===snapshot.createdBy),
+  types(person(task.assignee_id),person(snapshot.responsibleId,true),'Исполнитель','В обе стороны по привязанным профилям',!!snapshot.responsibleId&&linkedId(task.assignee_id)===snapshot.responsibleId),
+  types(taskPrice(task),parsePrice(typeof priceValue==='string'?priceValue.replace(/\|RUB$/i,''):priceValue),'Цена',
+   cfg.price_field?'Обмен в обе стороны':'Назначьте поле цены в настройках'),
+  types(taskAcceptanceSetting(task),readTaskControl(raw),'Обязательная приёмка','Проверить TASK_CONTROL'),
+ ]:[];
+ return {linked:true,enabled,changes,confirmedAt,canRefresh:actor.role==='admin',operationId:op?.event_id||null,paused:enabled&&!cfg.enabled,state:op?.state||(enabled?(link.conflict?'blocked':cfg.enabled?'synced':'paused'):'read_only'),error:op?.error||link.conflict||null,checkedAt:link.checked_at,fetchedAt:source?.fetched_at,externalId:String(link.external_id),fields};
+}
+
+export async function requestTaskReconciliation(actor:User,id:string){
+ assert(actor.role==='admin',403,'Запуск сверки доступен администратору.');
+ const link=(await pool.query(`SELECT t.id,l.live_enabled,l.external_id::text,
+  coalesce(c.portal,g.portal) AS portal FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id
+  CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g WHERE t.id=$1 AND c.id=1 AND g.id=1`,[id])).rows[0];
+ assert(link?.portal,409,'Для задачи нужно подтвердить связь с порталом Битрикс24.');
+ await queueRefresh(pool,link.portal,link.live_enabled?'task':'task_inbound',link.external_id);
+ return {queued:true};
 }

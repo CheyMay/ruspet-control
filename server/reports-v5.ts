@@ -87,7 +87,7 @@ export async function generateReport(u:User,kind:string,slot:string,now:Date,raw
   if(view!=='created'&&day===moscowDay(now)&&Math.abs(to.getTime()-now.getTime())<1000)await captureFronts(db,owners,now);
   const fronts=(await db.query('SELECT * FROM work_fronts WHERE user_id=ANY($1) AND day=$2 AND captured_at<=$3',[owners,day,to.toISOString()])).rows.map((f:FrontSnapshot)=>({...f,rows:f.rows.filter(t=>canRead(t)&&inView(t))}));
   const selectedQueue=p.queue?p.queue:['today','overdue','review'].includes(kind)?kind:'all';
-  const queueMatches=(t:Task)=>selectedQueue==='all'||selectedQueue==='today'&&!!t.deadline&&moscowDay(t.deadline)===day||selectedQueue==='overdue'&&!!t.deadline&&new Date(t.deadline)<to||selectedQueue==='review'&&t.status==='review'||selectedQueue==='completed'&&t.status==='completed'||selectedQueue==='no_deadline'&&!t.deadline||selectedQueue==='front'&&t.status!=='completed'&&frontTasks([t],day).length>0;
+  const queueMatches=(t:Task)=>selectedQueue==='all'||selectedQueue==='today'&&!!t.deadline&&moscowDay(t.deadline)===day||selectedQueue==='overdue'&&!!t.deadline&&new Date(t.deadline)<to||selectedQueue==='review'&&t.status==='review'||selectedQueue==='completed'&&t.status==='completed'||selectedQueue==='no_deadline'&&!t.deadline||selectedQueue==='front'&&(t.status==='active'||t.status==='review')&&frontTasks([t],day).length>0;
   const retracted=new Set((await db.query('SELECT r.event_id FROM event_retractions r JOIN task_events e ON e.id=r.event_id WHERE e.task_id=ANY($1) AND r.created_at<=$2',[allowedIds,to.toISOString()])).rows.map(r=>r.event_id));
   const inRange=history.filter(e=>!retracted.has(e.id)).filter(e=>Date.parse(e.created_at)>=from.getTime()&&Date.parse(e.created_at)<=to.getTime()).filter(e=>{
    const t=(e.data.after||e.data.before) as Task|undefined;const snapshot=t?.id?t:atTime(e.task_id!,new Date(e.created_at));const before=e.data.before as Task|undefined;
@@ -107,7 +107,7 @@ export async function generateReport(u:User,kind:string,slot:string,now:Date,raw
    .sort((a,b)=>compareWorkPlan(a,b,nextDay));
   else if(p.queue)tasks=filtered;
   else if(['today','overdue','review'].includes(kind))tasks=scoped.filter(t=>taskQueue(t,to)===kind||kind==='overdue'&&elapsedToday(t,to));
-  else if(view==='created')tasks=scoped.filter(t=>t.status!=='completed'||closedIds.has(t.id));
+  else if(view==='created')tasks=scoped.filter(t=>(t.status==='active'||t.status==='review')||closedIds.has(t.id));
   else tasks=scoped.filter(t=>frontTasks([t],day).length>0||closedIds.has(t.id)||kind==='period'&&touched.has(t.id));
   if(controlledOnly&&live&&view==='mine')tasks=tasks.filter(t=>t.status==='completed'||t.status==='active'&&!currentApproval.has(t.id));
   if(p.actorId)tasks=tasks.filter(t=>touched.has(t.id));
@@ -117,7 +117,7 @@ export async function generateReport(u:User,kind:string,slot:string,now:Date,raw
   if(!summary.front.capturedAt&&view!=='created'&&kind!=='nextday')summary.notes.push('Утренний фронт на выбранную дату не был сохранён. Сравнение «ожидалось / сделано» недоступно.');
   else if(summary.front.capturedAt&&new Date(summary.front.capturedLatest||summary.front.capturedAt).getTime()>localDayStart(day).getTime()+9*3600000+60000)summary.notes.push('Фронт впервые сохранён после 09:00; сравнение начинается с фактического времени снимка.');
   const previous=(await db.query('SELECT id,created_at,rows,summary,analysis FROM reports WHERE scope=$1 AND kind=$2 AND comparison_key=$3 AND (summary->>\'to\')::timestamptz<=$4 ORDER BY created_at DESC,id DESC LIMIT 1',[scope,kind,key,to.toISOString()])).rows[0]||null;
-  if(previous?.summary){summary.previous={id:previous.id,at:previous.summary.to,closedChange:summary.activity.closed-previous.summary.activity.closed,processedChange:summary.activity.processed-previous.summary.activity.processed,openChange:tasks.filter(t=>t.status!=='completed').length-Number(previous.summary.openCount||0)};}
+  if(previous?.summary){summary.previous={id:previous.id,at:previous.summary.to,closedChange:summary.activity.closed-previous.summary.activity.closed,processedChange:summary.activity.processed-previous.summary.activity.processed,openChange:tasks.filter(t=>(t.status==='active'||t.status==='review')).length-Number(previous.summary.openCount||0)};}
   const approvalQueue=live&&kind!=='nextday'?{decisionIds:[] as string[],clarificationIds:[] as string[]}:undefined;
   const taskIds=new Set(tasks.map(t=>t.id));
   if(approvalQueue){
@@ -128,14 +128,14 @@ export async function generateReport(u:User,kind:string,slot:string,now:Date,raw
    }
   }
   const c=(await db.query('SELECT * FROM control_requests WHERE task_id=ANY($1)',[[...taskIds]])).rows,cfg=await config(db);
-  const stored:ReportSummary&{openCount:number}={...summary,approvalQueue,openCount:tasks.filter(t=>t.status!=='completed').length};
+  const stored:ReportSummary&{openCount:number}={...summary,approvalQueue,openCount:tasks.filter(t=>(t.status==='active'||t.status==='review')).length};
   if(kind==='nextday'){
    stored.tomorrow={...summary.tomorrow,ids:[...taskIds],total:tasks.length,prices:summary.prices,
     overdue:tasks.filter(t=>businessDay(t.deadline!)<nextDay).length,today:tasks.filter(t=>businessDay(t.deadline!)===nextDay).length};
   }
   if(view==='created'){
    const reviewScope=live?approvalScope(await approvalHierarchy(db)):null;
-   const open=tasks.filter(t=>t.status!=='completed');
+   const open=tasks.filter(t=>(t.status==='active'||t.status==='review'));
    const moved=new Set(inRange.filter(e=>e.task_id&&taskIds.has(e.task_id)&&workKinds.has(reportOutcome(e))).map(e=>e.task_id!));
    const closedOnTime=new Set<string>(),closedLate=new Set<string>();
    for(const e of inRange){

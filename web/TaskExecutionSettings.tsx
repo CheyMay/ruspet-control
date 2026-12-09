@@ -1,5 +1,7 @@
 import {useState} from 'react';
-import type {Task,TaskDetail} from '../shared/types.js';
+import type {Approval,Task,TaskDetail,User} from '../shared/types.js';
+import {isWorkingUser} from '../shared/work-user.js';
+import {activeTaskApproval} from '../shared/actions.js';
 import {moscowClock} from '../shared/personal-calendar.js';
 
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
@@ -63,4 +65,52 @@ export function FixedTaskTime({task,editable,act,busy}:{task:Task;editable:boole
    </form>
   </details>}
  </section>;
+}
+
+export function ReviewerReplacement({approval,detail,busy,act}:{approval:Approval;detail:TaskDetail;busy:boolean;act:Act}){
+ const [userId,setUserId]=useState(''),[reason,setReason]=useState('');
+ const people=detail.reviewerSettings?.people.filter(person=>person.available&&person.id!==approval.requester_id&&
+  person.id!==detail.task.assignee_id&&!approval.route.some(step=>step.userId===person.id));
+ if(!activeTaskApproval(detail.task,approval)||!people?.length)return null;
+ return <details className="task-card-section"><summary>Заменить согласующего на текущем этапе</summary>
+  <form onSubmit={async event=>{
+   event.preventDefault();
+   if(await act('/approvals/'+approval.id+'/reviewer',{userId,reason,revision:approval.action_revision,step:approval.current_step},'PUT','Согласующий заменён.')){
+    setUserId('');setReason('');
+   }
+  }}>
+   <label>Кому передать<select required value={userId} onChange={event=>setUserId(event.target.value)}>
+    <option value="">Выберите сотрудника</option>{people.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+   </select></label>
+   <label>Причина замены<textarea required minLength={5} maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+   <button className="button secondary" disabled={busy||!userId}>Передать этап</button>
+  </form>
+ </details>;
+}
+
+const lifecycleLabels={withdraw:'Отозвать сдачу',cancel:'Отменить задачу',reopen:'Открыть задачу повторно'} as const;
+export function TaskLifecycle({detail,user,busy,act}:{detail:TaskDetail;user:User;busy:boolean;act:Act}){
+ const [action,setAction]=useState<keyof typeof lifecycleLabels|null>(null),[reason,setReason]=useState('');
+ const {task,submissions,approvals}=detail;
+ const submission=submissions.find(item=>item.state==='review');
+ const approval=approvals.find(item=>activeTaskApproval(task,item));
+ const manage=user.role==='admin'||isWorkingUser(user,task.creator_id);
+ const actions:(keyof typeof lifecycleLabels)[]=[];
+ if(task.status==='review'&&submission&&!submission.automatic&&(user.role==='admin'||isWorkingUser(user,submission.author_id))&&
+  (!approval||approval.type==='completion'&&approval.current_step===0))actions.push('withdraw');
+ if(manage)actions.push(task.status==='active'||task.status==='review'?'cancel':'reopen');
+ if(!actions.length)return null;
+ return <div className="calendar-actions">
+  {actions.map(item=><button type="button" className="text-button" key={item} disabled={busy}
+   onClick={()=>{setAction(item);setReason('');}}>{lifecycleLabels[item]}</button>)}
+  {action&&actions.includes(action)&&<form onSubmit={async event=>{
+   event.preventDefault();
+   if(await act('/tasks/'+encodeURIComponent(task.id)+'/lifecycle',{action,reason,version:task.version},'POST','Изменение сохранено.'))setAction(null);
+  }}>
+   <label>{lifecycleLabels[action]}<textarea required minLength={5} maxLength={2000} value={reason}
+    placeholder={action==='reopen'?'Что нужно сделать и какой результат ожидается?':'Укажите причину'} onChange={event=>setReason(event.target.value)}/></label>
+   <button className="button primary" disabled={busy}>Подтвердить</button>
+   <button type="button" className="button secondary" disabled={busy} onClick={()=>setAction(null)}>Назад</button>
+  </form>}
+ </div>;
 }

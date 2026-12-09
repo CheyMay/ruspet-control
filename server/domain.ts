@@ -16,7 +16,7 @@ export const canManageTaskReminders = (u:User,t:Task) => canSee(u,t)&&(t.creator
 export const canManage = (u:User) => ['admin','director','branch_manager','sales_head'].includes(u.role);
 export function moscowDay(date: Date|string = new Date()): string { return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(date)); }
 export function evaluate(task: Task, rules: Rules, now = new Date(), allTasks:Task[] = []) {
- if(task.status==='completed'||isSelfTask(task)||exclusionReason(task)) return [];
+ if(task.status==='completed'||task.status==='canceled'||isSelfTask(task)||exclusionReason(task)) return [];
  const result: {rule:string;severity:string;message:string}[]=[];
  const add=(rule:string,message:string,severity='warning')=>result.push({rule,message,severity});
  if(rules.requiredPrice!==false&&taskPrice(task)===null)add('missing_price','Не заполнена обязательная цена задачи');
@@ -42,7 +42,7 @@ export function evaluate(task: Task, rules: Rules, now = new Date(), allTasks:Ta
  return result;
 }
 export function metrics(tasks:Task[],approvals:Approval[],controls:ControlRequest[],now=new Date()):Metrics {
- const active=tasks.filter(t=>t.status!=='completed');
+ const active=tasks.filter(t=>(t.status==='active'||t.status==='review'));
  const byId=new Map(active.map(task=>[task.id,task]));
  const pending=new Set(approvals.flatMap(a=>{const t=byId.get(a.task_id);return t&&activeTaskApproval(t,a)?[t.id]:[];}));
  const execution=active.filter(t=>!pending.has(t.id));

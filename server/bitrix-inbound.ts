@@ -158,6 +158,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   const localReview=local.status==='review'&&next.status==='active'&&base.status==='active'&&
    next.assignee_id===local.assignee_id&&next.creator_id===local.creator_id;
   const protectedFields=new Set<Property>();
+  if(task.status==='canceled'){protectedFields.add('status');protectedFields.add('completed_at');}
+  if(task.acceptance_required!=null&&task.acceptance_required!==next.bitrix_task_control)protectedFields.add('bitrix_task_control');
   if(task.fixed_start||task.deadline_reviewers?.length)protectedFields.add('deadline');
   if(await blocksExternalCompletion(db,task,next.status)){protectedFields.add('status');protectedFields.add('completed_at');}
   const changed=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&!protectedFields.has(key)&&

@@ -28,7 +28,7 @@ async function taskList(u:User,ch:string,p:Payload,items:TaskListItem[],label:st
  const start=page*tasksPerPage,slice=items.slice(start,start+tasksPerPage);
  const lines=slice.map(({task:t,hint,pending})=>{
   const facts=['#'+taskNumber(t),hint||botTaskStatus(t,now,pending)];
-  if(t.status!=='completed')facts.push(botDue(t,now));
+  if((t.status==='active'||t.status==='review'))facts.push(botDue(t,now));
   return `<b>${h(compactTaskTitle(t.title,126))}</b>\n${h(facts.join(' · '))}\nИсполнитель · ${h(name(t.assignee_id))}\nПостановщик · ${h(name(t.creator_id))}`;
  });
  const list:ListOrigin={op:p.op,page,filter:p.filter,owner:p.owner,query:p.query,target:p.target,team:p.team};
@@ -180,7 +180,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
    const assigned=owners.get(task.assignee_id)??[];
    assigned.push(task);owners.set(task.assignee_id,assigned);
   }
-  const people=[...owners].map(([id,tasks])=>({id,name:name(id),open:tasks.filter(t=>t.status!=='completed').length,...summarize(tasks,now,pausedTasks)}))
+  const people=[...owners].map(([id,tasks])=>({id,name:name(id),open:tasks.filter(t=>(t.status==='active'||t.status==='review')).length,...summarize(tasks,now,pausedTasks)}))
    .sort((a,b)=>b.overdue-a.overdue||b.today-a.today||b.open-a.open||a.name.localeCompare(b.name,'ru'));
   const page=Math.max(0,Math.min(p.page||0,Math.ceil(people.length/6)-1));
   const shown=people.slice(page*6,page*6+6);
@@ -198,7 +198,7 @@ export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool)
  const placed=data.tasks.filter(task=>task.creator_id===u.id);
  if(p.owner&&owner!==u.id)assert(canManage(u)&&scoped.length&&(teamTasks||teamIds.has(owner)||hasCompanyOverview(u)),404,'Сотрудник вне доступной команды.');
  const matches=(t:Task,filter:string)=>{
-  if(filter==='open'||filter==='mine')return t.status!=='completed';
+  if(filter==='open'||filter==='mine')return (t.status==='active'||t.status==='review');
   if(filter==='active')return t.status==='active';
   if(filter==='review'||filter==='completed')return t.status===filter;
   if(pausedTasks.has(t.id))return false;

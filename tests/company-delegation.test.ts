@@ -207,17 +207,22 @@ test('an active source approval defers automatic completion until it is resolved
  assert.equal(await reviews.runDelegationReviews(),0);assert.equal((await row(id)).version,2);
 });
 
-test('removing additional acceptance resumes automatic completion of a delegated source',async()=>{
+test('all accepted delegations submit the source to its own additional review exactly once',async()=>{
  const id=await source(),child=await workflow.delegateTask(lead,id,{assigneeId:anna.id,expectedVersion:1});
  await db.pool.query('INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$2,$3)',[admin.id,admin.id,'unused test hash']);
  assert.equal((await request(director,'/tasks/'+id+'/reviewers',{revision:0,deadline:[],completion:[admin.id]},'PUT')).status,200);
  await submit(child.id,anna);await accept(child.id);
  assert.equal(await reviews.runDelegationReviews(),0);
- assert.equal((await row(id)).status,'active');
- assert.equal((await request(director,'/tasks/'+id+'/reviewers',{revision:1,deadline:[],completion:[]},'PUT')).status,200);
- assert.equal(await reviews.runDelegationReviews(),1);
+ assert.equal((await row(id)).status,'review');
+ const service=await import('../server/service.js');
+ const detail=await service.detail(director,id);
+ assert.deepEqual(detail.submissions[0].based_on_tasks,[child.id]);
+ const approval=detail.approvals.find(item=>item.state==='pending')!;
+ assert.deepEqual(approval.route.map(step=>step.userId),[director.id,admin.id]);
+ await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
+ assert.equal((await row(id)).status,'review');
+ await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
  assert.equal((await row(id)).status,'completed');
- assert.equal(await reviews.runDelegationReviews(),0);
 });
 
 test('undo of a contributing acceptance reopens the source and preserves history',async()=>{
@@ -256,16 +261,17 @@ test('undo handles an earlier accepted contributor and deferred completion',asyn
  await undo.undoLastAction(lead,deferred.id);assert.equal((await row(id)).status,'active');assert.equal((await row(a.id)).status,'review');
 });
 
-test('acceptance and undo propagate through a delegation chain',async()=>{
+test('undo of a leaf acceptance withdraws the automatically submitted middle review',async()=>{
  const top=await workflow.createTask(director,input(director.id));
  const middle=await workflow.delegateTask(director,top.id,{assigneeId:lead.id,expectedVersion:1});
  const leaf=await workflow.delegateTask(lead,middle.id,{assigneeId:anna.id,expectedVersion:1});
  await submit(leaf.id,anna);await accept(leaf.id);
- assert.equal((await row(middle.id)).status,'completed');assert.equal((await row(top.id)).status,'completed');
+ assert.equal((await row(middle.id)).status,'review');assert.equal((await row(top.id)).status,'active');
  const undo=await import('../server/undo.js'),action=await undo.lastUndo(lead,leaf.id);assert(action);
  await undo.undoLastAction(lead,action.id);
  assert.equal((await row(leaf.id)).status,'review');assert.equal((await row(middle.id)).status,'active');assert.equal((await row(top.id)).status,'active');
- assert.equal((await db.pool.query('SELECT count(*)::int n FROM delegation_auto_reviews WHERE source_id=ANY($1) AND reverted_at IS NOT NULL',[[top.id,middle.id]])).rows[0].n,2);
+ assert.equal((await db.pool.query("SELECT id FROM approvals WHERE task_id=$1 AND state='pending'",[middle.id])).rowCount,0);
+ assert.equal((await db.pool.query('SELECT id FROM delegation_auto_reviews WHERE source_id=$1 AND reverted_at IS NOT NULL',[middle.id])).rowCount,1);
 });
 
 test('Telegram previews the company manager, keeps manual fallback and makes confirmation idempotent',async()=>{

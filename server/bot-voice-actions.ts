@@ -32,7 +32,11 @@ const descriptionField=field('description','Описание задачи или
 export function taskActionFields(kind:string|undefined,min:number,withAssignee=true):Field[]{
  switch(kind){
   case 'create_task':return [field('title','Название задачи',3,500),assigneeField,priceField,field('deadline','Крайний срок по Москве или «без срока»',1),descriptionField];
+  case 'withdraw_submission':return [field('reason','Почему нужно отозвать сдачу?',5,2000)];
+  case 'cancel_task':return [field('reason','Почему задача отменяется?',5,2000)];
+  case 'reopen_task':return [field('reason','Почему задачу нужно открыть и какой результат нужен?',5,2000)];
   case 'reminder_once':return [deadlineField];
+  case 'defer_plan':return [field('reason','Почему пока нельзя выбрать день?',5,500),field('reviewOn','В какой день вернуться к плану?',1,40)];
   case 'edit_personal_plan':
   case 'accept_assignment':
   case 'personal_step':return [field('plannedDay','Выберите день работы или введите дату, например «завтра» или «12.12».',1,40)];
@@ -117,7 +121,7 @@ export function parseMoscowInput(value:string,now=new Date(),options:{baseDay?:s
 export async function normalizeActionField(actor:User,payload:Payload,f:Field,input:string,db:Db,now=new Date()){
  const value=input.trim();
  assert(value.length>=f.min&&value.length<=(f.max||4000),400,`Ответ: от ${f.min} до ${f.max||4000} символов.`);
- if(f.key==='plannedDay'){
+ if(f.key==='plannedDay'||f.key==='reviewOn'){
   const spoken=spokenDeadline(value,now);
   const local=/^20\d{2}-\d{2}-\d{2}$/.test(value)?value:spoken&&!spoken.rest&&!spoken.stamp?spoken.day.split('.').reverse().join('-'):'';
   const day=new Date(local+'T00:00:00Z');
@@ -194,7 +198,7 @@ export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  }
  if(kind.startsWith('edit_'))assert((await taskEditAccess(actor,task,db)).canEdit,403,'Редактирование доступно постановщику, администратору, владельцу или исполнителю с разрешением.');
  if(kind==='delegate')assert(canManage(actor)&&task.status==='active',403,'Делегирование доступно руководителю по задаче в работе.');
- if(kind==='reminder'||kind==='reminder_once')assert(task.status!=='completed',409,'Задача уже завершена.');
+ if(kind==='reminder'||kind==='reminder_once')assert((task.status==='active'||task.status==='review'),409,'Задача уже завершена.');
  if(kind==='undo'){
   const action=await lastUndo(actor,task.id,db);assert(action,409,'Нет действия, которое можно отменить за последние пять минут.');payload.target=action.id;
  }

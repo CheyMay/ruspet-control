@@ -189,12 +189,12 @@ export function TaskHints({title,description,companyId,tasks,users,owner}:{title
  const matches=useMemo(()=>{
   const words=[...new Set(tokens(debounced))];
   if(!words.length)return [];
-  return tasks.filter(t=>t.status!=='completed'&&(!companyId||t.company_id===companyId)).map(task=>{
+  return tasks.filter(t=>(t.status==='active'||t.status==='review')&&(!companyId||t.company_id===companyId)).map(task=>{
    const candidate=new Set(tokens(task.title));
    return {task,score:words.filter(word=>candidate.has(word)).length};
   }).filter(item=>item.score>=Math.min(2,words.length)).sort((a,b)=>b.score-a.score).slice(0,3);
  },[debounced,tasks,companyId]);
- const pending=tasks.filter(t=>t.assignee_id===owner&&t.status!=='completed').length;
+ const pending=tasks.filter(t=>t.assignee_id===owner&&(t.status==='active'||t.status==='review')).length;
  if(!title.trim()&&!matches.length)return null;
  return <aside className="task-hints"><strong>Проверка перед постановкой</strong>
   {title.trim()&&!description.trim()&&<p>Добавьте ожидаемый результат. Например, какой документ приложить или с кем согласовать решение.</p>}

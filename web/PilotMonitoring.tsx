@@ -82,7 +82,7 @@ export function PilotMonitoring({open,refreshKey}:{open:(id:string)=>void;refres
    </section>}
    <h3>Точки контроля</h3>
    <div className="pilot-monitor-grid">
-    {([['Утро · просрочки',data.controls.morning],['День · ознакомление',data.controls.day]] as const).map(([label,items])=><section key={label}>
+    {([['Утро · просрочки',data.controls.morning],['День · ознакомление',data.controls.day],['План · повторная проверка',data.controls.planning]] as const).map(([label,items])=><section key={label}>
      <h4>{label}</h4>{items.filter(task=>!branch||branch===task.branch).length?<ul>{items.filter(task=>!branch||branch===task.branch).map(task=><li key={task.id}>
       <button className="text-button" onClick={()=>open(task.id)}>#{task.number} · {task.title}</button><br/><small>{task.reason} · Проверка {stamp(task.nextAt)}</small>
      </li>)}</ul>:<p>Открытых действий нет.</p>}

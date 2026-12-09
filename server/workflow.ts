@@ -1,4 +1,4 @@
-import {appendTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
+import {appendTaskReviewers,canConfigureTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {groupTask,groupCompanyTask} from './task-groups.js';
 import {queueDeadlineHistories} from './deadline-history.js';
@@ -19,7 +19,7 @@ import {assert,canRequest,canSee,canManage,globalAccess} from './domain.js';
 import {branchCovers,unassignedBranch} from '../shared/branches.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
 import {config,decideCore,event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
-import {checkAssignmentPlanDeadline,requireTaskAcceptance} from './personal-calendar.js';
+import {assignmentWorkload,checkAssignmentPlanDeadline,checkPersonalPlanDay,requireTaskAcceptance,suggestWorkDay} from './personal-calendar.js';
 import {getCompany} from './okb.js';
 import {MockTaskProvider} from './providers.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -104,6 +104,10 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
   await db.query('INSERT INTO company_task_epic_items(task_id,epic_id) SELECT $1,epic_id FROM company_task_epic_items WHERE task_id=$2',[id,delegated.id]);
   await db.query('INSERT INTO task_group_items(user_id,task_id,group_id) SELECT user_id,$1,group_id FROM task_group_items WHERE task_id=$2 AND user_id=$3',[id,delegated.id,u.id]);
  }
+ if(input.acceptanceRequired!=null&&!delegated){
+  await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
+  task.acceptance_required=input.acceptanceRequired;
+ }
  const message=delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
  await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,1)',[id,JSON.stringify(task)]);await refreshTaskFindings(db,task,u);
  await event(db,id,performer.id,'created',message,{after:task,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
@@ -143,7 +147,11 @@ export async function delegationTargets(actor:User,id:string,companyId?:string,d
   count(*) FILTER(WHERE (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date)::int today
   FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
   WHERE t.status='active' AND t.assignee_id=ANY($1) GROUP BY t.assignee_id`,[people.map(person=>person.id)])).rows;
- const workload=Object.fromEntries(people.map(person=>[person.id,rows.find(row=>row.id===person.id)??{active:0,overdue:0,today:0}]));
+ const calendar=await assignmentWorkload(db,people.map(person=>person.id),id,task.deadline);
+ const workload=Object.fromEntries(people.map(person=>{
+  const days=calendar[person.id];
+  return [person.id,{...(rows.find(row=>row.id===person.id)??{active:0,overdue:0,today:0}),days,suggestedDay:suggestWorkDay(days)}];
+ }));
  return {version:task.version,people,responsibility,workload};
 }
 export async function delegationClients(actor:User,id:string,query:string,db:Db=pool){
@@ -168,7 +176,7 @@ export async function requestDelegationClarification(actor:User,id:string,expect
   return {sent:!!inserted.rowCount};
  });
 }
-export async function delegateTask(actor:User,id:string,input:{assigneeId?:string;companyId?:string;responsibilityToken?:string;expectedVersion:number;instruction?:string;deadline?:string|null;deadlineReason?:string}){
+export async function delegateTask(actor:User,id:string,input:{assigneeId?:string;companyId?:string;responsibilityToken?:string;expectedVersion:number;instruction?:string;deadline?:string|null;deadlineReason?:string;proposedDay?:string}){
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock_shared(431036)');
   await lockDelegationChain(db,id);
@@ -188,7 +196,7 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
   }
   const target=available.find(p=>p.id===(input.assigneeId||responsibility?.managerId));
   assert(target,403,'Выберите подчинённого из доступного списка.');
-  const existing=(await db.query("SELECT id FROM tasks WHERE delegated_from_id=$1 AND assignee_id=$2 AND status<>'completed' LIMIT 1",[id,target.id])).rows[0];
+  const existing=(await db.query("SELECT id FROM tasks WHERE delegated_from_id=$1 AND assignee_id=$2 AND status IN ('active','review') LIMIT 1",[id,target.id])).rows[0];
   if(existing)assert(false,409,'У сотрудника уже есть открытое поручение #'+existing.id+'.');
   const instruction=input.instruction?.trim()??'';
   const deadline=input.deadline===undefined?source.deadline:input.deadline;
@@ -202,8 +210,14 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
    important:source.important,customerRisk:source.customer_risk,priority:source.priority,critical:source.critical,resultRequired:source.result_required,
    parentId:source.parent_id??null,companyId:source.company_id??responsibility?.confirmedCompanyId??null,customFields:source.custom_fields},
    {kind:'delegation',task:source},actor);
+  if(input.proposedDay){
+   checkPersonalPlanDay(input.proposedDay,deadline);
+   await db.query(`INSERT INTO personal_task_plans(task_id,assignment_epoch,user_id,proposed_day)
+    VALUES($1,1,$2,$3) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET proposed_day=EXCLUDED.proposed_day`,
+   [copy.id,target.id,input.proposedDay]);
+  }
   await event(db,source.id,actor.id,'task_delegated','Создано поручение #'+copy.id+' для '+target.name,
-   {delegatedTaskId:copy.id,assigneeId:target.id,instruction,onBehalfOf:manager.id,responsibility});
+   {delegatedTaskId:copy.id,assigneeId:target.id,instruction,onBehalfOf:manager.id,responsibility,proposedDay:input.proposedDay});
   return copy;
  });
 }
@@ -212,6 +226,10 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
  assert(before&&canSee(u,before),404,'Задача недоступна.');assert(reason?.trim().length>=5&&reason.length<=4000,400,'Укажите причину изменения, минимум 5 символов.');assert(before.status==='active',409,'Редактировать можно только задачу в работе.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  const editPermissionId=await useTaskEditPermission(db,u,before);
+ if(input.acceptanceRequired!==undefined&&input.acceptanceRequired!==(before.acceptance_required??null)){
+  assert(canConfigureTaskReviewers(u,before),403,'Приёмку настраивает постановщик или администратор.');
+  assert(before.status==='active',409,'Настройка приёмки доступна для задачи в работе.');
+ }
  if(resultRequiredByCode(input.title)===undefined&&input.resultRequired!==undefined&&input.resultRequired!==(before.result_required??true))
   assert(u.id===before.creator_id||u.role==='admin',403,'Обязательность результата меняет постановщик или администратор.');
  assert(input.deadline===before.deadline,400,'Крайний срок меняется через запрос согласования.');
@@ -227,6 +245,10 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  }
  const branch=await resolveTaskBranch(db,u,owner,input.branchId,before);
  const after=(await db.query('UPDATE tasks SET title=$2,description=$3,assignee_id=$4,branch_id=$5,planned_start=$6,planned_end=$7,important=$8,customer_risk=$9,parent_id=$10,code=$11,price=COALESCE($12,price),custom_fields=COALESCE($13,custom_fields),company_id=$14,result_required=COALESCE($15,result_required),priority=COALESCE($16,priority),critical=COALESCE($17,critical),version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.title,input.description,owner.id,branch,input.plannedStart,input.plannedEnd,input.important,input.customerRisk,input.parentId,input.title.split(/\s/)[0],input.price??null,input.customFields===undefined?null:JSON.stringify(input.customFields),companyId,resultRequiredByCode(input.title)??input.resultRequired??null,input.priority??null,input.critical??null])).rows[0];
+ if(input.acceptanceRequired!==undefined){
+  await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
+  after.acceptance_required=input.acceptanceRequired;
+ }
  await provider.applyApprovedChange(db,after,before.version);
  await keepTaskApprovals(db,before,after,editedApprovalFields(before,after),'ruspet',u.id);
  if(before.assignee_id!==after.assignee_id){
@@ -263,7 +285,7 @@ export async function editTaskPrice(u:User,id:string,price:number,version:number
  }));
 }
 
-async function queueResultApproval(db:Db,task:Task,requesterId:string,result:string,route:ReturnType<typeof completionApprovalRoute>){
+export async function queueResultApproval(db:Db,task:Task,requesterId:string,result:string,route:ReturnType<typeof completionApprovalRoute>){
  const approvalId=randomUUID(),cfg=await config(db);
  await db.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,task_version,state,route,route_version,additional_reviewers)
   VALUES($1,$2,$3,'completion',$4,$5,$6,'pending',$7,$8,$9)`,[approvalId,task.id,requesterId,'Результат передан на приёмку',result,task.version,JSON.stringify(route),cfg.version,task.completion_reviewers??[]]);

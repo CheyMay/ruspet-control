@@ -3,25 +3,27 @@ import {priceBand} from './pricing.js';
 import {isWorkingUser} from './work-user.js';
 export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission'|'delegation_clarification';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
 export const isSelfTask=(task:Task)=>task.assignee_id===task.creator_id;
+export const taskAcceptanceSetting=(task:Task)=>task.acceptance_required??task.bitrix_task_control??null;
+export const requiresTaskReview=(task:Task)=>!!task.completion_reviewers?.length||
+ !isSelfTask(task)&&(!!task.delegated_from_id||taskAcceptanceSetting(task)===true);
 export const bitrixAllowsDirectCompletion=(task:Task)=>
- !task.completion_reviewers?.length&&task.bitrix_task_control===false&&!task.delegated_from_id&&!isSelfTask(task);
+ !requiresTaskReview(task)&&taskAcceptanceSetting(task)===false&&!isSelfTask(task);
 export const usesCreatorApproval=(task:Task,scope?:ApprovalScope|null)=>
  scope?.creatorApproverId===task.creator_id&&!(scope.onlySelfDirect&&isSelfTask(task));
 export const additionalReviewerLabel='Дополнительный согласующий';
 export const completionApprovalRoute=(task:Task):Step[]=>isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
 export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>isWorkingUser(u,t.creator_id)&&!isSelfTask(t);
 export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
- if(t.completion_reviewers?.length)return false;
+ if(t.status==='completed'||t.status==='canceled'||requiresTaskReview(t))return false;
  if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return isWorkingUser(u,t.assignee_id)||isWorkingUser(u,t.creator_id);
- if(t.bitrix_task_control===true&&!isSelfTask(t))return false;
- return t.status!=='completed'&&isWorkingUser(u,t.creator_id)&&(isSelfTask(t)||
+ return isWorkingUser(u,t.creator_id)&&(isSelfTask(t)||
   !scope?.onlySelfDirect&&!usesCreatorApproval(t,scope)&&!scope?.assigneeIds.includes(t.assignee_id));
 }
 export function completionBlockedByAcceptance(task:Pick<Task,'deadline'>,pending:boolean|undefined,now=new Date()){
  return !!pending&&!(task.deadline&&Date.parse(task.deadline)<=+now);
 }
 export function activeTaskApproval(task:Task,approval:Approval){
- return task.status!=='completed'&&approval.task_id===task.id&&approval.state==='pending'&&!approval.canceled_at&&approval.task_version===task.version;
+ return (task.status==='active'||task.status==='review')&&approval.task_id===task.id&&approval.state==='pending'&&!approval.canceled_at&&approval.task_version===task.version;
 }
 export function approvalTurn(approval:Approval){
  const clarification=!!approval.clarification_requested_at&&!approval.clarification_answered_at;
@@ -31,10 +33,11 @@ export function canSetApprovedDeadline(userId:string,a:Approval,task:Task|undefi
  deadlineApproverId?:string|null;creatorApproverId?:string|null;
 }){
  if(a.type!=='deadline'||a.route[a.current_step]?.userId!==userId)return false;
+ const assigned=a.route[a.current_step].substituteFor??userId;
  const finalRegularStep=a.route.slice(a.current_step+1).every(step=>step.label===additionalReviewerLabel);
- if(userId===policy.deadlineApproverId&&finalRegularStep)return true;
- return a.branch_review_user_id===userId&&finalRegularStep||
-  !!task&&task.creator_id===userId&&priceBand(task)==='low';
+ if(assigned===policy.deadlineApproverId&&finalRegularStep)return true;
+ return a.branch_review_user_id===assigned&&finalRegularStep||
+  !!task&&task.creator_id===assigned&&priceBand(task)==='low';
 }
 export function canForwardDeadlineToBranch(userId:string,a:Approval,task:Task|undefined){
  return !!task&&priceBand(task)==='low'&&a.type==='deadline'&&activeTaskApproval(task,a)&&

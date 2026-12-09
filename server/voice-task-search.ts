@@ -53,7 +53,7 @@ function applicable(actor:User,task:Task,kind:VoiceKind,scope:ApprovalScope|null
  if(kind==='approve'||kind==='reject'||kind==='clarify')return !!pending&&
   (!pending.clarification_requested_at||!!pending.clarification_answered_at)&&pending.route[pending.current_step]?.userId===actor.id;
  if(kind==='delegate')return canManage(actor)&&task.status==='active';
- if(kind==='reminder'||kind==='reminder_once'||kind.startsWith('edit_'))return task.status!=='completed';
+ if(kind==='reminder'||kind==='reminder_once'||kind.startsWith('edit_'))return (task.status==='active'||task.status==='review');
  return true;
 }
 

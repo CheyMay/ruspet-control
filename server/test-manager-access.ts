@@ -18,7 +18,7 @@ async function selectManager(db:Db){
   const logins=accounts.filter(a=>a.user_id===user.id);if(logins.length&&!logins.some(a=>a.enabled))return [];
   const visible=tasks.filter(t=>t.assignee_id===user.id||t.creator_id===user.id);
   if(visible.some(t=>linked.has(t.id)))return [];
-  const own=visible.filter(t=>t.assignee_id===user.id),active=own.filter(t=>t.status!=='completed');if(!active.length)return [];
+  const own=visible.filter(t=>t.assignee_id===user.id),active=own.filter(t=>(t.status==='active'||t.status==='review'));if(!active.length)return [];
   const totals={total:own.length,active:active.length,review:own.filter(t=>t.status==='review').length,completed:own.filter(t=>t.status==='completed').length,
    overdue:active.filter(t=>t.deadline&&moscowDay(t.deadline)<today).length,today:active.filter(t=>t.deadline&&moscowDay(t.deadline)===today).length};
   const coverage=[totals.review,totals.completed,totals.overdue,totals.today].filter(Boolean).length;

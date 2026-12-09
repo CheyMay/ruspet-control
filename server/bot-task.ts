@@ -1,3 +1,4 @@
+import {isWorkingUser} from '../shared/work-user.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
 import {AppError} from './domain.js';
 import {canForwardDeadlineToBranch} from '../shared/actions.js';
@@ -160,7 +161,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  }
  if(p.op==='task_more'){
   const rows:ReturnType<typeof button>[][]=[];
-  if(d.approvalWatch?.canChange&&t.status!=='completed'){
+  if(d.approvalWatch?.canChange&&(t.status==='active'||t.status==='review')){
    const watch=d.approvalWatch;
    if(!watch.byCode)rows.push([button(watch.manual?'Снять с контроля':'Взять на контроль','approval_watch',{...extra,values:{enabled:String(!watch.manual)}})]);
   }
@@ -170,6 +171,12 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(!pending&&!t.fixed_start&&t.status==='active'&&canRequest(u,t))rows.push([form('Предложить новый срок','deadline')]);
   if(t.creator_id===u.id)rows.push([form('Уведомить рукфила','notify_branch_lead')]);
   if(await canDelegateTask(u,t))rows.push([button('Делегировать задачу','delegate_list',extra)]);
+  const submission=d.submissions.find(item=>item.state==='review');
+  if(t.status==='review'&&submission&&!submission.automatic&&(isWorkingUser(u,submission.author_id)||u.role==='admin')&&
+   (!pending||pending.type==='completion'&&pending.current_step===0))rows.push([form('Отозвать сдачу','withdraw_submission')]);
+  if(isWorkingUser(u,t.creator_id)||u.role==='admin')rows.push([
+   ...(t.status==='active'||t.status==='review'?[form('Отменить задачу','cancel_task')]:[form('Открыть задачу повторно','reopen_task')])
+  ]);
   rows.push([button('Напоминания','task_reminders',extra)],[button('История','history',extra),button('Поля задачи','task_fields',extra)]);
   const lastAction=await lastUndo(u,t.id,db);if(lastAction)rows.push([button('Отменить последнее действие','undo_prepare',{...extra,target:lastAction.id})]);
   return htmlScreen(u,ch,`<b>Ещё действия · #${h(taskNumber(t))}</b>\n${h(compactTaskTitle(t.title))}${d.approvalWatch?.byCode?'\nКонтроль руководителя продаж по коду В.':''}`,[...rows,back]);
@@ -209,7 +216,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   rows.push([button(canDecide?'Решить запрос на редактирование':'Редактировать задачу',canDecide?'task_edit_permission':'edit',extra)]);
  const status=botTaskStatus({...t,assignment_pending:d.assignmentReceipt?.state==='pending'},now,!!pending),facts:string[]=[];
  if(t.status==='completed'&&t.completed_at)facts.push('Закрыта '+date(t.completed_at)+' МСК');
- if(t.status!=='completed')facts.push(t.deadline?'Крайний срок '+date(t.deadline)+' МСК':'Без крайнего срока');
+ if((t.status==='active'||t.status==='review'))facts.push(t.deadline?'Крайний срок '+date(t.deadline)+' МСК':'Без крайнего срока');
  if(t.fixed_start&&t.fixed_end)facts.push('Фиксированное время · '+date(t.fixed_start)+' — '+date(t.fixed_end)+' МСК');
  if(d.delegationClarification&&t.status==='active')facts.push('Ждёт уточнения постановщика · '+d.delegationClarification.reason);
  facts.push(...taskFacts);

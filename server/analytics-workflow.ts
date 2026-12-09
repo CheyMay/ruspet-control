@@ -6,7 +6,7 @@ import type {Db} from './db.js';
 export type TaskWait={taskId:string;stage:WaitingStage;userId:string;since:string|null};
 
 export async function analyticsWaits(db:Db,tasks:Task[],now:Date){
- const ids=tasks.filter(task=>task.status!=='completed').map(task=>task.id);
+ const ids=tasks.filter(task=>(task.status==='active'||task.status==='review')).map(task=>task.id);
  if(!ids.length)return new Map<string,TaskWait>();
  const approvals=(await db.query<Approval&{previous_step_at:string|null}>(`SELECT DISTINCT ON (a.task_id) a.*,
   (SELECT max(d.created_at) FROM decisions d WHERE d.approval_id=a.id AND d.step_index=a.current_step-1
