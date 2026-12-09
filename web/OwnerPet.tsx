@@ -178,6 +178,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
   const statusText=total===0?'План на сегодня пока пуст':remaining===0?'План на сегодня выполнен':`Осталось по плану ${remaining}`;
   const mascot=<Bottle fill={total?completed/total:0} mood={current?.mood??(Date.now()-rest<1700?'rest':'idle')} animationId={current?.id??'rest:'+rest}/>;
   const caption=current&&<div className="pet-message" data-mood={current.mood} role="status">
+    <span className="pet-message-tail" aria-hidden="true"/>
     {current.mood==='overdue'||current.mood==='missed'||current.mood==='reminder'?<Clock3 size={15}/>:
       current.mood==='achievement'||current.mood==='goal'?<Trophy size={15}/>:current.mood==='progress'?<Check size={15}/>:<Bell size={15}/>}
     <p>{current.text}</p>
