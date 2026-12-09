@@ -14,10 +14,10 @@ import './work-queue.css';
 const icons={overdue:Clock3,today:CalendarClock,next:ListChecks,waiting:Clock3,planned:ListChecks};
 const time=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
 const shortDate=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-const labels={answer:'Ответить',decision:'К согласованию',review:'Проверить результат',clarification:'К уточнению',
+const labels={answer:'Ответить',decision:'К согласованию',review:'Проверить результат',clarification:'К уточнению',delegation_clarification:'Уточнить постановку',
  edit_permission:'К запросу',rework:'К замечаниям'};
 const kinds={all:'Любой шаг',execution:'Работа по задаче',assignment:'Ознакомление с задачей',decision:'Согласование',
- review:'Приёмка результата',answer:'Объяснение',clarification:'Уточнение',edit_permission:'Редактирование',rework:'Доработка'};
+ review:'Приёмка результата',answer:'Объяснение',clarification:'Уточнение',delegation_clarification:'Уточнение постановки',edit_permission:'Редактирование',rework:'Доработка'};
 type Filter='all'|WorkBucket;
 type Props={data:Bootstrap;open:(id:string,tab?:string)=>Promise<void>;complete?:(task:Task)=>void;
  deadline?:(task:Task)=>void;accept?:(task:Task,approval?:Approval)=>void;approve?:(task:Task,approval:Approval,forward?:boolean)=>void;

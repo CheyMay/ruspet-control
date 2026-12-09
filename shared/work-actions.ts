@@ -1,4 +1,4 @@
-import {activeTaskApproval,approvalTurn,canComplete,canForwardDeadlineToBranch,canReview,completionBlockedByAcceptance} from './actions.js';
+import {additionalReviewerLabel,activeTaskApproval,approvalTurn,canComplete,canForwardDeadlineToBranch,canReview,completionBlockedByAcceptance} from './actions.js';
 import {branchApprovalLead,branchCovers} from './branches.js';
 import type {WorkTask} from './work-queue.js';
 import type {Bootstrap} from './types.js';
@@ -21,10 +21,10 @@ export function quickWorkActions(data:Bootstrap,item:WorkTask){
  const validDeadline=approval?.type!=='deadline'||!!proposed&&
   (Date.parse(proposed)>Date.parse(data.serverTime)||proposed===task.deadline);
  const decide=!blocked&&!!approval&&!!turn?.userId&&isWorkingUser(user,turn.userId)&&!turn.clarification&&
-  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'?canReview(user,task):!isWorkingUser(user,approval.requester_id));
+  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'&&approval.route[approval.current_step]?.label!==additionalReviewerLabel?canReview(user,task):!isWorkingUser(user,approval.requester_id));
  const forward=decide&&canForwardDeadlineToBranch(turn.userId,approval,task);
  const branchLead=forward?branchApprovalLead(task.branch_id,data.users,data.branchApprovalLeads):null;
- return {finish,deadline:!blocked&&task.status==='active'&&request&&!approval,
+ return {finish,deadline:!blocked&&!task.fixed_start&&task.status==='active'&&request&&!approval,
   accept:!blocked&&task.status==='review'&&!approval&&canReview(user,task,data.approvalScope),
   approval:decide?approval:null,forward,branchLead:branchLead&&!isWorkingUser(user,branchLead.id)&&branchLead.id!==approval?.requester_id?branchLead:null};
 }

@@ -1,3 +1,4 @@
+import {appendTaskReviewers} from './task-reviewers.js';
 import {lowBudgetDeadlineRoute,withBranchReview} from './branch-approvals.js';
 import {isDeepStrictEqual} from 'node:util';
 import {approvalHierarchy,configuredApprovalRoute,creatorFirstRoute} from './approval-hierarchy.js';
@@ -45,7 +46,7 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
  });
  for(const approval of rows){
   const submitted=approval.type==='deadline'&&before.status==='active'&&after.status==='review';
-  if(after.status==='completed'||submitted||approval.type==='completion'&&(isSelfTask(after)||before.status==='review'&&after.status==='active')){
+  if(after.status==='completed'||submitted||approval.type==='completion'&&(isSelfTask(after)&&!approval.additional_reviewers?.length||before.status==='review'&&after.status==='active')){
    const reason=after.status==='completed'?'Задача уже завершена':submitted?'Запрос на перенос снят при сдаче результата':
     isSelfTask(after)?'Постановщик может завершить свою задачу':'Результат уже возвращён в работу';
    await cancelTaskApproval(db,approval,actorId,reason,{source,fields});
@@ -57,13 +58,13 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
   }
   const recheck=fields.some(field=>['price','assignee_id','creator_id','branch_id'].includes(field));
   const low=recheck&&approval.type==='deadline'?lowBudgetDeadlineRoute(after,approval.requester_id):undefined;
-  if(low===null){await cancelTaskApproval(db,approval,actorId,'Постановщик может изменить срок низкобюджетной задачи без дополнительного этапа',{source,fields});continue;}
+  if(low===null&&!approval.additional_reviewers?.length){await cancelTaskApproval(db,approval,actorId,'Постановщик может изменить срок низкобюджетной задачи без дополнительного этапа',{source,fields});continue;}
   const calculated=approval.type==='completion'?completionApprovalRoute(after):
-   low!==undefined?await withBranchReview(db,after,approval.requester_id,low,approval.branch_review_user_id):
+   low===null?[]:low!==undefined?await withBranchReview(db,after,approval.requester_id,low,approval.branch_review_user_id):
    hierarchy&&recheck?(hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,after,approval.requester_id,approval.branch_review_user_id):configuredApprovalRoute(hierarchy,after,approval.requester_id)):null;
-  const route=calculated?.length?calculated:approval.route;
-  const routeIssue=approval.type==='completion'?false:recheck?
-   calculated?.length===0||route.some(step=>step.userId===approval.requester_id):!!approval.task_change?.routeIssue;
+  const next=calculated?appendTaskReviewers(calculated,approval.additional_reviewers??[],approval.requester_id):null;
+  const route=next?.length?next:approval.route;
+  const routeIssue=next?.length===0||approval.type==='deadline'&&(recheck?route.some(step=>step.userId===approval.requester_id):!!approval.task_change?.routeIssue);
   const routeChanged=route.length!==approval.route.length||route.some((step,i)=>step.userId!==approval.route[i].userId);
   const change:ApprovalTaskChange={source,at:new Date().toISOString(),fields:changes,routeChanged,routeIssue};
   const revision=approval.action_revision+1;

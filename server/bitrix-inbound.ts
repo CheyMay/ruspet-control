@@ -1,3 +1,4 @@
+import {blocksExternalCompletion} from './task-reviewers.js';
 import {deadlineCommentsResource,deadlineHistoryResource,refreshDeadlineHistory,refreshPastDeadlineComments} from './deadline-history.js';
 import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
 import {writeFields} from './bitrix-live.js';
@@ -156,10 +157,14 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   // stays in its previously known active state and the participants are unchanged.
   const localReview=local.status==='review'&&next.status==='active'&&base.status==='active'&&
    next.assignee_id===local.assignee_id&&next.creator_id===local.creator_id;
-  const changed=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&
+  const protectedFields=new Set<Property>();
+  if(task.fixed_start||task.deadline_reviewers?.length)protectedFields.add('deadline');
+  if(await blocksExternalCompletion(db,task,next.status)){protectedFields.add('status');protectedFields.add('completed_at');}
+  const changed=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&!protectedFields.has(key)&&
    (linkedExchange?key!=='status'||!localReview:authoritative||equal(local[key],base[key])&&
     !(permissionConflict&&workflowFields.includes(key))));
-  const conflicts=linkedExchange?[]:properties.filter(key=>!equal(next[key],local[key])&&!equal(next[key],base[key])&&!changed.includes(key));
+  const conflicts=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&
+   (protectedFields.has(key)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
   const merged={...local,...Object.fromEntries(changed.map(key=>[key,next[key]]))};
   const owner=(await db.query<User>('SELECT * FROM users WHERE id=$1',[merged.assignee_id])).rows[0];
   if(changed.length){

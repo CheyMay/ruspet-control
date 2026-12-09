@@ -1,8 +1,9 @@
+import {appendTaskReviewers,taskReviewerSettings,validateAdditionalReviewers} from './task-reviewers.js';
 import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
 import {taskNotifications} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
-import {bitrixAllowsDirectCompletion,activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
+import {additionalReviewerLabel,bitrixAllowsDirectCompletion,activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
 import {loadDeadlineHistories,queueDeadlineHistories} from './deadline-history.js';
 import {taskPrice} from '../shared/pricing.js';
 import {cancelTaskApproval,keepTaskApprovals} from './approval-updates.js';
@@ -112,6 +113,9 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
   WHERE p.task_id=ANY($1) AND t.status='active' AND p.state='pending' AND p.task_version=t.version AND p.requester_id=t.assignee_id`,[ids])).rows;
  const controls=(await db.query('SELECT * FROM control_requests WHERE task_id=ANY($1) ORDER BY created_at DESC',[ids])).rows
   .filter(c=>!paused.has(c.task_id)||!['waiting','escalated'].includes(c.state));
+ const delegationClarifications=(await db.query<{task_id:string;created_at:string}>(`SELECT c.task_id,c.requested_at AS created_at
+  FROM task_delegation_clarifications c JOIN tasks t ON t.id=c.task_id WHERE c.resolved_at IS NULL
+  AND t.status='active' AND c.task_id=ANY($1)`,[ids])).rows;
  const branchLeads=await branchApprovalLeads(db);
  const people=new Set([...tasks.flatMap(t=>[t.assignee_id,t.creator_id]),...approvals.flatMap((a:Approval)=>a.route.map(step=>step.userId))]);
  for(const binding of branchLeads)if(binding.userId&&tasks.some(task=>branchCovers(binding.branchId,task.branch_id)))people.add(binding.userId);
@@ -120,17 +124,17 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const teamIds=await teamMemberIds(user,db);
  const pendingAssignmentIds=includePrivate?await pendingAssignmentTasks(user,ids,db):[];
  const pendingAssignments=pendingAssignmentIds.length;
- if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
+ if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
  const available=(await db.query('SELECT * FROM tasks')).rows.filter(t=>canAccess(user,t)||taskIndex.has(t.id));
  const selection={total:available.length,included:tasks.length,checklist:available.filter(t=>exclusionReason(t)==='checklist').length,unfinishedAnalysis:available.filter(t=>exclusionReason(t)==='unfinished_analysis').length};
- const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone']])).rows[0].at;
+ const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone','task_delegated','delegation_clarification_requested','delegation_clarification_answered','fixed_time_changed','task_reviewers_changed']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
  const now=new Date();
  const pet=includePrivate&&user.root_access?await ownerPetProgress(db,user.id,tasks,now,accountUserId(user)):undefined;
  return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,pet,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
- teamIds,salesTeams,approvals,editRequests,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
+ teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),
  events:compactWorkspace?[]:(await db.query('SELECT * FROM task_events WHERE task_id=ANY($1) OR (task_id IS NULL AND $2) ORDER BY created_at DESC LIMIT 250',[ids,globalAccess(user)])).rows,
  notifications:await taskNotifications(user.id,ids,db,{includePersonal:includePrivate}),
@@ -179,7 +183,10 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   participants:task.workspace_read_only?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[[task.assignee_id,task.creator_id]])).rows:[],
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,assignmentReceipt:await taskAssignmentReceipt(task,personalPlan,db),deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
+  reviewerSettings:includePrivate&&!task.workspace_read_only?await taskReviewerSettings(db,user,task):null,
   approvalWatch:task.workspace_read_only?null:await approvalWatch(user,task,db),
+  delegationClarification:(await db.query<{reason:string;requestedAt:string}>(`SELECT reason,requested_at AS "requestedAt"
+   FROM task_delegation_clarifications WHERE task_id=$1 AND resolved_at IS NULL`,[id])).rows[0]??null,
   submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=$1 ORDER BY round DESC',[id])).rows,
   comments:(await db.query('SELECT * FROM comments WHERE withdrawn_at IS NULL AND task_id=$1 ORDER BY created_at',[id])).rows,
   bitrixCommentCount:imported.count,bitrixLinked:imported.linked,bitrixExchangeState:imported.exchangeState,
@@ -308,25 +315,30 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   const plan=input.type==='completion'?input.plan?.trim()??'':'';
   assert(input.reason.trim().length>=min,400,`Причина запроса: минимум ${min} символов.`);
   if(input.type==='completion'&&taskRequiresResult(task))assert(plan.length>=min,400,`Результат: минимум ${min} символов.`);
-  if(input.type==='deadline') { validateDeadlinePolicy(input.proposedDeadline,input.reason); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
+  if(input.type==='deadline') { assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.'); validateDeadlinePolicy(input.proposedDeadline,input.reason); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
   const hierarchy=await approvalHierarchy(db,true);
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
   const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,requester):undefined;
   const creatorRoute=lowRoute!==undefined?lowRoute:input.type==='deadline'&&hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
-  if(input.type==='deadline'&&(creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester))){
+  const additional=input.type==='deadline'?task.deadline_reviewers??[]:task.completion_reviewers??[];
+  const directDeadline=input.type==='deadline'&&(creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester));
+  const extraRoute=appendTaskReviewers([],additional,requester);
+  if(directDeadline&&!extraRoute.length){
    const next=(await db.query<Task>('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.proposedDeadline])).rows[0];
    await adapters.tasks.applyApprovedChange(db,next,task.version);
    await event(db,id,user.id,'deadline_changed','Изменён крайний срок',{before:task,after:next,reason:input.reason});
    await refreshTaskFindings(db,next,user);
    return {id,applied:true};
   }
-  const route=input.type==='completion'?completionApprovalRoute(task):
+  const base=input.type==='completion'?completionApprovalRoute(task):directDeadline?[]:
    creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,cfg.config.routes.deadline));
+  const route=appendTaskReviewers(base,additional,requester);
+  await validateAdditionalReviewers(db,task,additional,route);
   assert(route.length>0,422,input.type==='completion'?'Завершите свою задачу напрямую.':'Маршрут не настроен.');
   if(input.type==='deadline')assert(!route.some(s=>isWorkingUser(user,s.userId)),422,'Согласовать собственный запрос нельзя.');
   if(pending)await cancelTaskApproval(db,pending,user.id,'Запрос на перенос снят при сдаче результата');
   const approvalId=randomUUID();
-  await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,task.version,JSON.stringify(route),cfg.version]);
+  await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,additional_reviewers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,task.version,JSON.stringify(route),cfg.version,additional]);
   await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND read_at IS NULL AND withdrawn_at IS NULL AND (dedupe_key LIKE 'control:%' OR dedupe_key LIKE 'remind:%')",[id]);
   await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,version:task.version,reason:input.reason,...(plan?{plan}:{}),route});
   await queueDeadlineHistories(db,[id]);
@@ -346,7 +358,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   assert(a.state==='pending',409,a.state==='stale'?'Запрос устарел из-за изменения задачи. В актуальной карточке можно посмотреть текущий статус и срок.':'Этот запрос уже обработан. Откройте актуальную задачу, чтобы посмотреть решение.');
   assert(!a.task_change?.routeIssue,409,'Нужен другой согласующий. Проверьте участников и маршрут задачи.');
   const hierarchy=await approvalHierarchy(db);
-  if(a.type==='completion')assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
+  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
   else assert(!isWorkingUser(user,a.requester_id),403,'Нельзя согласовать собственный запрос.');
   const approverId=a.route[a.current_step]?.userId;
   assert(approverId&&isWorkingUser(user,approverId),403,'Сейчас решение принимает другой согласующий.');
@@ -355,7 +367,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    await db.query("UPDATE approvals SET state='stale' WHERE id=$1",[id]); await event(db,task.id,user.id,'approval_stale','Согласование остановлено: задача изменилась',{approvalId:id});
    return {state:'stale'};
   }
-  if(a.branch_review_user_id&&a.current_step>0){
+  if(a.branch_review_user_id&&approverId===a.branch_review_user_id){
    const lead=await resolveBranchApprovalLead(db,task);
    assert(lead.id===a.branch_review_user_id,409,'Руководитель филиала изменился. Откройте актуальный маршрут.');
   }
@@ -364,7 +376,8 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    const lead=await resolveBranchApprovalLead(db,task);
    assert(!isWorkingUser(user,lead.id)&&lead.id!==a.requester_id,422,'Руководитель филиала не может повторно согласовать свой запрос или собственный этап.');
    const previousRoute=a.route;
-   a.route=[...a.route,{userId:lead.id,label:'Руководитель филиала'}];
+   a.route=[...a.route.slice(0,a.current_step+1),{userId:lead.id,label:'Руководитель филиала'},
+    ...a.route.slice(a.current_step+1).filter(step=>step.userId!==lead.id)];
    a.branch_review_user_id=lead.id;
    await db.query('UPDATE approvals SET route=$2,branch_review_user_id=$3,action_revision=action_revision+1 WHERE id=$1',[id,JSON.stringify(a.route),lead.id]);
    await event(db,task.id,user.id,'approval_branch_requested','Постановщик передал перенос руководителю филиала',{approvalId:id,previousRoute,route:a.route,branch:task.branch_id,approverId:lead.id});

@@ -1,15 +1,17 @@
 import type {Approval,ApprovalScope,Bootstrap,Step,Task,User} from './types.js';
 import {priceBand} from './pricing.js';
 import {isWorkingUser} from './work-user.js';
-export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
+export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission'|'delegation_clarification';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
 export const isSelfTask=(task:Task)=>task.assignee_id===task.creator_id;
 export const bitrixAllowsDirectCompletion=(task:Task)=>
- task.bitrix_task_control===false&&!task.delegated_from_id&&!isSelfTask(task);
+ !task.completion_reviewers?.length&&task.bitrix_task_control===false&&!task.delegated_from_id&&!isSelfTask(task);
 export const usesCreatorApproval=(task:Task,scope?:ApprovalScope|null)=>
  scope?.creatorApproverId===task.creator_id&&!(scope.onlySelfDirect&&isSelfTask(task));
+export const additionalReviewerLabel='Дополнительный согласующий';
 export const completionApprovalRoute=(task:Task):Step[]=>isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
 export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>isWorkingUser(u,t.creator_id)&&!isSelfTask(t);
 export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
+ if(t.completion_reviewers?.length)return false;
  if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return isWorkingUser(u,t.assignee_id)||isWorkingUser(u,t.creator_id);
  if(t.bitrix_task_control===true&&!isSelfTask(t))return false;
  return t.status!=='completed'&&isWorkingUser(u,t.creator_id)&&(isSelfTask(t)||
@@ -29,14 +31,15 @@ export function canSetApprovedDeadline(userId:string,a:Approval,task:Task|undefi
  deadlineApproverId?:string|null;creatorApproverId?:string|null;
 }){
  if(a.type!=='deadline'||a.route[a.current_step]?.userId!==userId)return false;
- if(userId===policy.deadlineApproverId&&a.current_step===a.route.length-1)return true;
- return a.branch_review_user_id===userId&&a.current_step===a.route.length-1||
+ const finalRegularStep=a.route.slice(a.current_step+1).every(step=>step.label===additionalReviewerLabel);
+ if(userId===policy.deadlineApproverId&&finalRegularStep)return true;
+ return a.branch_review_user_id===userId&&finalRegularStep||
   !!task&&task.creator_id===userId&&priceBand(task)==='low';
 }
 export function canForwardDeadlineToBranch(userId:string,a:Approval,task:Task|undefined){
  return !!task&&priceBand(task)==='low'&&a.type==='deadline'&&activeTaskApproval(task,a)&&
   task.creator_id===userId&&a.requester_id!==userId&&a.route[a.current_step]?.userId===userId&&
-  a.current_step===a.route.length-1&&!a.branch_review_user_id&&!a.task_change?.routeIssue&&
+  a.route.slice(a.current_step+1).every(step=>step.label===additionalReviewerLabel)&&!a.branch_review_user_id&&!a.task_change?.routeIssue&&
   (!a.clarification_requested_at||!!a.clarification_answered_at);
 }
 export function taskNextAction(task:Task,approval?:Approval,_scope?:ApprovalScope|null){
@@ -59,6 +62,12 @@ export function actionItems(data:Bootstrap):ActionItem[]{
  for(const submission of data.submissions??[]){
   if(submission.round>(latest.get(submission.task_id)?.round??0))latest.set(submission.task_id,submission);
   if(submission.state==='review')review.set(submission.task_id,submission);
+ }
+ for(const clarification of data.delegationClarifications??[]){
+  const task=tasks.get(clarification.task_id);
+  if(task&&!task.workspace_read_only)result.push({key:'delegation-clarification:'+task.id,kind:'delegation_clarification',taskId:task.id,
+   title:task.title,label:'Уточнить постановку для делегирования',ownerId:task.creator_id,since:clarification.created_at,
+   due:task.deadline,mine:isWorkingUser(data.user,task.creator_id),targetId:task.id});
  }
  for(const p of data.editRequests??[]){
   const task=tasks.get(p.task_id);

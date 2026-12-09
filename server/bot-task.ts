@@ -167,7 +167,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(canEdit)rows.push([button('Редактировать задачу','edit',extra)]);
   else if(canEditTaskPrice(u,t))rows.push([form('Изменить цену','edit_price')]);
   if(canRequestEdit||request)rows.push([button(request?'Разрешение на редактирование':'Запросить редактирование','task_edit_permission',extra)]);
-  if(!pending&&t.status==='active'&&canRequest(u,t))rows.push([form('Предложить новый срок','deadline')]);
+  if(!pending&&!t.fixed_start&&t.status==='active'&&canRequest(u,t))rows.push([form('Предложить новый срок','deadline')]);
   if(t.creator_id===u.id)rows.push([form('Уведомить рукфила','notify_branch_lead')]);
   if(await canDelegateTask(u,t))rows.push([button('Делегировать задачу','delegate_list',extra)]);
   rows.push([button('Напоминания','task_reminders',extra)],[button('История','history',extra),button('Поля задачи','task_fields',extra)]);
@@ -179,8 +179,8 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const planningRows:ReturnType<typeof button>[][]=[];
  const plan=d.personalPlan;
  if(plan&&t.status==='active'){
-  if(plan.needsAcceptance)context.push('Подтвердите ознакомление и выберите день работы.');
-  (plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedDay?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
+  if(plan.needsAcceptance)context.push(t.fixed_start?'Подтвердите ознакомление с фиксированным временем.':'Подтвердите ознакомление и выберите день работы.');
+  if(plan.needsAcceptance||!t.fixed_start)(plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedDay?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
    {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
  }
  const control=!pending&&d.controls.find(c=>['waiting','escalated'].includes(c.state)&&(c.assignee_id===u.id||u.role==='admin'));
@@ -197,7 +197,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(resultButton)rows.push([resultButton]);
   if(overdue){
    if(explained)context.push('Объяснение сохранено. Крайний срок истёк.');
-   rows.push([deadlineProposalButton(t,p.list,explained)]);
+   if(!t.fixed_start)rows.push([deadlineProposalButton(t,p.list,explained)]);
   }
  }
  rows.push(...planningRows);
@@ -210,10 +210,12 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const status=botTaskStatus({...t,assignment_pending:d.assignmentReceipt?.state==='pending'},now,!!pending),facts:string[]=[];
  if(t.status==='completed'&&t.completed_at)facts.push('Закрыта '+date(t.completed_at)+' МСК');
  if(t.status!=='completed')facts.push(t.deadline?'Крайний срок '+date(t.deadline)+' МСК':'Без крайнего срока');
+ if(t.fixed_start&&t.fixed_end)facts.push('Фиксированное время · '+date(t.fixed_start)+' — '+date(t.fixed_end)+' МСК');
+ if(d.delegationClarification&&t.status==='active')facts.push('Ждёт уточнения постановщика · '+d.delegationClarification.reason);
  facts.push(...taskFacts);
  if(d.bitrixLinked&&t.bitrix_task_control!=null)facts.push('Приёмка в Битрикс24 · '+(t.bitrix_task_control?'требуется':'выключена'));
  if(!plan&&d.assignmentReceipt)facts.push(d.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Исполнитель ещё не ознакомился');
- if(plan?.plannedDay)facts.push('Мой план · '+plan.plannedDay.split('-').reverse().join('.')+' МСК');
+ if(plan?.plannedDay&&!t.fixed_start)facts.push('Мой план · '+plan.plannedDay.split('-').reverse().join('.')+' МСК');
  if(t.status==='review'&&!pending&&canComplete(u,t,d.approvalScope))rows.push([form('Завершить задачу','complete')]);
  facts.push('Исполнитель · '+name(t.assignee_id),'Постановщик · '+name(t.creator_id));
  const preview=botExcerpt(t.description,155);

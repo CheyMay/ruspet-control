@@ -20,6 +20,7 @@ async function completeDelegatedSource(db:Db,id:string){
  if(!source||source.status!=='active'){await db.query('DELETE FROM delegation_review_checks WHERE source_id=$1',[id]);return false;}
  const children=(await db.query<Task>('SELECT * FROM tasks WHERE delegated_from_id=$1 ORDER BY id',[id])).rows;
  if(!children.length||children.some(c=>c.status!=='completed'))return false;
+ if(source.completion_reviewers?.length){await db.query('DELETE FROM delegation_review_checks WHERE source_id=$1',[id]);return false;}
  if((await db.query("SELECT 1 FROM approvals WHERE task_id=$1 AND state='pending'",[id])).rowCount)return false;
  const before=await actionState(db,id),submissionId=randomUUID();
  const results=(await db.query("SELECT DISTINCT ON (task_id) task_id,result FROM task_submissions WHERE task_id=ANY($1::text[]) AND state='accepted' AND withdrawn_at IS NULL ORDER BY task_id,round DESC",[children.map(c=>c.id)])).rows;

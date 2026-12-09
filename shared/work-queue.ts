@@ -15,9 +15,9 @@ export type WorkTask={
  label:string;tab:'info'|'discussion'|'approvals'|'result';
 };
 export type WorkQueue=Record<WorkBucket,WorkTask[]>;
-const priority:Record<ActionItem['kind'],number>={clarification:0,decision:1,review:2,answer:3,rework:4,edit_permission:5};
+const priority:Record<ActionItem['kind'],number>={clarification:0,decision:1,review:2,answer:3,rework:4,edit_permission:5,delegation_clarification:0};
 const tabs:Record<ActionItem['kind'],WorkTask['tab']>={
- answer:'discussion',decision:'approvals',clarification:'approvals',edit_permission:'approvals',review:'result',rework:'result'};
+ answer:'discussion',decision:'approvals',clarification:'approvals',edit_permission:'approvals',delegation_clarification:'info',review:'result',rework:'result'};
 function deadlineState(task:Task,now:Date,today:string):WorkTask['deadlineState']{
  if(!task.deadline)return null;
  const at=Date.parse(task.deadline);

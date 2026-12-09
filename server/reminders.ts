@@ -1,3 +1,4 @@
+import {refreshFixedTaskAlerts} from './fixed-task-time.js';
 import {makeReport} from './service.js';
 import {reportText} from './report-content.js';
 import {reportScopes} from './reports-v5.js';
@@ -89,6 +90,7 @@ export async function cancelOneTimeReminder(u:User,id:string){
 }
 /** Persist current-day alerts independently of report scheduling. Multiple workers are safe. */
 export async function tickTaskReminders(now=new Date()){
+ await refreshFixedTaskAlerts(now);
  await reportTransaction('task-alert-tick',async db=>{
   const cfg=(await db.query('SELECT enabled,delivery FROM telegram_settings WHERE id=1')).rows[0];if(!cfg?.enabled)return;
   const day=businessDay(now),shifted=new Date(now.getTime()+10800000),weekday=shifted.getUTCDay()||7,hhmm=shifted.toISOString().slice(11,16),expires=new Date(at(day,'00:00').getTime()+86400000);
@@ -134,9 +136,9 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
    WHERE r.id=a.report_id AND t.status<>'completed' AND ${hasPendingTaskApproval}
   ))
   AND (a.personal_plan_epoch IS NULL OR ${validPlanAlert})
-  AND ($6 OR a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'task-once:%' OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled AND r.personal_delivery))
+  AND ($6 OR a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'task-once:%' OR a.dedupe_key LIKE 'fixed-task:%' OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled AND r.personal_delivery))
   AND (a.kind='task' OR COALESCE((SELECT p.telegram_digest FROM notification_preferences p WHERE p.user_id=$1),true))
-  AND (SELECT count(*) FROM task_alert_deliveries d WHERE d.alert_id=a.id) < CASE WHEN a.kind='task' AND a.personal_plan_epoch IS NULL THEN 2 ELSE 1 END
+  AND (SELECT count(*) FROM task_alert_deliveries d WHERE d.alert_id=a.id) < CASE WHEN a.kind='task' AND a.personal_plan_epoch IS NULL AND a.dedupe_key NOT LIKE 'fixed-task:%' THEN 2 ELSE 1 END
   AND NOT EXISTS(SELECT 1 FROM task_alert_deliveries d WHERE d.alert_id=a.id
    AND (d.state IN ('sending','uncertain') OR d.created_at>$2::timestamptz-interval '30 minutes'))
   ORDER BY due_at LIMIT $5`,[u.id,now.toISOString(),allowed,reportScopes(u),limit,allDelivery])).rows;

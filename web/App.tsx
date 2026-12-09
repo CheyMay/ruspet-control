@@ -1,3 +1,4 @@
+import {FixedTaskTime,TaskReviewers} from './TaskExecutionSettings.js';
 import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
 import {PilotMonitoring} from './PilotMonitoring.js';
 import {TaskId,TaskNumbers,TaskReferences} from './TaskId.js';
@@ -647,7 +648,7 @@ export function App(){
  const cardCanDecide=!!cardApprovalTurn&&!cardReadOnly&&isWorkingUser(data.user,cardApprovalTurn.userId)&&
   (cardApprovalTurn.clarification||!cardApproval?.task_change?.routeIssue);
  const cardCanReview=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status==='review'&&canReview(data.user,detail.task,detail.approvalScope);
- const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status!=='completed'&&allowedRequest(data.user,detail.task);
+ const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&!detail.task.fixed_start&&detail.task.status!=='completed'&&allowedRequest(data.user,detail.task);
  const cardCommentCount=detail?detail.comments.length+detail.bitrixCommentCount:0;
  const resultFromApproval=detail?approvalResult(detail):undefined;
  const latestSubmission=resultFromApproval?undefined:detail?.submissions[0];
@@ -766,7 +767,7 @@ export function App(){
   {page==='checks'&&<QualityWorkspace key={data.user.id} data={data} open={(id,tab)=>void openTask(id,tab)} settings={viewingEmployee?undefined:()=>openSettings('rules')}/>}
   {page==='reports'&&<WorkspaceSection label="Загружаем отчёты…"><Reports key={data.user.id+':'+(trainingStep?.scope??reportView??'default')} initialView={trainingStep?.scope??reportView??undefined} initialReport={reportOpen} downloadPdf={reportPdf} readOnly={viewingEmployee} data={data} refresh={refresh} openAutomation={company&&!viewingEmployee?()=>openSettings('automation'):undefined}/></WorkspaceSection>}
   {page==='people'&&managed(data.user)&&<Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>}
-  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring/>}
+  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring open={openTask} refreshKey={data.lastTaskChange}/>}
   {page==='journal'&&<Journal data={data} open={openTask}/>}
   {page==='notifications'&&<>
    <Tabs value={noticeTab} onChange={setNoticeTab} items={[{id:'feed',label:'Лента'},{id:'reminders',label:'Напоминания'}]}/>
@@ -867,11 +868,17 @@ export function App(){
       <div className="task-overview-main">
       <TaskMeta task={detail.task}/>
      {detail.assignmentReceipt&&(!detail.personalPlan||cardReadOnly)&&<p className="task-card-receipt muted">{detail.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Ждёт ознакомления исполнителя'}</p>}
+     {detail.delegationClarification&&detail.task.status==='active'&&<div className="warning-box" role="status">
+      <strong>Ждёт уточнения постановщика для делегирования</strong><p>{detail.delegationClarification.reason}</p>
+      {isWorkingUser(data.user,detail.task.creator_id)&&<p>Обновите название или описание. Руководитель получит уведомление.</p>}
+     </div>}
      {detail.task.description&&<section className="task-card-section task-card-description"><h3>Описание</h3><p className="description">{detail.task.description}</p></section>}
      {data.findings.some(f=>f.task_id===selected)&&<div className="findings-box">
       <h3><AlertCircle size={17}/>Замечания по задаче</h3>
       {data.findings.filter(f=>f.task_id===selected).map(f=><p key={f.id}>{f.message}</p>)}
      </div>}
+     <FixedTaskTime key={detail.task.id+':'+detail.task.fixed_revision} task={detail.task} busy={busy} act={act}
+      editable={!cardReadOnly&&detail.task.status==='active'&&(data.user.role==='admin'||isWorkingUser(data.user,detail.task.creator_id))}/>
      {!cardReadOnly&&detail.personalPlan&&(detail.task.status==='active'||detail.personalPlan.plannedDay)&&<div data-task-section="plan" tabIndex={-1}>
       <PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}
        deadlineAction={cardApproval?{label:'К согласованию',run:()=>showTaskSection('approvals')}:cardCanMove?{label:'Предложить новый срок',run:()=>setRequestType('deadline')}:undefined}/>
@@ -892,7 +899,7 @@ export function App(){
      {data.tasks.some(item=>item.parent_id===detail.task.id)&&<div className="task-subtask-list">
       <h3>Подзадачи</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
      </div>}
-     {!detail.task.workspace_read_only&&<><TaskDelegation readOnly={cardReadOnly} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
+     {!detail.task.workspace_read_only&&<><TaskDelegation readOnly={cardReadOnly} waitingClarification={!!detail.delegationClarification} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
       onCreated={()=>{void refreshDetail(detail.task.id).catch(e=>setError(e.message));void refresh().catch(()=>{});}}/>
      <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/></>}
       </div>
@@ -958,6 +965,8 @@ export function App(){
     </section>}
     {cardTab==='approvals'&&<section className="task-card-panel" data-task-section="approvals" tabIndex={-1} aria-label="Согласования задачи">
      <h3 className="task-card-panel-heading">Согласования</h3>
+     {!cardReadOnly&&detail.reviewerSettings&&<TaskReviewers key={detail.task.id+':'+detail.reviewerSettings.revision} task={detail.task}
+      settings={detail.reviewerSettings} busy={busy} act={act}/>}
      {displayedApproval&&<TaskApprovalEntry a={displayedApproval} detail={detail} data={data} busy={busy} act={act} openTask={openTask}/>}
      {!cardReadOnly&&<div data-task-section="edit-approval" tabIndex={-1}>
       <TaskEditPanel key={selected} task={detail.task} access={detail.editAccess} users={data.users} busy={busy} act={act}/>

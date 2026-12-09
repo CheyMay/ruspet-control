@@ -1,9 +1,12 @@
 import {branchApprovalLead} from '../shared/branches.js';
-import type {User} from '../shared/types.js';
+import type {Task,User} from '../shared/types.js';
 import {mayMonitorPilot} from '../shared/workspace-access.js';
 import {branchApprovalLeads} from './branch-approvals.js';
 import {pool} from './db.js';
-import {assert} from './domain.js';
+import {assert,canSee} from './domain.js';
+import {linkedTaskNumber} from './task-numbers.js';
+import {taskNumber} from '../shared/task-number.js';
+import {businessDay} from '../shared/queues.js';
 import {taskSyncStatus} from './task-sync.js';
 
 const activity={
@@ -22,16 +25,19 @@ type ManagerRow={id:string;name:string;branch:string;active:number;awaiting:numb
  pastDeadline:number;done:number;selfCreated:number;lastAt:string|null;lastKind:Activity|null};
 type DelegationRow={branch:string;leadId:string;pending:number;oldestAt:string|null;lastAt:string|null};
 
-export async function pilotMonitoring(actor:User){
+export async function pilotMonitoring(actor:User,checkDay?:string){
  assert(mayMonitorPilot(actor),403,'Мониторинг доступен ответственным за пилот.');
- const [sync,managers,delegation,users,bindings,archive]=await Promise.all([
+ const now=new Date(),day=businessDay(now);
+ const answerDay=checkDay??day;
+ assert(answerDay<=day,400,'Ответы за будущий день недоступны.');
+ const [sync,managers,delegation,users,bindings,archive,work,clientChecks,automation]=await Promise.all([
   taskSyncStatus(),
   pool.query<ManagerRow>(`WITH today AS (
    SELECT (now() AT TIME ZONE 'Europe/Moscow')::date AS day,
     date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' AS start
   ), plans AS (
-   SELECT t.*,p.planned_at,p.requires_acceptance,p.accepted_at,
-    (p.planned_at AT TIME ZONE 'Europe/Moscow')::date AS planned_day,today.day
+   SELECT t.*,COALESCE(t.fixed_start,p.planned_at) AS planned_at,p.requires_acceptance,p.accepted_at,
+    (COALESCE(t.fixed_start,p.planned_at) AT TIME ZONE 'Europe/Moscow')::date AS planned_day,today.day
    FROM tasks t CROSS JOIN today
    LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
    WHERE t.status='active'
@@ -85,14 +91,48 @@ export async function pilotMonitoring(actor:User){
     (SELECT count(*)::int FROM bitrix_task_snapshots s WHERE NOT EXISTS(SELECT 1 FROM bitrix_task_links l WHERE l.external_id=s.external_id)) AS unlinked,
     (SELECT max(fetched_at) FROM bitrix_task_snapshots) AS "lastSnapshot"
    FROM (SELECT 1) a LEFT JOIN LATERAL (SELECT file_name,imported_at,row_count FROM import_batches ORDER BY imported_at DESC LIMIT 1) b ON true`),
+  pool.query<Task&{analyst:boolean;hasChild:boolean;clarification:string|null;assignmentAt:string|null;awaiting:boolean}>(`SELECT t.*,${linkedTaskNumber},
+   creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL AS analyst,
+   EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id) AS "hasChild",
+   cl.reason AS clarification,o.created_at AS "assignmentAt",COALESCE(p.requires_acceptance AND p.accepted_at IS NULL,false) AS awaiting
+   FROM tasks t JOIN users creator ON creator.id=t.creator_id
+   LEFT JOIN task_delegation_clarifications cl ON cl.task_id=t.id AND cl.resolved_at IS NULL
+   LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+   LEFT JOIN LATERAL (SELECT created_at FROM outbox WHERE task_id=t.id AND recipient_id=t.assignee_id AND task_assignment
+    AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT 1) o ON true
+   WHERE t.status='active' ORDER BY t.created_at,t.id`),
+  pool.query<{id:string;name:string;branch:string;requestedAt:string;answeredAt:string|null;hasRequests:boolean|null;taskIds:string[]}>(`SELECT u.id,u.name,u.branch_id AS branch,
+   c.requested_at AS "requestedAt",c.answered_at AS "answeredAt",c.has_requests AS "hasRequests",c.task_ids AS "taskIds"
+   FROM client_request_checks c JOIN users u ON u.id=c.user_id WHERE c.day=$1 ORDER BY u.branch_id,u.name`,[answerDay]),
+  pool.query<{morning:string;evening:string}>('SELECT morning,evening FROM automation_config WHERE id=1'),
  ]);
- const branches=[...new Set([...bindings.map(binding=>binding.branchId),...delegation.rows.map(row=>row.branch)])].sort((a,b)=>a.localeCompare(b,'ru'));
+ const visible=work.rows.filter(task=>canSee(actor,task));
+ const compact=(task:Task)=>({id:task.id,number:taskNumber(task),title:task.title,branch:task.branch_id,deadline:task.deadline,createdAt:task.created_at});
+ const delegationItems=visible.filter(task=>task.analyst&&!task.hasChild).map(task=>{
+  const lead=branchApprovalLead(task.branch_id,users.rows,bindings);
+  return {...compact(task),reason:task.clarification?'На уточнении у постановщика':!lead?'Рукфил не назначен':lead.id!==task.assignee_id?'Назначена не рукфилу':'Ждёт делегирования',clarification:task.clarification};
+ });
+ const morning=automation.rows[0]?.morning??'09:00';
+ const reviewAt=(time:string)=>new Date(day+'T'+time.slice(0,5)+':00+03:00').toISOString();
+ const delayed=(task:{assignmentAt:string|null;created_at:string})=>new Date(Date.parse(task.assignmentAt??task.created_at)+60*60000).toISOString();
+ const controls={
+  morning:visible.filter(t=>t.deadline&&Date.parse(t.deadline)<=+now).map(t=>({...compact(t),reason:'Разобрать просрочку',nextAt:reviewAt(morning)})),
+  day:visible.filter(t=>t.awaiting).map(t=>({...compact(t),reason:'Ждёт ознакомления',nextAt:delayed(t)})),
+  evening:clientChecks.rows.filter(row=>row.hasRequests===null||row.hasRequests&&!row.taskIds.length).map(row=>({...row,nextAt:new Date(Date.parse(row.requestedAt)+30*60000).toISOString()})),
+ };
+ const checkTaskIds=[...new Set(clientChecks.rows.flatMap(row=>row.taskIds))];
+ const linked=checkTaskIds.length?(await pool.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE t.id=ANY($1)`,[checkTaskIds])).rows.filter(t=>canSee(actor,t)):[];
+ const checks=clientChecks.rows.map(row=>({...row,tasks:row.taskIds.flatMap(id=>{
+  const match=linked.find(t=>t.id===id);return match?[compact(match)]:[];
+ })}));
+ const branches=[...new Set([...bindings.map(binding=>binding.branchId),...delegation.rows.map(row=>row.branch),...delegationItems.map(row=>row.branch)])].sort((a,b)=>a.localeCompare(b,'ru'));
  const byBranch=branches.map(branch=>{
   const lead=branchApprovalLead(branch,users.rows,bindings);
   const row=delegation.rows.find(item=>item.branch===branch&&item.leadId===lead?.id);
-  return {branch,lead:lead?.name??null,pending:row?.pending??0,oldestAt:row?.oldestAt??null,lastAt:row?.lastAt??null};
+  const items=delegationItems.filter(task=>task.branch===branch);
+  return {branch,lead:lead?.name??null,pending:items.length,oldestAt:items[0]?.createdAt??null,lastAt:row?.lastAt??null,items};
  });
- return {checkedAt:new Date().toISOString(),sync,archive:archive.rows[0],delegation:byBranch,
+ return {checkedAt:now.toISOString(),sync,archive:archive.rows[0],delegation:byBranch,answerDay,controls,checks,
   managers:managers.rows.map(person=>({...person,lastAction:person.lastKind?activity[person.lastKind]:null}))};
 }
 

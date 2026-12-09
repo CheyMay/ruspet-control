@@ -1,3 +1,5 @@
+import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
+import {reviewerInput,setTaskReviewers} from './task-reviewers.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {pilotMonitoring} from './pilot-monitoring.js';
 import {notifyTaskBranchLead} from './notifications.js';
@@ -267,7 +269,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/tasks/:id/results',compress,async(req,res)=>res.json(
   await service.taskBitrixResults(req.actor,String(req.params.id),req.get(viewAsHeader)===undefined)));
  app.get('/api/tasks/:id/integration',async(req,res)=>res.json(await taskIntegration(req.actor,String(req.params.id))));
- app.get('/api/pilot/monitoring',async(req,res)=>res.json(await pilotMonitoring(req.actor)));
+ app.get('/api/pilot/monitoring',async(req,res)=>res.json(await pilotMonitoring(req.actor,z.iso.date().optional().parse(req.query.day))));
  app.get('/api/task-sync',async(req,res)=>{assert(req.actor.role==='admin',403,'Состояние интеграции доступно администратору.');res.json(await taskSyncStatus());});
  app.get('/api/alerts',async(req,res)=>res.json(await userAlerts(req.actor,req.get(viewAsHeader)===undefined)));
  app.get('/api/notifications',async(req,res)=>res.json(await personalNotifications(req.actor,req.query.unread==='true')));
@@ -515,6 +517,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const {decision,comment}=z.object({decision:z.enum(['approve','reject']),comment:z.string().trim().max(4000).default('')}).parse(req.body);
   res.json(await decideTaskEdit(req.actor,String(req.params.id),z.uuid().parse(req.params.requestId),decision,comment));
  });
+ app.put('/api/tasks/:id/fixed-time',async(req,res)=>res.json(await saveFixedTime(req.actor,String(req.params.id),fixedTimeInput.parse(req.body))));
+ app.put('/api/tasks/:id/reviewers',async(req,res)=>res.json(await setTaskReviewers(req.actor,String(req.params.id),reviewerInput.parse(req.body))));
  app.put('/api/tasks/:id',async(req,res)=>{
   const input=taskInput.extend({reason:z.string().trim().min(5).max(4000),expectedVersion:z.number().int().positive()}).parse(req.body);
   await taskWrite(req,res,200,()=>editTask(req.actor,String(req.params.id),input,input.expectedVersion,input.reason));
@@ -646,6 +650,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   if(error instanceof ZodError)return res.status(400).json({error:'Проверьте заполнение полей.',fields:error.issues.map(i=>({path:i.path,message:i.message}))});
   if(error instanceof AppError)return res.status(error.status).json({error:error.message});
   const code=(error as {code?:string}).code;if(code==='23505'||code==='40001'||code==='40P01')return res.status(409).json({error:'Данные уже изменены другим действием. Обновите страницу.'});
+  if(error instanceof Error&&['task_fixed_overlap','task_fixed_deadline'].includes((error as Error&{constraint?:string}).constraint??''))return res.status(409).json({error:error.message});
   if((error as {status?:number}).status===400)return res.status(400).json({error:'Некорректный запрос.'});
   if((error as {status?:number}).status===413)return res.status(413).json({error:'Файл превышает допустимый размер.'});
   console.error('Request failed',error instanceof Error?error.message:'unknown');res.status(500).json({error:'Не удалось выполнить действие. Попробуйте ещё раз.'});

@@ -1,3 +1,4 @@
+import {appendTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {groupTask,groupCompanyTask} from './task-groups.js';
 import {queueDeadlineHistories} from './deadline-history.js';
@@ -111,7 +112,8 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
 }
 
 export async function canDelegateTask(actor:User,task:Task){
- return !!await actingManager(actor,task);
+ if(!await actingManager(actor,task))return false;
+ return !(await pool.query('SELECT 1 FROM task_delegation_clarifications WHERE task_id=$1 AND resolved_at IS NULL',[task.id])).rowCount;
 }
 export async function delegationLinks(actor:User,id:string){
  const task=(await pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
@@ -156,10 +158,13 @@ export async function requestDelegationClarification(actor:User,id:string,expect
   assert(await actingManager(actor,source,db),403,'Уточнение запрашивает руководитель, которому назначена задача.');
   assert(source.creator_id!==actor.id&&source.creator_id!==source.assignee_id,409,'Запросить уточнение можно у другого постановщика.');
   assert(source.version===expectedVersion,409,'Задача изменилась. Откройте её заново.');
-  const inserted=await db.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key)
-   VALUES($1,$2,$3,$4,$5) ON CONFLICT(dedupe_key) DO NOTHING`,[randomUUID(),id,source.creator_id,
-   actor.name+' просит уточнить постановку задачи #'+id+' · '+reason,'delegation-clarification:'+id+':'+expectedVersion]);
-  if(inserted.rowCount)await event(db,id,actor.id,'delegation_clarification_requested','Руководитель запросил уточнение постановки',{reason,creatorId:source.creator_id});
+  const inserted=await db.query(`INSERT INTO task_delegation_clarifications(task_id,requested_by,reason) VALUES($1,$2,$3)
+   ON CONFLICT(task_id) DO UPDATE SET requested_by=EXCLUDED.requested_by,reason=EXCLUDED.reason,requested_at=now(),resolved_at=NULL,resolved_event_id=NULL
+   WHERE task_delegation_clarifications.resolved_at IS NOT NULL`,[id,actor.id,reason]);
+  if(inserted.rowCount){
+   const eventId=await event(db,id,actor.id,'delegation_clarification_requested','Руководитель запросил уточнение постановки',{reason,creatorId:source.creator_id});
+   await notify(db,id,source.creator_id,actor.name+' просит уточнить постановку задачи #'+id+' · '+reason,'delegation-clarification:'+eventId);
+  }
   return {sent:!!inserted.rowCount};
  });
 }
@@ -172,6 +177,7 @@ export async function delegateTask(actor:User,id:string,input:{assigneeId?:strin
   const manager=await actingManager(actor,source,db);
   assert(manager,403,'Делегировать можно свою задачу в работе или задачу руководителя, которого вы замещаете.');
   assert(source.version===input.expectedVersion,409,'Задача изменилась. Откройте её заново.');
+  assert(!(await db.query('SELECT 1 FROM task_delegation_clarifications WHERE task_id=$1 AND resolved_at IS NULL',[id])).rowCount,409,'Сначала дождитесь уточнения от постановщика.');
   const available=(await delegatesFor(manager,db)).filter(p=>availableDelegate(actor,manager,p));
   const responsibility=input.assigneeId&&!input.companyId?null:await resolveCompanyResponsibility(source,available,db,input.companyId);
   assert(!input.assigneeId||!input.responsibilityToken,400,'Выберите автоматическое назначение или укажите исполнителя.');
@@ -227,6 +233,17 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
   await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
   await notifyTaskAssignment(db,after,u.id,'Вам назначили задачу');
  }
+ if(isWorkingUser(u,before.creator_id)&&(before.title!==after.title||before.description!==after.description)){
+  const answered=await db.query<{requested_by:string}>(`UPDATE task_delegation_clarifications SET resolved_at=now()
+   WHERE task_id=$1 AND resolved_at IS NULL RETURNING requested_by`,[id]);
+  if(answered.rows[0]){
+   const reply=await event(db,id,u.id,'delegation_clarification_answered','Постановщик уточнил задачу для делегирования');
+   await db.query('UPDATE task_delegation_clarifications SET resolved_event_id=$2 WHERE task_id=$1',[id,reply]);
+   for(const recipient of new Set([answered.rows[0].requested_by,after.assignee_id])){
+    if(!isWorkingUser(u,recipient))await notify(db,id,recipient,'Постановщик уточнил задачу #'+id+'. Можно вернуться к делегированию.','delegation-answer:'+reply+':'+recipient);
+   }
+  }
+ }
  await refreshTaskFindings(db,after,u);
  await event(db,id,u.id,'task_edited','Изменены параметры задачи, проверки обновлены.',{before,after,reason,editPermissionId});return {id};
 });}
@@ -248,11 +265,11 @@ export async function editTaskPrice(u:User,id:string,price:number,version:number
 
 async function queueResultApproval(db:Db,task:Task,requesterId:string,result:string,route:ReturnType<typeof completionApprovalRoute>){
  const approvalId=randomUUID(),cfg=await config(db);
- await db.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,task_version,state,route,route_version)
-  VALUES($1,$2,$3,'completion',$4,$5,$6,'pending',$7,$8)`,[approvalId,task.id,requesterId,'Результат передан на приёмку',result,task.version,JSON.stringify(route),cfg.version]);
+ await db.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,task_version,state,route,route_version,additional_reviewers)
+  VALUES($1,$2,$3,'completion',$4,$5,$6,'pending',$7,$8,$9)`,[approvalId,task.id,requesterId,'Результат передан на приёмку',result,task.version,JSON.stringify(route),cfg.version,task.completion_reviewers??[]]);
  await event(db,task.id,requesterId,'approval_requested','Результат передан постановщику',{approvalId,route,plan:result});
  await queueDeadlineHistories(db,[task.id]);
- if(task.creator_id!==requesterId)await notify(db,task.id,task.creator_id,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
+ if(route[0].userId!==requesterId)await notify(db,task.id,route[0].userId,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
 }
 async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number){return transaction(async db=>{
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;assert(before&&canSee(u,before),404,'Задача недоступна.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
@@ -263,7 +280,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
   assert(!bitrixAllowsDirectCompletion(before),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
  }
  else if(action==='complete')assert(canComplete(u,before,approvalScope(await approvalHierarchy(db,true))),403,'Завершите свою задачу или примите результат на приёмке.');
- else {assert(canReview(u,before),403,'Результат принимает постановщик задачи.');assert(before.status==='review',409,'Задача не ожидает приёмки.');}
+ else assert(before.status==='review',409,'Задача не ожидает приёмки.');
  if(action==='return')assert(comment.trim().length>=5,400,'Укажите причину возврата, минимум 5 символов.');
  if((action==='submit'||action==='complete')&&taskRequiresResult(before))assert(comment.trim().length>=5,400,'Укажите результат, минимум 5 символов.');
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' AND canceled_at IS NULL FOR UPDATE",[id])).rows[0];
@@ -272,6 +289,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
    expectedStep:pending.current_step,expectedRevision:pending.action_revision});
   return {state:decision.state==='approved'?'completed':decision.state==='rejected'?'active':'review'};
  }
+ if(action==='accept'||action==='return')assert(canReview(u,before),403,'Результат принимает постановщик задачи.');
  if(pending?.type==='deadline'&&(action==='submit'||action==='complete')){
   await cancelTaskApproval(db,pending,u.id,action==='submit'?'Запрос на перенос снят при сдаче результата':'Запрос на перенос снят при завершении задачи');
  }else assert(!pending,409,'Сначала завершите активное согласование.');
@@ -283,7 +301,14 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
  const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:isWorkingUser(u,before.creator_id)?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
- const route=action==='submit'&&await approvalHierarchy(db,true)?completionApprovalRoute(after):[];
+ const extras=after.completion_reviewers??[];
+ const requester=[before.creator_id,before.assignee_id].find(id=>isWorkingUser(u,id))??u.id;
+ const route=action==='submit'&&(extras.length||await approvalHierarchy(db,true))?
+  appendTaskReviewers(completionApprovalRoute(after),extras,requester):[];
+ if(action==='submit'&&extras.length){
+  assert(route.length,422,'Выберите другого согласующего для этой задачи.');
+  await validateAdditionalReviewers(db,after,extras,route);
+ }
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],
   {before,after,comment,...(route.length?{waitingForApproval:true}:{})});
  await refreshTaskFindings(db,after,u);

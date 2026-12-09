@@ -1,3 +1,4 @@
+import {blocksExternalCompletion} from './task-reviewers.js';
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
 import {bitrixUserIds,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
@@ -85,6 +86,9 @@ async function remoteValues(raw:Record<string,unknown>,cfg:Config,local?:Pick<Ta
  return retainOwnerTaskParties({title:task.title,description:task.description,deadline:task.deadline,price,assignee_id:owner.user_id,creator_id:author.user_id,status:state,bitrix_task_control:readTaskControl(raw)},local);
 }
 async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknown>,initial=false){
+ assert(!await blocksExternalCompletion(db,task,next.status),409,'Результат ожидает дополнительного согласования в РУСПЭТ.');
+ assert(!((task.fixed_start||task.deadline_reviewers?.length)&&!same(localValues(task).deadline,next.deadline)),409,
+  'Крайний срок меняется через настройки времени или согласование в РУСПЭТ.');
  if(next.status!==task.status&&next.status!=='active')await requireAcceptedDelegations(db,task.id);
  const owner=(await db.query('SELECT branch_id FROM users WHERE id=$1',[next.assignee_id])).rows[0];
  const changed:string[]=[...changeFields,'creator_id' as const].filter(k=>!same(localValues(task)[k],next[k]));

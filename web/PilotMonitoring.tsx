@@ -1,19 +1,21 @@
 import {useEffect,useState} from 'react';
 import type {PilotMonitoringData} from '../server/pilot-monitoring.js';
+import {businessDay} from '../shared/queues.js';
 import {api} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
 import './pilot-monitoring.css';
 
 const stamp=(value:string|null)=>value?moscowTimestamp(value):'Нет записей';
 
-export function PilotMonitoring(){
+export function PilotMonitoring({open,refreshKey}:{open:(id:string)=>void;refreshKey?:string|null}){
+ const [answerDay,setAnswerDay]=useState('');
  const [data,setData]=useState<PilotMonitoringData|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(true),[refresh,setRefresh]=useState(0);
  useEffect(()=>{
   let current=true;
   const load=async()=>{
    setBusy(true);
    try{
-    const result=await api<PilotMonitoringData>('/pilot/monitoring','GET',undefined,{timeout:8000});
+    const result=await api<PilotMonitoringData>('/pilot/monitoring'+(answerDay?'?day='+answerDay:''),'GET',undefined,{timeout:8000});
     if(current){setData(result);setError('');}
    }catch(error){if(current)setError((error as Error).message);}
    finally{if(current)setBusy(false);}
@@ -21,9 +23,9 @@ export function PilotMonitoring(){
   void load();
   const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},60000);
   return()=>{current=false;clearInterval(timer);};
- },[refresh]);
+ },[refresh,answerDay,refreshKey]);
  const bitrix=data?.sync.bitrix;
- const [branch,setBranch]=useState('');
+ const [branch,setBranch]=useState(''),[delegationBranch,setDelegationBranch]=useState<string|null>(null);
  const delayed=(at:string|null)=>!!(data&&at&&Date.parse(data.checkedAt)-Date.parse(at)>15*60000);
  const branches=[...new Set(data?.managers.map(person=>person.branch)??[])];
  return <section className="panel pilot-monitoring">
@@ -69,8 +71,31 @@ export function PilotMonitoring(){
    <h3>Делегирование задач аналитиков</h3>
    <div className="pilot-monitor-table" role="region" aria-label="Делегирование задач аналитиков" tabIndex={0}><table><thead><tr>
     {['Филиал','Рукфил','Без поручения','Самая ранняя без поручения','Последнее делегирование'].map(label=><th key={label} scope="col">{label}</th>)}
-   </tr></thead><tbody>{data.delegation.map(item=><tr key={item.branch}><th scope="row">{item.branch}</th><td>{item.lead??'Не назначен'}</td>
-    <td>{item.pending}</td><td>{stamp(item.oldestAt)}</td><td>{stamp(item.lastAt)}</td></tr>)}</tbody></table></div>
+   </tr></thead><tbody>{data.delegation.filter(item=>!branch||branch===item.branch).map(item=><tr key={item.branch}><th scope="row">{item.branch}</th><td>{item.lead??'Не назначен'}</td>
+    <td>{item.pending?<button className="text-button" aria-expanded={delegationBranch===item.branch} onClick={()=>setDelegationBranch(delegationBranch===item.branch?null:item.branch)}>{item.pending}</button>:0}</td><td>{stamp(item.oldestAt)}</td><td>{stamp(item.lastAt)}</td></tr>)}</tbody></table></div>
+   {delegationBranch!==null&&<section><h4>Без поручения · {delegationBranch}</h4>
+    {data.delegation.find(row=>row.branch===delegationBranch)?.items.map(task=><p key={task.id}>
+     <button className="text-button" onClick={()=>open(task.id)}>#{task.number} · {task.title}</button>
+     <br/><small>{task.reason} · Поставлена {stamp(task.createdAt)} · Крайний срок {task.deadline?stamp(task.deadline):'не задан'}</small>
+     {task.clarification&&<><br/><small>{task.clarification}</small></>}
+    </p>)}
+   </section>}
+   <h3>Точки контроля</h3>
+   <div className="pilot-monitor-grid">
+    {([['Утро · просрочки',data.controls.morning],['День · ознакомление',data.controls.day]] as const).map(([label,items])=><section key={label}>
+     <h4>{label}</h4>{items.filter(task=>!branch||branch===task.branch).length?<ul>{items.filter(task=>!branch||branch===task.branch).map(task=><li key={task.id}>
+      <button className="text-button" onClick={()=>open(task.id)}>#{task.number} · {task.title}</button><br/><small>{task.reason} · Проверка {stamp(task.nextAt)}</small>
+     </li>)}</ul>:<p>Открытых действий нет.</p>}
+    </section>)}
+    <section><h4>Вечер · просьбы клиентов</h4>
+     <label>День ответов <input type="date" max={businessDay(new Date())} value={answerDay||data.answerDay} onChange={event=>setAnswerDay(event.target.value)}/></label>
+     {!data.checks.length?<p>За выбранный день вопросов нет.</p>:<ul>
+     {data.checks.filter(row=>!branch||branch===row.branch).map(row=><li key={row.id}><strong>{row.name}</strong> · {row.hasRequests===null?'Не ответил':row.hasRequests?row.taskIds.length?'Есть задачи':'Нужно связать задачи':'Новых просьб нет'}
+      {row.answeredAt&&<small> · {stamp(row.answeredAt)}</small>}
+      {data.controls.evening.filter(check=>check.id===row.id).map(check=><small key={check.id}> · Проверка {stamp(check.nextAt)}</small>)}
+      {row.tasks.map(task=><div key={task.id}><button className="text-button" onClick={()=>open(task.id)}>#{task.number} · {task.title}</button></div>)}
+     </li>)}</ul>}</section>
+   </div>
   </>}
  </section>;
 }

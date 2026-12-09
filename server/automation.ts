@@ -1,3 +1,4 @@
+import {scheduleClientRequestChecks} from './client-request-checks.js';
 import {pool,transaction} from './db.js';
 import {assert} from './domain.js';
 import {businessDay} from '../shared/queues.js';
@@ -42,6 +43,7 @@ export async function tick(now=new Date()){
    return [];
   }});
 
+  if(workday&&hhmm>=cfg.evening)jobs.push({key:`client-requests:${day}`,run:async()=>{await scheduleClientRequestChecks(now);return [];}});
   if(workday&&hhmm>=cfg.evening)jobs.push({key:`reports-v5:evening:${day}`,run:()=>batch(['daily'],'scheduled-evening')});
   if(workday&&hhmm>=cfg.evening)jobs.push({key:`workday:evening:${day}`,run:()=>prepareWorkdayDigests(now)});
   if(workday&&hhmm>=cfg.morning&&hhmm<cfg.evening)jobs.push({key:`reminders:${day}:${Math.floor(now.getTime()/60000)}`,run:async()=>{await remind(actor);return [];}});

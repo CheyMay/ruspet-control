@@ -92,10 +92,11 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
   assert(current.revision===input.revision,409,'План уже изменился. Обновите карточку.');
   assert(current.needsAcceptance===input.accept,409,current.needsAcceptance?'Сначала подтвердите ознакомление с задачей.':'Ознакомление уже подтверждено.');
   if(plannedDay){
+   if(task.fixed_start)assert(plannedDay===businessDay(task.fixed_start),400,'День работы задан фиксированным временем задачи.');
    checkPersonalPlanDay(plannedDay,task.deadline,now);
    if(samePlan&&!input.accept)return current;
   }else{
-   assert(input.accept&&deadlineDay&&deadlineDay<today,400,'Выберите день работы.');
+   assert(input.accept&&(!!deadlineDay&&deadlineDay<today||!!task.fixed_end&&Date.parse(task.fixed_end)<=+now),400,'Выберите день работы.');
   }
 
   const plannedAt=plannedDay?new Date(plannedDay+'T00:00:00+03:00'):null;
@@ -108,7 +109,7 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
    AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,task.assignee_id,current.epoch]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND recipient_id=$2
    AND personal_plan_alert_id IS NOT NULL AND read_at IS NULL AND withdrawn_at IS NULL`,[id,task.assignee_id]);
-  if(plannedAt&&plannedDay){
+  if(plannedAt&&plannedDay&&!task.fixed_start){
    const expires=new Date(Math.min(+plannedAt+86400000,task.deadline?Date.parse(task.deadline):Infinity));
    const due=new Date(Math.max(+plannedAt,Math.min(+plannedAt+9*3600000,+expires-30*60000)));
    if(due>now){
@@ -163,12 +164,17 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[identities,first])).rows
   .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
+ const fixed=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status='active'
+  AND fixed_start >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
+  AND fixed_start < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY fixed_start,id`,[identities,first])).rows
+  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status,fixed_start,fixed_end})=>
+   ({id,bitrix_id,local_number,title,deadline,status,start:fixed_start!,end:fixed_end!}));
  const canLogWork=canLogStaffWork(user);
  const work=canLogWork?(await db.query<StaffWorkDay>(`SELECT work_date date,worked_minutes minutes,note,revision FROM staff_work_days
   WHERE user_id=$1 AND work_date >= $2 AND work_date < $2::date+interval '1 month' ORDER BY work_date`,[user.id,first])).rows:[];
  const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
- const scheduled=plans.filter(p=>p.planned_at&&businessDay(p.planned_at).startsWith(month)).map(compact);
- return {today:businessDay(now),canLogWork,work,deadlines,scheduled,
+ const scheduled=plans.filter(p=>!p.fixed_start&&p.planned_at&&businessDay(p.planned_at).startsWith(month)).map(compact);
+ return {today:businessDay(now),canLogWork,work,deadlines,scheduled,fixed,
   awaiting:user.root_access&&!user.owner_account_id?[]:plans.filter(p=>p.status==='active'&&p.assignee_id===user.id&&p.requires_acceptance&&!p.accepted_at).map(compact)};
 }
 
@@ -184,7 +190,7 @@ export async function saveStaffWork(user:User,date:string,input:z.infer<typeof s
 }
 
 export const validPlanAlert=`EXISTS(SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.status='active'
- AND t.assignee_id=a.recipient_id AND t.assignment_epoch=a.personal_plan_epoch)`;
+ AND t.fixed_start IS NULL AND t.assignee_id=a.recipient_id AND t.assignment_epoch=a.personal_plan_epoch)`;
 export const visiblePlanNotice=`(o.personal_plan_alert_id IS NULL OR o.read_at IS NOT NULL OR EXISTS(
  SELECT 1 FROM task_alerts a WHERE a.id=o.personal_plan_alert_id
  AND a.canceled_at IS NULL AND ${validPlanAlert}))`;

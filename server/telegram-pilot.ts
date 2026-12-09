@@ -221,7 +221,7 @@ export async function deliver(now=new Date()){
      AND o.created_at>now()-interval '2 days' AND (${approvalNoticeKind})
    ) OR $2 AND
     (scope.ids IS NULL OR u.id=ANY(scope.ids))
-   OR $3 AND EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.dedupe_key='workday:'||$4||':'||u.id AND o.created_at>=b.paired_at))
+   OR $3 AND EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.dedupe_key IN ('workday:'||$4||':'||u.id,'client-requests:'||$4||':'||u.id) AND o.created_at>=b.paired_at))
    AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
    OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled))
   ORDER BY b.id`,[!!(hasAlerts||cfg.task_delivery),cfg.deadline_delivery,cfg.workday_delivery,businessDay(now)])).rows;
@@ -312,9 +312,9 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
  const rows=(await pool.query<{id:string;body:string;management_notice:ManagementNotice}>(`SELECT o.id,o.body,o.management_notice
   FROM outbox o WHERE o.recipient_id=$1 AND o.management_notice IS NOT NULL AND o.withdrawn_at IS NULL
   AND o.created_at BETWEEN $2::timestamptz-interval '24 hours' AND $2
-  AND (($3 AND o.management_notice->>'kind'<>'workday') OR ($4 AND o.management_notice->>'kind'='workday'
+  AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests')) OR ($4 AND o.management_notice->>'kind' IN ('workday','client-requests')
    AND (staff_work_ids() IS NULL OR o.recipient_id=ANY(staff_work_ids()))
-   AND o.dedupe_key='workday:'||$5||':'||$1 AND o.created_at>=$6::timestamptz))
+   AND o.dedupe_key=(o.management_notice->>'kind')||':'||$5||':'||$1 AND o.created_at>=$6::timestamptz))
   AND (o.management_notice->>'kind'<>'approval-batch-ready' OR
    (o.created_at AT TIME ZONE 'Europe/Moscow')::date=($2::timestamptz AT TIME ZONE 'Europe/Moscow')::date
    AND ($2::timestamptz AT TIME ZONE 'Europe/Moscow')::time<'15:00')
@@ -334,10 +334,11 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
    const path=notice.kind==='director-approvals'?'/?view=approvals&batch='+notice.batchId:notice.kind==='approval-batch-ready'?'/?view=approvals':
     notice.kind==='morning-report'?'/?view=reports&report='+notice.reportId:notice.kind==='weekly-deadline-watch'?'/?view=approvals&weekly='+notice.week:'/?view=tasks&scope=team&filter=overdue';
    const workdayButtons=workdayReports(notice).map(report=>[button(report.label,'reports',{id:report.id,filter:report.view})]);
-   const actions=notice.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:notice.batchId})]]:
+   const actions=notice.kind==='client-requests'?[[button('Новых просьб нет','client_requests',{target:notice.day,values:{answer:'no'}}),
+    button('Есть просьбы','client_requests',{target:notice.day,values:{answer:'yes'}})]]:notice.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:notice.batchId})]]:
     notice.kind==='weekly-deadline-watch'?[[button('Выбрать задачи','director_weekly',{target:notice.week})]]:workdayButtons;
    const buttons=actions.length?(await screen(user,'telegram:'+chatId,'',actions)).buttons:[];
-   const links=notice.kind==='workday'?undefined:[{text:'Открыть в РУСПЭТ',url:new URL(path,publicOrigin()).href}];
+   const links=notice.kind==='workday'||notice.kind==='client-requests'?undefined:[{text:'Открыть в РУСПЭТ',url:new URL(path,publicOrigin()).href}];
    const sent=await send(chatId,{text:row.body,buttons,links});
    await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
   }catch(error){

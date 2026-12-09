@@ -1,3 +1,4 @@
+import {clientRequestScreen} from './client-request-checks.js';
 import {button,date,screen,type BotScreen,type Payload} from './bot-ui.js';
 import {deadlineProposalButton,renderBotTask} from './bot-task.js';
 import {renderBotNavigation} from './bot-navigation.js';
@@ -50,6 +51,9 @@ export async function botView(u:User,ch:string,p:Payload={op:'home'}):Promise<Bo
  const result=await renderView(u,ch,p);
  if(p.id&&(taskScreens.includes(p.op)||p.op==='task_reminders'))await saveDialog(pool,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);
  if(p.op==='home'&&process.env.PUBLIC_ORIGIN)result.links=[...(result.links||[]),{text:'Открыть мобильную версию',url:new URL('/mobile',process.env.PUBLIC_ORIGIN).href},{text:'Клиенты',url:new URL('/?view=okb&full=1',process.env.PUBLIC_ORIGIN).href}];
+ if(p.op==='home'&&(await pool.query("SELECT 1 FROM client_request_checks WHERE user_id=$1 AND day=$2",[u.id,businessDay(new Date())])).rowCount){
+  result.buttons.push(...(await screen(u,ch,'',[[button('Вечерний вопрос о клиентах','client_requests')]])).buttons);
+ }
  if(p.op==='home'||p.op==='task')result.timingKind=p.op==='home'?'menu':'task';
  return result;
 }
@@ -335,6 +339,7 @@ export async function botClickError(u:User,ch:string,token:string,error:unknown)
 }
 export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>{
  const b=(await pool.query('SELECT * FROM bot_buttons WHERE token=$1 AND actor_id=$2 AND channel=$3 AND expires_at>now()',[token,u.id,ch])).rows[0];assert(b,409,'Кнопка устарела. Откройте меню заново.');const p=b.payload as Payload;
+ if(p.op==='client_requests'||p.op==='client_request_task')return clientRequestScreen(u,ch,p);
  if(p.op==='notices_read'){
   await readNotifications(u,p.noticeIds||[]);
   return botView(u,ch,{op:'notices',filter:p.filter});
@@ -351,8 +356,11 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   if(planAction(p.kind)&&['ack_assignment','form','confirm'].includes(p.op)){
    await db.query("UPDATE bot_buttons SET revoked=true WHERE actor_id=$1 AND channel=$2 AND token<>$3 AND receipt IS NULL AND payload->>'op' IN ('confirm','cancel')",[u.id,ch,token]);
    const accept=p.kind==='accept_assignment';
-   const plannedDay=p.values?.plannedDay??(p.values?.deadline?businessDay(p.values.deadline):undefined);
-   if(p.op!=='confirm'||!plannedDay&&p.values?.skipPlan!=='true'){
+   const detailPlan=accept&&p.op==='ack_assignment'?await detail(u,p.id!,db):null;
+   const fixed=detailPlan?.task.fixed_start;
+   const fixedDay=fixed&&businessDay(fixed)>=businessDay(new Date())?businessDay(fixed):undefined;
+   const plannedDay=fixedDay??p.values?.plannedDay??(p.values?.deadline?businessDay(p.values.deadline):undefined);
+   if(!fixed&&(p.op!=='confirm'||!plannedDay&&p.values?.skipPlan!=='true')){
     const d:Dialog={payload:{...p,op:'form',values:undefined},fields:taskActionFields(p.kind,1),index:0,values:{}};
     await saveDialog(db,u,ch,d);
     return prompt(u,ch,d,db);
@@ -464,8 +472,8 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
     result+='\n'+status+(task.deadline&&task.status!=='completed'?' · крайний срок '+date(task.deadline)+' МСК':'');
     if(task.pending)nextActions.push([button('Посмотреть согласование','task_approval',{id:task.id,list:p.list})]);
     else if(task.status==='active'&&canRequest(u,task)){
-     nextActions.push([deadlineProposalButton(task,p.list,{reason:v.reason})],
-      [button('Сдать результат','form',{id:task.id,kind:'submit',list:p.list,version:task.version})]);
+     if(!task.fixed_start)nextActions.push([deadlineProposalButton(task,p.list,{reason:v.reason})]);
+     nextActions.push([button('Сдать результат','form',{id:task.id,kind:'submit',list:p.list,version:task.version})]);
     }
    }
   }
@@ -487,7 +495,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   const undo=await lastUndo(u,undefined,db);
   if(p.id&&(await db.query("SELECT 1 FROM bitrix_operations WHERE task_id=$1 AND payload->>'actorId'=$2 AND created_at>=transaction_timestamp() AND state='pending' LIMIT 1",[p.id,u.id])).rowCount)result+='\n\nДействие сохранено в РУСПЭТ. Обмен с Битрикс24 выполняется по очереди; состояние видно в карточке задачи.';
   if(resultTask&&p.kind==='delegate')result+='\nПоручение создано локально: автоматическое создание задач в Битрикс24 пока не включено.';
-  const response=await screen(u,ch,result,[...nextActions,...(resultTask?[[button(p.kind==='create_task'?'Открыть задачу':'Открыть поручение','task',{id:resultTask})]]:[]),[...(p.id?[button('К задаче','task',{id:p.id,list:p.list})]:[]),button(workQueueTitle,'inbox')],...(undo?[[button('Отменить последнее действие','undo_prepare',{id:undo.task_id,target:undo.id})]]:[])],db);
+  const response=await screen(u,ch,result,[...(p.filter==='client-requests'&&p.kind==='create_task'?[[button('К вечернему вопросу','client_requests',{target:p.target})]]:[]),...nextActions,...(resultTask?[[button(p.kind==='create_task'?'Открыть задачу':'Открыть поручение','task',{id:resultTask})]]:[]),[...(p.id?[button('К задаче','task',{id:p.id,list:p.list})]:[]),button(workQueueTitle,'inbox')],...(undo?[[button('Отменить последнее действие','undo_prepare',{id:undo.task_id,target:undo.id})]]:[])],db);
   await db.query('UPDATE bot_buttons SET receipt=$2 WHERE token=$1',[token,JSON.stringify(response)]);
   const context=resultTask||p.id;
   if(context)await saveDialog(db,u,ch,{payload:{op:'context',id:context},fields:[],index:0,values:{}},15);

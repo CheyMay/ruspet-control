@@ -171,9 +171,10 @@ export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  else if(kind==='submit'&&canComplete(actor,task,scope))kind='complete';
  if(kind==='submit'&&bitrixAllowsDirectCompletion(task))assert(false,403,'Завершить эту задачу может её исполнитель или постановщик.');
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' ORDER BY created_at DESC LIMIT 1",[task.id])).rows[0];
- if((kind==='accept'||kind==='return')&&pending?.type==='completion'&&reviewer)
+ if((kind==='accept'||kind==='return')&&pending?.type==='completion'&&pending.route[pending.current_step]?.userId===actor.id)
   kind=kind==='accept'?'approve':'reject';
  const payload:Payload={op:'form',id:task.id,kind,version:task.version};
+ if(kind==='deadline')assert(!task.fixed_start,409,'У задачи фиксированное время. Попросите постановщика изменить интервал.');
  if(kind==='submit'||kind==='deadline'||kind==='complete'){
   assert(canRequest(actor,task)&&(task.status==='active'||kind==='complete'&&task.status==='review'),409,'Действие доступно по незавершённой задаче.');
   assert(!pending||pending.type==='deadline'&&kind!=='deadline',409,'Сначала завершите активное согласование.');

@@ -12,11 +12,11 @@ type Targets=import('../shared/company-responsibility.js').DelegationTargets;
 const status:Record<Task['status'],string>={active:'В работе',review:'Ждёт приёмки',completed:'Завершено'};
 const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000).toISOString().slice(0,16):'';
 
-export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{readOnly?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
+export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false}:{readOnly?:boolean;waitingClarification?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
 
  const [clarification,setClarification]=useState(''),[clarificationBusy,setClarificationBusy]=useState(false);
  const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(false),[targets,setTargets]=useState<Targets|null>(null);
- const available=!readOnly&&(links?.canDelegate??(user.role!=='employee'&&task.assignee_id===user.id&&task.status==='active'));
+ const available=!readOnly&&!waitingClarification&&(links?.canDelegate??(user.role!=='employee'&&task.assignee_id===user.id&&task.status==='active'));
  const [manual,setManual]=useState(false),[assignee,setAssignee]=useState('');
  const [deadline,setDeadline]=useState(moscowInput(task.deadline));
  const policy=deadline===moscowInput(task.deadline)?'normal':deadlinePolicy(deadline&&deadline+':00+03:00');
@@ -95,7 +95,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false}:{
   </div></div>)}
   {show&&<div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}>
    <div className="panel-heading"><div><h2>Делегировать задачу</h2><p><TaskId number={task.id}/> · {task.title}</p></div><button type="button" className="text-button" disabled={busy} onClick={()=>setShow(false)}>Закрыть</button></div>
-   <p className="muted">Поручение получит поля исходной задачи. Руководитель принимает результат. После приёмки всех поручений исходная задача закроется автоматически.</p>
+   <p className="muted">Поручение получит поля исходной задачи. Руководитель принимает результат. {task.completion_reviewers?.length?'После приёмки всех поручений сдайте исходную задачу на её дополнительную приёмку.':'После приёмки всех поручений исходная задача закроется автоматически.'}</p>
    {error&&<p className="alert error" role="alert">{error}</p>}
    {!targets&&!error&&<p role="status">Загружаем подчинённых…</p>}
    {targets?.people.length===0&&<p>В вашей области нет доступных подчинённых.</p>}

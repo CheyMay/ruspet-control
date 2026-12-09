@@ -5,9 +5,10 @@ export type TaskPersonalPlan={
  plannedAt:string|null;
 };
 export type CalendarDeadline=Pick<Task,'id'|'bitrix_id'|'local_number'|'title'|'deadline'|'status'>;
+export type FixedCalendarTask=CalendarDeadline&{start:string;end:string};
 export type CalendarTask=CalendarDeadline & {plan:TaskPersonalPlan};
 export type StaffWorkDay={date:string;minutes:number|null;note:string;revision:number};
-export type PersonalCalendarMonth={
+export type PersonalCalendarMonth={fixed?:FixedCalendarTask[];
  today:string;deadlines?:CalendarDeadline[];scheduled:CalendarTask[];awaiting:CalendarTask[];work:StaffWorkDay[];canLogWork:boolean;
 };
 

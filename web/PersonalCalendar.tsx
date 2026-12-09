@@ -19,24 +19,25 @@ type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boo
 export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task:Task;plan:TaskPersonalPlan;busy:boolean;error:string;act:Act;deadlineAction?:{label:string;run:()=>void}}){
  const today=businessDay(new Date());
  const lastDay=task.deadline?businessDay(task.deadline):undefined;
- const expired=!!lastDay&&lastDay<today;
- const initialDay=plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:today;
+ const fixedDay=task.fixed_start?businessDay(task.fixed_start):undefined;
+ const expired=!!lastDay&&lastDay<today||!!fixedDay&&fixedDay<today;
+ const initialDay=fixedDay??(plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:today);
  const [editing,setEditing]=useState(false),[submitted,setSubmitted]=useState(false);
  const [value,setValue]=useState(initialDay);
  const path='/tasks/'+encodeURIComponent(task.id)+'/personal-plan';
  const showForm=task.status==='active'&&(plan.needsAcceptance||editing);
  return <section className={'task-card-section personal-task-plan'+(plan.needsAcceptance?' awaiting-acceptance':'')} aria-label="Мой план задачи">
   <h3><CalendarDays size={16}/> {plan.needsAcceptance?'Ознакомление с задачей':'Мой план'}</h3>
-  {plan.plannedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
-  {task.status==='active'&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
+  {plan.plannedDay&&!fixedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
+  {task.status==='active'&&!fixedDay&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
    <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
   {showForm&&<form onSubmit={async e=>{
    e.preventDefault();setSubmitted(true);
-   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(!expired?{plannedDay:value}:{})};
+   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(!expired?{plannedDay:fixedDay??value}:{})};
    const message=plan.needsAcceptance?(expired?'Ознакомление подтверждено.':'Ознакомление подтверждено, день добавлен в календарь.'):'День работы сохранён.';
    if(await act(path,body,'PUT',message))setEditing(false);
   }}>
-   {expired?<p className="calendar-warning">Крайний срок прошёл. Новый день можно выбрать после согласования переноса.</p>:
+   {expired?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
     <label>День работы · МСК<input type="date" required min={today} max={lastDay} value={value}
      onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
@@ -46,7 +47,7 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task
     {!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>
   </form>}
-  {task.status==='active'&&!showForm&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{
+  {task.status==='active'&&!showForm&&!fixedDay&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{
    setValue(initialDay);setSubmitted(false);setEditing(true);
   }}>{plan.plannedDay?'Изменить день':'Запланировать'}</button>}
   {submitted&&error&&<p className="calendar-warning" role="alert">{error}</p>}
@@ -160,11 +161,12 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
      {Array.from({length:pad},(_,i)=><span key={'pad'+i}/>)}
      {Array.from({length:days},(_,i)=>{
       const date=iso(i+1),count=scheduledByDay.get(date)?.length??0;
+      const fixed=data?.fixed?.filter(task=>businessDay(task.start)===date).length??0;
       const due=deadlinesByDay.get(date)?.length??0;
       const worked=data?.work.some(w=>w.date===date&&w.minutes!==null);
       return <button key={date} type="button" className={date===day?'selected':''} aria-pressed={date===day}
-       aria-current={date===today?'date':undefined} aria-label={dayTitle.format(dateOf(date))+(count?', в плане '+count:'')+(due?', крайних сроков '+due:'')} onClick={()=>setDay(date)}>
-       <span>{i+1}</span>{(!!count||!!due)&&<span className="calendar-counts">{!!count&&<small title="В личном плане">{count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">{due}</small>}</span>}{worked&&<i aria-hidden="true"/>}
+       aria-current={date===today?'date':undefined} aria-label={dayTitle.format(dateOf(date))+(count?', в плане '+count:'')+(due?', крайних сроков '+due:'')+(fixed?', фиксированных задач '+fixed:'')} onClick={()=>setDay(date)}>
+       <span>{i+1}</span>{(!!count||!!due||!!fixed)&&<span className="calendar-counts">{!!count&&<small title="В личном плане">{count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">{due}</small>}{!!fixed&&<small title="Фиксированные задачи">{fixed} ⏱</small>}</span>}{worked&&<i aria-hidden="true"/>}
       </button>;
      })}
     </div>
@@ -175,6 +177,10 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
    <section className="calendar-day" aria-label="План на день">
     <h3>{dayTitle.format(dateOf(day))}</h3>
     {!data&&!failure&&<p role="status" className="muted">Загружаем календарь…</p>}
+    {!!data?.fixed?.some(task=>businessDay(task.start)===day)&&<><h4>Фиксированное время</h4>
+     <ul className="calendar-task-list">{data.fixed.filter(task=>businessDay(task.start)===day).map(task=><li key={task.id}>
+      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{taskLink(task)}</div>
+     </li>)}</ul></>}
     {data&&<h4>Личный план</h4>}
     {data&&!(scheduledByDay.get(day)?.length)&&<p className="muted">На этот день задач в плане пока нет.</p>}
     <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.id}>

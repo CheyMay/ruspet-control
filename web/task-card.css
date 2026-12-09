@@ -283,3 +283,13 @@
 
 .approval-history-discussion { margin-top:10px; }
 .approval-transfer-comment { padding:7px 9px; margin:4px 0 0; border-left:2px solid var(--line); white-space:pre-wrap; }
+
+.task-reviewer-list {
+  min-width: 0;
+  margin: 0 0 .75rem;
+  padding: .5rem .75rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+}
+.task-reviewer-list select { max-width: 100%; }
+.task-reviewer-list li { margin-bottom: .35rem; }

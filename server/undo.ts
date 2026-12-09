@@ -152,6 +152,8 @@ async function undoAction(u:User,id:string,reason?:string){return transaction(as
  for(const c of before.controls)await db.query('UPDATE control_requests SET state=$2,reason=$3,progress=$4,plan=$5,due_at=$6,reminders=$7 WHERE id=$1',[c.id,c.state,c.reason,c.progress,c.plan,c.due_at,c.reminders]);
  const oldComments=new Set(before.comments.map(c=>c.id));for(const c of after.comments)if(!oldComments.has(c.id))await db.query('UPDATE comments SET withdrawn_at=now() WHERE id=$1',[c.id]);
  for(const eventId of originalIds)await db.query('INSERT INTO event_retractions(event_id,undo_id) VALUES($1,$2)',[eventId,id]);
+ await db.query(`UPDATE task_delegation_clarifications SET resolved_at=NULL,resolved_event_id=NULL
+  WHERE task_id=$1 AND resolved_event_id=ANY($2::uuid[])`,[current.id,originalIds]);
  const oldOutbox=new Set(before.outbox.map(n=>n.id)),withdrawn=after.outbox.filter(n=>!oldOutbox.has(n.id)).map(n=>n.id);
  const recipients=(await db.query('UPDATE outbox SET withdrawn_at=now() WHERE id=ANY($1::uuid[]) RETURNING recipient_id',[withdrawn])).rows;
  const fields=['title','description','assignee_id','branch_id','deadline','planned_start','planned_end','status','priority','code','important','customer_risk','transfer_count','completed_at','parent_id','price','custom_fields','company_id','critical','result_required'];

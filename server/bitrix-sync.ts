@@ -76,6 +76,8 @@ export async function syncLinkedTask(request:BitrixRequest,taskId:string,allowWr
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[taskId])).rows[0];
   const current=(await db.query('SELECT baseline FROM bitrix_task_links WHERE task_id=$1 FOR UPDATE',[taskId])).rows[0];
   let plan=planFields(current.baseline,task,remote);
+  if((task.fixed_start||task.deadline_reviewers?.length)&&plan.inbound.includes('deadline'))
+   plan={...plan,inbound:plan.inbound.filter(field=>field!=='deadline'),conflict:[...plan.conflict,'deadline']};
   if(plan.conflict.length||(!allowWrite&&plan.outbound.length)){
    const reason=plan.conflict.length?'Различаются правки полей: '+plan.conflict.join(', '):'Локальные изменения ожидают включения записи.';
    await db.query('UPDATE bitrix_task_links SET conflict=$2,checked_at=now() WHERE task_id=$1',[taskId,reason]);
