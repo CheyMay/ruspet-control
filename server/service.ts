@@ -130,7 +130,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone','task_delegated','delegation_clarification_requested','delegation_clarification_answered','fixed_time_changed','task_reviewers_changed']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
  const now=new Date();
- const pet=includePrivate&&user.root_access?await ownerPetProgress(db,user.id,tasks,now,accountUserId(user)):undefined;
+ const pet=includePrivate?await ownerPetProgress(db,user,tasks,now):undefined;
  return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,pet,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,

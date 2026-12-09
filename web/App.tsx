@@ -590,10 +590,10 @@ export function App(){
  const commandPanel=commandOpen&&!tour&&<CommandPanel key={data.user.id} userId={data.user.id} commands={commands}
   branches={[...new Set(data.tasks.map(task=>task.branch_id).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))}
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
- const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'&&data.user.root_access?data.pet:undefined;
+ const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'?data.pet:undefined;
  if(mobileView){
   return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
-   {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
+   {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):openCommandPage(area)}/>}
    {commandPanel}</TaskNumbers>;
@@ -705,7 +705,7 @@ export function App(){
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
   {page==='bot'&&<BotConversation key={accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
-  {privatePet&&<OwnerPet key={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
+  {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
    obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
    openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):go(area)}/>}
   {page==='overview'&&!viewingEmployee&&<ImportantNotices items={data.notifications} open={openTask}/>}

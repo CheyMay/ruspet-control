@@ -28,7 +28,7 @@ export type PetDailyGoal = {
   target: number;
   state: 'open' | 'done' | 'missed' | 'skipped';
 };
-export type PetReminder = {id:string; text:string; taskId?:string; to?:'time'; kind:'clock'|'reminder'};
+export type PetReminder = {id:string; text:string; taskId?:string; to?:'time'|'calendar'; kind:'clock'|'reminder'};
 export type OwnerPetProgress = {
   day: string;
   plan: { id: string; title: string; done: boolean }[];
@@ -36,5 +36,6 @@ export type OwnerPetProgress = {
   daily: { goals:PetDailyGoal[]; cutoff:string|null; score:number; scoreToday:number;
     fullStreak:number; overdueStreak:number; bestFull:number; bestOverdue:number };
   reminders:PetReminder[];
+  hoursDestination?:'time'|'calendar';
   lateCompletedToday:number;
 };

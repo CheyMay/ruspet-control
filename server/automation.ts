@@ -1,5 +1,4 @@
-import {captureOwnerPetDay} from './owner-pet-days.js';
-import {accountUserId} from '../shared/work-user.js';
+import {capturePetDays} from './owner-pet-days.js';
 import {scheduleClientRequestChecks} from './client-request-checks.js';
 import {pool,transaction} from './db.js';
 import {assert} from './domain.js';
@@ -33,8 +32,15 @@ export async function tick(now=new Date()){
   if(!actor)return;
   const batch=async(kinds:string[],slot:string)=>{const ids:string[]=[];for(const kind of kinds)ids.push((await makeReport(actor,kind,slot,now)).id);return ids;};
   const jobs:{key:string;run:()=>Promise<string[]>}[]=[];
-  if(actor.root_access&&workday&&hhmm>='09:00'&&hhmm<'12:00'&&hhmm<cfg.evening)jobs.push({
-   key:`owner-pet:morning:${day}`,run:async()=>{await captureOwnerPetDay(actor.id,accountUserId(actor),now,cfg.evening);return [];}
+  if(workday&&hhmm>='09:00'&&hhmm<'12:00'&&hhmm<cfg.evening)jobs.push({
+   key:`owner-pet:staff-morning:${day}`,run:async()=>{
+    const {rows}=await pool.query<User>(`SELECT u.* FROM users u WHERE
+     EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
+     OR (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
+      AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id)) ORDER BY u.id`);
+    await capturePetDays(rows,now,cfg.evening);
+    return [];
+   }
   });
   if(weekday===1&&hhmm>=cfg.morning)jobs.push({key:`weekly-deadline-watch:${day}`,run:async()=>{await sendMondayTaskReview(now);return [];}});
   if(workday&&hhmm>=cfg.morning)jobs.push({key:`reports-v5:morning:${day}`,run:()=>batch(['snapshot'],'scheduled-morning')});

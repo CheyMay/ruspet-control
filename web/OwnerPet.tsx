@@ -14,8 +14,10 @@ type Reaction={
   taskId?:string;
   tab?:WorkTask['tab'];
   destination?:'notifications'|'overdue'|'calendar'|'time';
+  actionLabel?:string;
 };
 type Props={
+  userId:string;
   progress:OwnerPetProgress;
   notices:Notification[];
   overdue:WorkTask[];
@@ -33,10 +35,10 @@ const visibleNotice=(item:Notification)=>!item.read_at&&!item.push_invitation&&D
 const lateId=({task}:WorkTask)=>task.id+':'+task.deadline;
 const brief=(text:string)=>text.trim().replace(/\s+/gu,' ').replace(/^(.{165})[^]*$/u,'$1…');
 const priority:Record<Reaction['mood'],number>={important:0,missed:1,reminder:2,overdue:3,goal:4,achievement:5,notice:6,progress:7};
-const lifecycle=(day:string)=>'ruspet-pet:'+day;
+const lifecycle=(userId:string,day:string)=>'ruspet-pet:'+userId+':'+day;
 
-function seenMessages(day:string){
-  try{return new Set<string>(JSON.parse(sessionStorage.getItem(lifecycle(day))||'[]'));}
+function seenMessages(userId:string,day:string){
+  try{return new Set<string>(JSON.parse(sessionStorage.getItem(lifecycle(userId,day))||'[]'));}
   catch{return new Set<string>();}
 }
 
@@ -64,10 +66,10 @@ function overdueReaction(open:WorkTask[],day:string):Reaction{
     ...(single?{taskId:first.task.id,tab:first.tab}:{destination:'overdue'})};
 }
 
-export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTask,openPage}:Props){
+export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed,openTask,openPage}:Props){
   const [reactions,setReactions]=useState<Reaction[]>([]);
   const [rest,setRest]=useState(0);
-  const [initialMessages]=useState(()=>({day:progress.day,seen:seenMessages(progress.day)}));
+  const [initialMessages]=useState(()=>({day:progress.day,seen:seenMessages(userId,progress.day)}));
   const recent=useRef(initialMessages);
   const lastActivity=useRef(Date.now());
   const nudged=useRef(false);
@@ -87,6 +89,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
   });
   const upcomingReminders:Reaction[]=(progress.reminders??[]).map(reminder=>({
     id:reminder.id,text:brief(reminder.text),mood:'reminder',taskId:reminder.taskId,destination:reminder.to,
+    actionLabel:reminder.kind==='clock'?'Записать часы':undefined,
   }));
   const current=reactions[0];
   const live=useRef({late,next,notices,upcomingReminders,day:progress.day,obstructed,current});
@@ -100,7 +103,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
       return true;
     });
     if(!fresh.length)return;
-    try{sessionStorage.setItem(lifecycle(recent.current.day),JSON.stringify([...seen].slice(-150)));}catch{}
+    try{sessionStorage.setItem(lifecycle(userId,recent.current.day),JSON.stringify([...seen].slice(-150)));}catch{}
     setReactions(old=>[
       ...old.slice(0,1),
       ...[...old.slice(1),...fresh].sort((a,b)=>priority[a.mood]-priority[b.mood]).slice(0,7),
@@ -141,7 +144,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
     const sameDay=before.day===progress.day;
     presented.current=true;
     if(!sameDay){
-      recent.current={day:progress.day,seen:seenMessages(progress.day)};
+      recent.current={day:progress.day,seen:seenMessages(userId,progress.day)};
       setReactions([]);
     }
     const incoming=notices.filter(item=>visibleNotice(item)&&(first?item.important:!before.notices.has(item.id)));
@@ -167,7 +170,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
     else if(didWork&&!newBadge)events.push({id:'progress:'+progress.day+':'+completed,mood:'progress',
       text:remaining===1?'До выполнения плана осталась одна задача.':`По плану готово ${completed} из ${total}. Осталось ${remaining}.`});
     queue(events.sort((a,b)=>priority[a.mood]-priority[b.mood]));
-  },[progress,notices,overdue]);
+  },[progress,notices,overdue,userId]);
 
   useEffect(()=>{
     if(!current||obstructed)return;
@@ -186,7 +189,7 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
       (current.taskId||current.destination)&&<button className="pet-link" type="button" onClick={()=>{
         if(current.taskId)openTask(current.taskId,current.tab);
         else if(current.destination&&current.destination!=='time')openPage(current.destination);
-      }}>Открыть <ArrowUpRight size={13}/></button>}
+      }}>{current.actionLabel??'Открыть'} <ArrowUpRight size={13}/></button>}
     <button className="pet-icon" type="button" aria-label="Скрыть сообщение питомца" onClick={()=>setReactions(items=>items.slice(1))}><X size={15}/></button>
   </div>;
   if(!home)return obstructed?null:<aside className="pet-corner" data-mobile={mobile||undefined} aria-label="Питомец">
@@ -228,7 +231,9 @@ export function OwnerPet({progress,notices,overdue,home,mobile,obstructed,openTa
       {daily.cutoff&&<p className="pet-cutoff">Сдача и завершение задач из утреннего списка засчитываются до {clock.format(new Date(daily.cutoff))} МСК.</p>}
       <ul className="pet-daily-list">
         {daily.goals.map(goal=><li key={goal.id} data-state={goal.state}>
-          <span>{goal.id==='hours'?<a className="pet-link" href="/time">{petDailyGoals[goal.id]}</a>:petDailyGoals[goal.id]}</span>
+          <span>{goal.id!=='hours'?petDailyGoals[goal.id]:
+            progress.hoursDestination==='calendar'?<button className="pet-link" type="button" onClick={()=>openPage('calendar')}>{petDailyGoals.hours}</button>:
+              progress.hoursDestination==='time'?<a className="pet-link" href="/time">{petDailyGoals.hours}</a>:petDailyGoals.hours}</span>
           <small>{goal.state==='skipped'?'В утреннем списке пусто':`${goal.count}/${goal.target}${goal.state==='missed'?' · время вышло':goal.state==='done'?' · готово':''}`}</small>
         </li>)}
       </ul>

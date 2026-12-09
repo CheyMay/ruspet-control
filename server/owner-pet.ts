@@ -1,7 +1,8 @@
 import {ownerPetDaily} from './owner-pet-days.js';
 import { businessDay } from '../shared/queues.js';
 import { petAchievements, type OwnerPetProgress, type PetReminder } from '../shared/owner-pet.js';
-import type { Task } from '../shared/types.js';
+import {accountUserId} from '../shared/work-user.js';
+import type {Task,User} from '../shared/types.js';
 import type { Db } from './db.js';
 
 type Activity = {
@@ -15,8 +16,8 @@ type Activity = {
   assignment_epoch: string | null;
 };
 
-export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], now: Date, accountId=userId): Promise<OwnerPetProgress> {
-  const identities = [userId, accountId];
+export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date): Promise<OwnerPetProgress> {
+  const identities = [user.id, accountUserId(user)];
   const { rows: activity } = await db.query<Activity>(`
     SELECT e.task_id, e.kind, e.created_at, b.state->>'status' AS status,
       b.state->>'assignee_id' AS assignee_id, b.state->>'creator_id' AS creator_id,
@@ -68,10 +69,8 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
     if (task.status === 'active' || done) plan.push({ id: task.id, title: task.title, done });
   }
 
-  const [{rows:[time]}, {rows:alerts}]=await Promise.all([
-    db.query<{logged:boolean;remind:boolean}>(`SELECT
-      EXISTS(SELECT 1 FROM owner_time_days WHERE user_id=$1 AND work_date=$2 AND worked_minutes IS NOT NULL) AS logged,
-      coalesce((SELECT reminders FROM owner_time_preferences WHERE user_id=$1),true) AS remind`,[userId,day]),
+  const [{daily,streakBadge,pointBadge,hoursSource,hoursLogged},{rows:alerts}]=await Promise.all([
+    ownerPetDaily(db,user,now),
     db.query<{id:string;body:string;task_id:string|null}>(`SELECT a.id,a.body,a.task_id
       FROM task_alerts a LEFT JOIN tasks t ON t.id=a.task_id
       WHERE a.recipient_id=ANY($1) AND a.kind='task' AND a.personal_plan_epoch IS NULL
@@ -80,15 +79,19 @@ export async function ownerPetProgress(db: Db, userId: string, tasks: Task[], no
       ORDER BY a.due_at DESC,a.id LIMIT 6`,[identities,now.toISOString(),tasks.filter(task=>!task.workspace_read_only).map(task=>task.id)])
   ]);
   const reminders:PetReminder[]=alerts.map(alert=>({id:'reminder:'+alert.id,text:alert.body,taskId:alert.task_id??undefined,kind:'reminder'}));
-  if(time.remind&&!time.logged&&new Date(+now+3*3600000).getUTCHours()>=21)
-    reminders.push({id:'hours:'+day,text:'Запиши, сколько времени отработал сегодня.',to:'time',kind:'clock'});
-  const {daily,streakBadge,pointBadge}=await ownerPetDaily(db,userId,now,time.logged);
+  const hoursDestination=hoursSource==='none'?undefined:hoursSource==='owner'?'time':'calendar';
+  if(hoursDestination&&!hoursLogged&&new Date(+now+3*3600000).getUTCHours()>=21){
+    const preferences=user.root_access?(await db.query<{reminders:boolean}>(
+      'SELECT reminders FROM owner_time_preferences WHERE user_id=$1',[user.id])).rows[0]:undefined;
+    if(preferences?.reminders!==false)
+      reminders.push({id:'hours:'+day,text:'Запиши, сколько времени отработал сегодня.',to:hoursDestination,kind:'clock'});
+  }
   const progress = (actions: Map<string, string>, target: number) => ({
     count: Math.min(actions.size, target),
     earnedAt: [...actions.values()][target - 1] ?? null,
   });
   return {
-    day, plan, daily, reminders, lateCompletedToday:lateCompletedToday.size,
+    day, plan, daily, reminders, hoursDestination, lateCompletedToday:lateCompletedToday.size,
     achievements: {
       firstTask: progress(completed, petAchievements.firstTask.target),
       onTime: progress(inTime, petAchievements.onTime.target),
