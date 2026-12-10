@@ -70,16 +70,6 @@ export async function validateAdditionalReviewers(db:Db,task:Task,ids:string[],r
  assert(additional.every(id=>allowed.has(id)),422,'У дополнительного согласующего больше нет доступа. Обновите список в карточке.');
 }
 
-// Upstream changes cannot supply decisions that exist only in the local route.
-export async function blocksExternalCompletion(db:Db,task:Task,status:Task['status']){
- if(status===task.status||status==='active'&&task.status!=='review')return false;
- if(task.completion_reviewers?.length)return true;
- return !!(await db.query(`SELECT 1 FROM approvals WHERE task_id=$1 AND type='completion' AND state='pending'
-  AND canceled_at IS NULL AND (cardinality(additional_reviewers)>0 OR EXISTS(
-   SELECT 1 FROM task_submissions s WHERE s.task_id=$1 AND s.automatic AND s.state='review' AND s.withdrawn_at IS NULL))`,[task.id])).rowCount;
-}
-
-
 export const reviewerReplacementInput=z.object({userId:z.string().trim().min(1).max(100),
  reason:z.string().trim().min(5).max(500),revision:z.number().int().positive(),step:z.number().int().nonnegative()});
 

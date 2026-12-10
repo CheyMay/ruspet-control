@@ -217,6 +217,73 @@ test('new RUSPET task creates one Bitrix task even if the result is lost and the
  }
 });
 
+test('a closure request mirrors Bitrix control and either side can accept or return it once',async()=>{
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ const id='9714',portalTask={id,chatId:id,title:'Обычная приёмка по обе стороны',description:'Сверка приёмки',
+  status:'2',responsibleId:'202',createdBy:'201',createdDate:new Date().toISOString(),taskControl:'Y',deadline:null};
+ remote.set(id,portalTask);
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ const refresh=async(resource='task_inbound')=>{
+  await queueRefresh(db.pool,request.portal,resource,id);
+  const updated=await tickInboundTasks(request,id);
+  assert(updated?.result,JSON.stringify(updated));
+  assert('conflict' in updated.result);
+  assert.equal(updated.result.conflict,false);
+ };
+ const view=()=>service.detail(director,id);
+ const send=()=>live.tickLiveSync(request,{taskIds:[id],poll:false});
+ try{
+  await refresh('task_inbound_new');
+  const first=await service.requestApproval(anna,id,{type:'completion',reason:'Результат готов к проверке',plan:'Работа выполнена',expectedVersion:1});
+  assert.equal((await view()).task.status,'review');
+  assert.equal((await view()).submissions[0].state,'review');
+  await send();
+  assert.equal(portalTask.status,'4');
+  // Return before the incoming worker has ever pulled the intermediate status.
+  portalTask.status='2';
+  await refresh();await refresh();
+  let detail=await view();
+  assert.equal(detail.task.status,'active');
+  assert.equal(detail.submissions[0].state,'returned');
+  assert.equal(detail.approvals.find(item=>item.id===first.id)?.state,'rejected');
+  assert.equal(detail.events.filter(item=>item.kind==='review_returned').length,1);
+  assert.equal((await send()).sent,0);
+
+  await workflow.reviewTask(anna,id,'submit','Тестовый результат исправлен',detail.task.version);
+  await send();
+  assert.equal(portalTask.status,'4');
+  await workflow.reviewTask(director,id,'return','Нужно уточнить результат',(await view()).task.version);
+  await send();
+  assert.equal(portalTask.status,'2');
+  await refresh();
+
+  await workflow.reviewTask(anna,id,'submit','Тестовый результат дополнен',(await view()).task.version);
+  await send();
+  assert.equal(portalTask.status,'4');
+  portalTask.status='5';
+  await refresh();await refresh();
+  detail=await view();
+  assert.equal(detail.task.status,'completed');
+  assert.equal(detail.submissions[0].state,'accepted');
+  assert.equal(detail.events.filter(item=>item.kind==='task_completed').length,1);
+  assert.equal((await send()).sent,0);
+
+  portalTask.status='2';
+  await refresh();
+  portalTask.status='4';
+  await refresh();
+  detail=await view();
+  assert.equal(detail.task.status,'review');
+  await workflow.reviewTask(director,id,'accept','Результат принят в РУСПЭТ',detail.task.version);
+  await send();
+  assert.equal(portalTask.status,'5');
+ }finally{
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+ }
+});
+
 test('Bitrix changes cannot return or close a task during additional acceptance',async()=>{
  const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
  const {queueRefresh}=await import('../server/bitrix-events.js');

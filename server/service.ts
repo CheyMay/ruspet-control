@@ -41,11 +41,11 @@ const adapters=providers();
 const planningFindings=new Set(['planned_overdue','missing_plan_start','missing_plan_end','negative_plan','long_plan','plan_after_deadline','plan_before_creation','child_plan','parent_unavailable','child_deadline','children_unavailable']);
 export async function event(db:Db,taskId:string|null,actor:string|null,kind:string,message:string,data:object={}) {
  if(taskId&&['review_submitted','task_completed'].includes(kind))await requireAcceptedDelegations(db,taskId);
- const after=(data as {after?:Task}).after;
- if(taskId&&after?.version&&['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
+ const {after,source}=data as {after?:Task;source?:string};
+ if(taskId&&after?.version&&source!=='bitrix'&&['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
  const id=randomUUID();
  await db.query('INSERT INTO task_events(id,task_id,actor_id,kind,message,data) VALUES ($1,$2,$3,$4,$5,$6)',[id,taskId,actor,kind,message,JSON.stringify(data)]);
- if(taskId)await enqueueBitrixOperation(db,id,taskId,kind,message,data as Record<string,unknown>,actor);
+ if(taskId&&source!=='bitrix')await enqueueBitrixOperation(db,id,taskId,kind,message,data as Record<string,unknown>,actor);
  if(taskId&&kind==='task_completed')await db.query(`INSERT INTO task_acceptance_events(event_id,task_id,occurred_at,available_at)
   SELECT $1,$2,clock_timestamp(),clock_timestamp()+interval '5 minutes' WHERE NOT EXISTS(SELECT 1 FROM business_runs WHERE task_id=$2)
   AND NOT EXISTS(SELECT 1 FROM business_run_tasks WHERE task_id=$2)`,[id,taskId]);
@@ -338,10 +338,19 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   assert(route.length>0,422,input.type==='completion'?'Завершите свою задачу напрямую.':'Маршрут не настроен.');
   if(input.type==='deadline')assert(!route.some(s=>isWorkingUser(user,s.userId)),422,'Согласовать собственный запрос нельзя.');
   if(pending)await cancelTaskApproval(db,pending,user.id,'Запрос на перенос снят при сдаче результата');
+  const review=input.type==='completion'&&task.status==='active';
+  const after=review?(await db.query<Task>("UPDATE tasks SET status='review',version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[id])).rows[0]:task;
+  if(review){
+   await adapters.tasks.applyApprovedChange(db,after,task.version);
+   await db.query(`INSERT INTO task_submissions(id,task_id,round,result,author_id,state)
+    SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,'review' FROM task_submissions WHERE task_id=$2`,[randomUUID(),id,plan,user.id]);
+   await event(db,id,user.id,'review_submitted','Запрошено закрытие задачи',{before:task,after,comment:plan,waitingForApproval:true});
+   await refreshTaskFindings(db,after,user);
+  }
   const approvalId=randomUUID();
-  await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,additional_reviewers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,task.version,JSON.stringify(route),cfg.version,additional]);
+  await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,additional_reviewers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,after.version,JSON.stringify(route),cfg.version,additional]);
   await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND read_at IS NULL AND withdrawn_at IS NULL AND (dedupe_key LIKE 'control:%' OR dedupe_key LIKE 'remind:%')",[id]);
-  await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,version:task.version,reason:input.reason,...(plan?{plan}:{}),route});
+  await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,version:after.version,reason:input.reason,...(plan?{plan}:{}),route});
   await queueDeadlineHistories(db,[id]);
   if(route[0].userId!==user.id)
    await notify(db,id,route[0].userId,`Требуется решение по задаче #${id}: ${input.reason}`,`approval:${approvalId}:0`);

@@ -1,4 +1,5 @@
-import {blocksExternalCompletion} from './task-reviewers.js';
+import {acceptsBitrixReviewDecision,blocksExternalCompletion,recordBitrixReviewDecision} from './bitrix-acceptance.js';
+import {delegatedTaskAccepted} from './delegation-review.js';
 import {deadlineCommentsResource,deadlineHistoryResource,refreshDeadlineHistory,refreshPastDeadlineComments} from './deadline-history.js';
 import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
 import {writeFields} from './bitrix-live.js';
@@ -162,6 +163,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   if(task.acceptance_required!=null&&task.acceptance_required!==next.bitrix_task_control)protectedFields.add('bitrix_task_control');
   if(task.fixed_start||task.deadline_reviewers?.length)protectedFields.add('deadline');
   if(await blocksExternalCompletion(db,task,next.status)){protectedFields.add('status');protectedFields.add('completed_at');}
+  if(acceptsBitrixReviewDecision(task,next)&&(local.assignee_id!==next.assignee_id||local.creator_id!==next.creator_id))
+   for(const key of workflowFields)protectedFields.add(key);
   const changed=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&!protectedFields.has(key)&&
    (linkedExchange?key!=='status'||!localReview:authoritative||equal(local[key],base[key])&&
     !(permissionConflict&&workflowFields.includes(key))));
@@ -181,10 +184,9 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     task.branch_id,changed.includes('status')?remote.status:task.source_status,
     changed.includes('price')&&merged.price===null,!!link,merged.bitrix_task_control])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
+   await recordBitrixReviewDecision(db,task,updated);
    await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
-   if(changed.includes('status')&&updated.status!=='review')await db.query(`UPDATE task_submissions SET state=$2,
-    remark='Статус получен из Битрикс24',decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL`,
-    [id,updated.status==='completed'?'accepted':'returned']);
+   if(task.status!=='review'&&changed.includes('status')&&updated.status==='completed')await delegatedTaskAccepted(db,id);
    if(updated.status==='completed'||changed.includes('assignee_id'))await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
    await event(db,id,null,'bitrix_change','Обновлено из Битрикс24',{before:task,after:updated,fields:changed});
    if(updated.status==='active'&&changed.includes('assignee_id'))await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');

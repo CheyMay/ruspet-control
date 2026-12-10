@@ -1,4 +1,4 @@
-import {blocksExternalCompletion} from './task-reviewers.js';
+import {acceptsBitrixReviewDecision,blocksExternalCompletion,canSendReviewToBitrix,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
 import {bitrixUserIds,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
@@ -85,14 +85,13 @@ async function remoteValues(raw:Record<string,unknown>,cfg:Config,local?:Pick<Ta
  const task=remoteTask(raw);
  return retainOwnerTaskParties({title:task.title,description:task.description,deadline:task.deadline,price,assignee_id:owner.user_id,creator_id:author.user_id,status:state,bitrix_task_control:readTaskControl(raw)},local);
 }
-async function hasLocalReview(db:Db,id:string){
- return !!(await db.query("SELECT 1 FROM approvals WHERE task_id=$1 AND type='completion' AND state='pending' AND canceled_at IS NULL",[id])).rowCount;
-}
 async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknown>,initial=false,previous?:Values){
- if(task.status==='review'&&next.status==='active'&&previous?.status==='active'&&await hasLocalReview(db,task.id))
+ if(task.status==='review'&&next.status==='active'&&previous?.status==='active')
   next={...next,status:'review'};
  assert(task.status!=='canceled',409,'Задача отменена в РУСПЭТ. Требуется сверить её статус в Битрикс24.');
  assert(!await blocksExternalCompletion(db,task,next.status),409,'Результат ожидает дополнительного согласования в РУСПЭТ.');
+ if(acceptsBitrixReviewDecision(task,next))assert(task.assignee_id===next.assignee_id&&task.creator_id===next.creator_id,409,
+  'Участники изменились в Битрикс24 вместе с решением о приёмке. Сначала сверьте задачу.');
  assert(!((task.fixed_start||task.deadline_reviewers?.length)&&!same(localValues(task).deadline,next.deadline)),409,
   'Крайний срок меняется через настройки времени или согласование в РУСПЭТ.');
  if(next.status!==task.status&&next.status!=='active')await requireAcceptedDelegations(db,task.id);
@@ -109,15 +108,11 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
  completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12,bitrix_task_control=$14 WHERE id=$1 RETURNING *`,
  [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
+ if(!initial)await recordBitrixReviewDecision(db,task,updated);
  await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
  if(next.status==='completed'||task.assignee_id!==next.assignee_id)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
  await db.query("INSERT INTO task_events(id,task_id,kind,message,data) VALUES($1,$2,'bitrix_change','Обновлены поля из Битрикс24',$3)",[randomUUID(),task.id,JSON.stringify({before:task,after:updated,fields:changed})]);
- if(!initial&&task.status!==updated.status){
-  if(updated.status==='completed'){
-   await db.query("UPDATE task_submissions SET state='accepted',remark='Приёмка зафиксирована в Битрикс24',decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id]);
-   await delegatedTaskAccepted(db,task.id);
-  }else if(updated.status==='active')await db.query("UPDATE task_submissions SET state='returned',remark='Возврат зафиксирован в Битрикс24',decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id]);
- }
+ if(!initial&&task.status!=='review'&&task.status!==updated.status&&updated.status==='completed')await delegatedTaskAccepted(db,task.id);
  const {refreshTaskFindings,notifyTaskAssignment}=await import('./service.js');
  if(!initial&&updated.status==='active'&&task.assignee_id!==updated.assignee_id)await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');
  const actor=(await db.query('SELECT * FROM users WHERE id=$1',[next.creator_id])).rows[0];await refreshTaskFindings(db,updated,actor);
@@ -155,7 +150,7 @@ export async function deactivateLiveTask(id:string){return transaction(async db=
 });}
 export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,kind:string,message:string,data:Record<string,unknown>,actorId:string|null){
  const supported=['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone','comment','explanation','approval_requested','approval_rejected','approval_later','approval_clarification_requested','approval_clarification_answered','step_approved'];
- if(!supported.includes(kind)||kind==='review_submitted'&&data.waitingForApproval===true)return;
+ if(!supported.includes(kind))return;
  if(kind==='task_reopened'&&(data.before as Task|undefined)?.status==='canceled'){
   const prior=(await db.query(`SELECT 1 FROM bitrix_task_links WHERE task_id=$1 UNION ALL SELECT 1 FROM bitrix_operations
    WHERE task_id=$1 AND payload->>'kind'='created' AND state<>'canceled' LIMIT 1`,[taskId])).rowCount;
@@ -171,6 +166,7 @@ export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,
  if(!linked)return;
  const after=data.after as Task|undefined;
  const before=data.before as Task|undefined;
+ if(kind==='review_submitted'&&after&&!canSendReviewToBitrix(after))return;
  if(linked.sync_linked_tasks&&!['created','comment'].includes(kind)&&(!before||!after||!writeFields(before,after,linked).length))return;
  if(after&&!linked.sync_linked_tasks){const people=(await db.query('SELECT user_id FROM bitrix_pilot_members WHERE user_id=ANY($1)',[[after.assignee_id,after.creator_id]])).rows;assert(new Set(people.map(p=>p.user_id)).size===new Set([after.assignee_id,after.creator_id]).size,409,'Для связанной задачи выбирайте исполнителя и постановщика из участников пилота.');}
  await db.query('INSERT INTO bitrix_operations(event_id,task_id,payload) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[eventId,taskId,JSON.stringify({kind,message,data,actorId})]);
@@ -179,7 +175,7 @@ export function writeFields(before:Task,after:Task,cfg:Pick<Config,'sync_linked_
  const old=localValues(before),next=localValues(after);
  const settings=after.acceptance_required!=null&&after.acceptance_required!==before.acceptance_required?['bitrix_task_control' as const]:[];
  return [...changeFields,...settings].filter(key=>!same(old[key],next[key])&&(!cfg.sync_linked_tasks||
-  (key!=='price'||!!cfg.price_field)&&(key!=='status'||next.status!=='review')));
+  (key!=='price'||!!cfg.price_field)));
 }
 type QueueOperation={state:string;phase:string|null;attempts:number;payload:{kind:string;data?:{before?:Task;after?:Task}}};
 const commentPhases=['tasks.task.chat.message.send','task.commentitem.add'];
@@ -212,9 +208,12 @@ export function canRestoreLinkedFields(before:Task,after:Task,cfg:Config){
   (!restore.includes('price')||taskPrice(before)!==null)&&
   (!restore.includes('status')||before.status==='active');
 }
-async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,cfg:Config,recovering=false){
+async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,cfg:Config,recovering=false,portalWasOnReview=false){
  const remote=await remoteValues(raw,cfg,before),old=localValues(before),next=localValues(after),changed=writeFields(before,after,cfg);
- const localReview=old.status==='review'&&remote.status==='active'&&(cfg.sync_linked_tasks||requiresTaskReview(before));
+ const sharedReview=portalWasOnReview&&canSendReviewToBitrix(before);
+ const localReview=!sharedReview&&old.status==='review'&&remote.status==='active'&&(cfg.sync_linked_tasks||requiresTaskReview(before));
+ if(sharedReview&&old.status==='review'&&changed.includes('status'))
+  assert(remote.status===old.status||remote.status===next.status,409,'В Битрикс24 уже принято другое решение по приёмке. Сверьте задачу.');
  const conflicts=changed.filter(k=>!same(remote[k],old[k])&&!(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
   !(k==='status'&&localReview));
  assert(cfg.sync_linked_tasks||!conflicts.length,409,'Одновременно изменены поля: '+conflicts.join(', '));
@@ -223,8 +222,9 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
   (!changed.includes('assignee_id')||remote.assignee_id!==next.assignee_id);
  assert(cfg.sync_linked_tasks||remote.creator_id===old.creator_id,409,'Постановщик изменился в Битрикс24. Сначала сверьте права.');
  // A possibly delivered edit must not replace a third value found during recovery.
- const retained=cfg.sync_linked_tasks?changed.filter(key=>roleChanged||conflicts.includes(key)&&
-  (recovering||key==='assignee_id'||key==='status'||key==='bitrix_task_control')):[];
+ const controlOff=next.status==='review'&&remote.status==='active'&&remote.bitrix_task_control!==true;
+ const retained=changed.filter(key=>key==='status'&&controlOff||cfg.sync_linked_tasks&&(roleChanged||conflicts.includes(key)&&
+  (recovering||key==='assignee_id'||key==='status'||key==='bitrix_task_control')));
  const replay=changed.filter(key=>!retained.includes(key));
  const fields:Record<string,unknown>={};
  for(const key of replay){
@@ -242,7 +242,7 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
    fields.DESCRIPTION=withRuspetTaskReference(next.description,after.id);
   }else fields[key.toUpperCase()]=next[key];
  }
- return {fields,next,replay,retained,roleChanged,rebased:replay.filter(key=>conflicts.includes(key))};
+ return {fields,next,replay,retained,roleChanged,controlOff,rebased:replay.filter(key=>conflicts.includes(key))};
 }
 async function changeStatus(request:BitrixRequest,externalId:string,raw:Record<string,unknown>,desired:Task['status'],write:(method:Parameters<BitrixRequest>[0],body:object)=>Promise<unknown>,directOnly=false){
  let status=String(fieldValue(raw,'STATUS'));
@@ -321,7 +321,7 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
       await lockDelegationChain(db,id);
       const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
       if((await db.query("SELECT 1 FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled')",[id])).rowCount)return;
-      const pendingLocalReview=task.status==='review'&&link.live_baseline?.status==='active'&&await hasLocalReview(db,id);
+      const pendingLocalReview=task.status==='review'&&link.live_baseline?.status==='active';
       const changed=changeFields.filter(k=>!(k==='status'&&pendingLocalReview)&&!same(localValues(task)[k],link.live_baseline?.[k]));assert(!changed.length,409,'Локальные поля изменены вне подтверждённой очереди: '+changed.join(', '));
       const currentRemote=await retainOwnerTaskParties(remote,task,db);
       assert(task.creator_id===currentRemote.creator_id,409,'Постановщик изменился в Битрикс24. Требуется сверка прав.');
@@ -333,13 +333,14 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
      await pool.query('UPDATE bitrix_operations SET phase=$2 WHERE event_id=$1',[op.event_id,method]);writing=true;
      return request(method,body,undefined,{operationId:op.event_id});
     };
-    let retained:(keyof Values)[]=[],rebased:(keyof Values)[]=[],roleChanged=false;
+    let retained:(keyof Values)[]=[],rebased:(keyof Values)[]=[],roleChanged=false,controlOff=false;
     if(after){
      assert(before,409,'У операции нет исходного состояния для безопасной сверки.');
      if(op.independent)assert(remote.assignee_id===op.independent.assignee_id&&remote.status===op.independent.status,409,
       'Исполнитель или статус изменились в Битрикс24. Сначала сверьте задачу.');
-     const plan=await outboundFields(before,after,raw,cfg,op.recovering);
-     ({retained,rebased,roleChanged}=plan);
+     const portalWasOnReview=(cfg.sync_linked_tasks?link.baseline?.inbound?.status:link.live_baseline?.status)==='review';
+     const plan=await outboundFields(before,after,raw,cfg,op.recovering,portalWasOnReview);
+     ({retained,rebased,roleChanged,controlOff}=plan);
      if(Object.keys(plan.fields).length)await write('tasks.task.update',{taskId:externalId,fields:plan.fields});
      if(plan.replay.includes('status'))await changeStatus(request,externalId,raw,after.status,write,
       before.status==='active'&&bitrixAllowsDirectCompletion(before));
@@ -366,10 +367,14 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
       [op.event_id,discarded?'canceled':'sent',retained.length?'reconciled':'done']);
      if(retained.length||rebased.length)await db.query(`INSERT INTO task_events(id,task_id,kind,message,data)
       VALUES($1,$2,'bitrix_reconciled',$3,$4)`,[randomUUID(),id,
-      roleChanged?'Участники изменились в Битрикс24. Применено состояние портала.':'Поля задачи сверены с Битрикс24',
+      controlOff?'Приёмка остаётся в РУСПЭТ. В Битрикс24 не подтверждён контроль после завершения.':
+       roleChanged?'Участники изменились в Битрикс24. Применено состояние портала.':'Поля задачи сверены с Битрикс24',
       JSON.stringify({operationId:op.event_id,retained,rebased})]);
      if(cfg.sync_linked_tasks){
-      await db.query('UPDATE bitrix_task_links SET checked_at=now(),conflict=NULL WHERE task_id=$1',[id]);
+      await db.query(`UPDATE bitrix_task_links SET checked_at=now(),conflict=NULL,
+       baseline=CASE WHEN $2 AND baseline->'inbound' IS NOT NULL
+       THEN jsonb_set(jsonb_set(baseline,'{status}','"review"'),'{inbound,status}','"review"') ELSE baseline END WHERE task_id=$1`,
+       [id,after?.status==='review'&&remote.status==='review'&&!retained.includes('status')]);
       if(op.payload.kind==='comment')await queueRefresh(db,request.portal!,'task_inbound_comments',externalId);
       else await queueRefresh(db,request.portal!,'task_inbound',externalId);
      }else{

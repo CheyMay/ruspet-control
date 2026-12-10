@@ -1038,6 +1038,10 @@ function TaskApprovalEntry({a,detail,data,busy,act,openTask}:{
 }){
  return <div className="task-approval-entry">
   <ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask} taskDetail={detail} inDrawer/>
+  {detail.events.filter(item=>(item.kind==='task_completed'||item.kind==='review_returned')&&item.data.source==='bitrix'&&item.data.approvalId===a.id).map(item=><div className="decision-record" key={item.id}>
+   {item.kind==='task_completed'?<Check size={14}/>:<X size={14}/>}
+   <div>{item.message}<small>{date(item.created_at,true)} МСК</small></div>
+  </div>)}
   {!data.managerPreview&&<ReviewerReplacement key={a.action_revision} approval={a} detail={detail} busy={busy} act={act}/>}
   {detail.decisions.filter(decision=>decision.approval_id===a.id&&decision.decision!=='clarify').map(decision=><div className="decision-record" key={decision.id}>
    {decision.retracted?<History size={14}/>:decision.decision==='approve'?<Check size={14}/>:decision.decision==='reject'?<X size={14}/>:<Clock3 size={14}/>}
