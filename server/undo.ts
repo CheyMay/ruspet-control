@@ -26,10 +26,14 @@ type UndoRow={id:string;task_id:string;actor_id:string;label:string;created_at:s
 async function syncUndoPlan(db:Db,taskId:string,before:ActionState,after:ActionState,originalIds:string[],lock=false){
  const cancelIds:string[]=[],verifiedVersions:number[]=[];
  if(await spawnedTasks(db,originalIds))return {cancelIds,problem:'После этого действия автоматизация уже создала новые задачи.'};
- const operations=(await db.query(`SELECT event_id,state,phase,attempts,payload FROM bitrix_operations
+ if((await db.query(`SELECT 1 FROM task_events WHERE id=ANY($1::uuid[]) AND kind='personal_plan_changed'
+  AND data->>'origin'='approved_deadline' LIMIT 1`,[originalIds])).rowCount)
+  return {cancelIds,problem:'Вместе со сроком был изменён день работы. Подайте новый запрос изменения срока и плана.'};
+ const operations=(await db.query(`SELECT event_id,state,phase,attempts,payload,result_external_id FROM bitrix_operations
   WHERE event_id=ANY($1::uuid[]) ORDER BY sequence${lock?' FOR UPDATE':''}`,[originalIds])).rows;
  for(const op of operations){
   if(op.state==='canceled')continue;
+  if(op.result_external_id)return {cancelIds,problem:bitrixNeedsReview};
   if(['pending','failed','blocked'].includes(op.state)&&(op.attempts===0||op.attempts===1&&op.phase==='reading')){
    cancelIds.push(op.event_id);
    continue;
@@ -156,7 +160,7 @@ async function undoAction(u:User,id:string,reason?:string){return transaction(as
   WHERE task_id=$1 AND resolved_event_id=ANY($2::uuid[])`,[current.id,originalIds]);
  const oldOutbox=new Set(before.outbox.map(n=>n.id)),withdrawn=after.outbox.filter(n=>!oldOutbox.has(n.id)).map(n=>n.id);
  const recipients=(await db.query('UPDATE outbox SET withdrawn_at=now() WHERE id=ANY($1::uuid[]) RETURNING recipient_id',[withdrawn])).rows;
- const fields=['title','description','assignee_id','branch_id','deadline','planned_start','planned_end','status','priority','code','important','customer_risk','transfer_count','completed_at','parent_id','price','custom_fields','company_id','critical','result_required'];
+ const fields=['title','description','assignee_id','branch_id','deadline','planned_start','planned_end','status','priority','code','important','customer_risk','transfer_count','completed_at','parent_id','price','custom_fields','company_id','critical','result_required','result_requirement_override'];
  const restored=(await db.query(`UPDATE tasks SET ${fields.map((k,i)=>`${k}=$${i+2}`).join(',')},version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[current.id,...fields.map(k=>k==='custom_fields'?JSON.stringify(before.task.custom_fields??[]):before.task[k as keyof Task]??(k==='result_required'?true:k==='critical'?false:null))])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,restored,current.version);
  await db.query("UPDATE task_sync_queue SET state='canceled' WHERE task_id=$1 AND task_version>$2 AND state IN ('pending','failed')",[current.id,before.task.version]);

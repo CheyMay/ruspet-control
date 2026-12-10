@@ -1,7 +1,8 @@
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {api} from './api.js';
+import {BitrixFileList} from './BitrixTaskDetails.js';
 import {discussionMessages} from '../shared/task-discussion.js';
-import type {BitrixDiscussion,BitrixResults,BitrixResult,Comment,User} from '../shared/types.js';
+import type {BitrixDiscussion,BitrixResults,Comment,User} from '../shared/types.js';
 
 const messageTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
 const dateOnly=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'medium'});
@@ -69,12 +70,6 @@ function useBitrixContent<T extends {state:BitrixResults['state'];results?:Bitri
  return {content,error,reload:()=>setRetry(n=>n+1)};
 }
 
-function ResultFiles({files}:{files:BitrixResult['files']}){
- return files.length>0&&<ul className="result-files" aria-label="Вложения из Битрикс24">
-  {files.map(file=><li key={file.id}>{file.name??'Файл '+file.id}</li>)}
- </ul>;
-}
-
 export function TaskResults({id,linked,hasLocal}:{id:string;linked:boolean;hasLocal:boolean}){
  return linked?<ImportedResults id={id} hasLocal={hasLocal}/>:!hasLocal&&<p className="muted">Результат пока не сдавали.</p>;
 }
@@ -90,7 +85,7 @@ function ImportedResults({id,hasLocal}:{id:string;hasLocal:boolean}){
     <strong>Результат · Битрикс24</strong>
     <small>{result.author}{result.occurred_at?' · '+dateAndTime.format(new Date(result.occurred_at))+' МСК':''}</small>
     {result.body&&<p className="discussion-text">{bitrixText(result.body,content.origin)}</p>}
-    <ResultFiles files={result.files}/>
+    <BitrixFileList taskId={id} source="result" owner={result.external_id} files={result.files}/>
    </article>)}
   </section>}
   {!hasLocal&&!status&&!content?.items.length&&<p className="muted">Результат пока не сдавали.</p>}
@@ -142,7 +137,8 @@ export function TaskDiscussion({id,comments,users,focus}:{id:string;comments:Com
       {message.at&&<time dateTime={message.at} title="Московское время">{messageTime.format(new Date(message.at))}</time>}</div>
       {message.body.trim()?<p className="discussion-text">{external?bitrixText(message.body,bitrix?.origin??bitrix?.results?.origin??null):message.body}</p>:
        !message.files?.length&&<p className="discussion-text muted">Сообщение без текста</p>}
-      {message.files&&<ResultFiles files={message.files}/>}
+      {message.files&&<BitrixFileList taskId={id} source={message.key.startsWith('result:')?'result':'chat'}
+       owner={message.key.split(':')[1]} files={message.files}/>}
      </div>
     </li>;
    })}</ol>

@@ -14,10 +14,27 @@ export function fieldValue(raw:Record<string,unknown>,code:string):unknown {
  return keys.length?raw[keys[0]]:undefined;
 }
 export function readTaskControl(raw:Record<string,unknown>):boolean|null {
- const value=fieldValue(raw,'TASK_CONTROL');
+ return bitrixBoolean(fieldValue(raw,'TASK_CONTROL'));
+}
+export function bitrixBoolean(value:unknown):boolean|null{
  if(value==='Y'||value===true)return true;
  if(value==='N'||value===false)return false;
  return null;
+}
+export function readResultRequired(raw:Record<string,unknown>):boolean|null{
+ const direct=bitrixBoolean(fieldValue(raw,'TASK_REQUIRE_RESULT')??fieldValue(raw,'REQUIRE_RESULT'));
+ if(direct!==null)return direct;
+ const parameters=fieldValue(raw,'SE_PARAMETER');
+ if(!Array.isArray(parameters))return null;
+ const item=parameters.find(entry=>entry&&typeof entry==='object'&&String(fieldValue(entry,'CODE'))==='3');
+ return item?bitrixBoolean(fieldValue(item,'VALUE')):null;
+}
+export async function fetchResultRequired(request:BitrixRequest,id:string){
+ const result=await request<{tasks?:Record<string,unknown>[]}>('tasks.task.list',{
+  filter:{ID:id},select:['ID'],params:{WITH_RESULT_INFO:true}
+ });
+ assert(result.tasks?.length===1&&bitrixId(fieldValue(result.tasks[0],'ID'))===id,409,'Битрикс24 не подтвердил задачу при чтении требования результата.');
+ return readResultRequired(result.tasks[0]);
 }
 export async function discoverTaskFields(request:BitrixRequest){
  const result=await request<{fields:Record<string,Record<string,unknown>>}>('tasks.task.getFields',{});

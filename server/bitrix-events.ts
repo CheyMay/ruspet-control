@@ -4,6 +4,7 @@ import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
 import {bitrixId} from './bitrix-sync.js';
 import {resultsResource} from './bitrix-results.js';
+import {checklistResource,preferencesResource,resultSettingResource} from './bitrix-task-details.js';
 import type {BitrixRequest} from './bitrix-rest.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const requiredEvents=['ONTASKADD','ONTASKUPDATE','ONTASKDELETE','ONTASKCOMMENTADD',
@@ -77,7 +78,10 @@ export async function receiveBitrixEvent(input:any){
    await queueRefresh(db,cfg.portal,known?'task_inbound':'task_inbound_new',id,input.event==='ONTASKDELETE');
    if(commentEvents.includes(input.event))await queueRefresh(db,cfg.portal,'task_inbound_comments',id);
    await db.query(`UPDATE bitrix_refresh_queue SET updated_at=least(updated_at,now()-interval '5 minutes')
-    WHERE portal=$1 AND resource=$2 AND external_id=$3 AND state='done'`,[cfg.portal,resultsResource,id]);
+    WHERE portal=$1 AND resource=ANY($2) AND external_id=$3 AND state='done'`,[cfg.portal,[resultsResource,checklistResource,preferencesResource],id]);
+   if(input.event==='ONTASKUPDATE')await db.query(`UPDATE bitrix_refresh_queue SET generation=generation+1,
+    state='pending',retry_at=NULL,error=NULL,updated_at=now() WHERE portal=$1 AND resource=$2 AND external_id=$3
+    AND state='done'`,[cfg.portal,resultSettingResource,id]);
    const removed=input.event==='ONTASKCOMMENTDELETE'?bitrixId(input.data?.FIELDS_BEFORE?.ID):null;
    if(removed)await db.query(`DELETE FROM bitrix_task_activity a USING bitrix_task_links l,bitrix_task_snapshots s
     WHERE l.external_id=$1 AND NOT l.live_enabled AND s.external_id=l.external_id AND s.snapshot->>'chatId' IS NULL

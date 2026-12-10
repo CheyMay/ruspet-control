@@ -8,6 +8,7 @@ import type {User} from '../shared/types.js';
 import {nextRuns,jobLabel} from '../shared/schedule.js';
 import {morningManagementReport,reviewInactivity,sendMondayTaskReview} from './management-notices.js';
 import {prepareWorkdayDigests} from './workday-digests.js';
+import {notifyEveningPlan} from './personal-calendar.js';
 export async function operationsStatus(){
  const config=(await pool.query('SELECT * FROM automation_config WHERE id=1')).rows[0];
  const runs=(await pool.query("SELECT * FROM job_runs WHERE job_key NOT LIKE 'reminders:%' ORDER BY updated_at DESC LIMIT 20")).rows.map(r=>({...r,label:jobLabel(r.job_key)}));
@@ -25,6 +26,7 @@ export async function tick(now=new Date()){
   acquired=(await lock.query('SELECT pg_try_advisory_lock(431010) ok')).rows[0].ok;if(!acquired)return;
   await pool.query('INSERT INTO automation_runtime(id,heartbeat_at) VALUES(1,now()) ON CONFLICT(id) DO UPDATE SET heartbeat_at=now()');
   await lock.query("DELETE FROM task_write_receipts WHERE created_at < now()-interval '7 days'");
+  await lock.query("DELETE FROM task_result_files WHERE submission_id IS NULL AND created_at<now()-interval '1 day'");
   const cfg=(await pool.query('SELECT * FROM automation_config WHERE id=1')).rows[0];if(!cfg.enabled)return;
   const shifted=new Date(now.getTime()+10800000),weekday=shifted.getUTCDay(),workday=weekday!==0&&weekday!==6;
   const hhmm=shifted.toISOString().slice(11,16),day=businessDay(now);
@@ -32,6 +34,9 @@ export async function tick(now=new Date()){
   if(!actor)return;
   const batch=async(kinds:string[],slot:string)=>{const ids:string[]=[];for(const kind of kinds)ids.push((await makeReport(actor,kind,slot,now)).id);return ids;};
   const jobs:{key:string;run:()=>Promise<string[]>}[]=[];
+  const eveningAt=Date.parse(day+'T'+String(cfg.evening).slice(0,5)+':00+03:00');
+  if(workday&&+now>=eveningAt-1800000&&+now<eveningAt)
+   jobs.push({key:'plan-review:'+day,run:async()=>{await notifyEveningPlan(now);return [];}});
   if(workday&&hhmm>='09:00'&&hhmm<'12:00'&&hhmm<cfg.evening)jobs.push({
    key:`owner-pet:staff-morning:${day}`,run:async()=>{
     const {rows}=await pool.query<User>(`SELECT u.* FROM users u WHERE

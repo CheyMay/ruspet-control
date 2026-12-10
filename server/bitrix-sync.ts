@@ -5,6 +5,7 @@ import type {Task} from '../shared/types.js';
 import {pool,transaction,type Db} from './db.js';
 import {MockTaskProvider} from './providers.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
+import {normalizeFile} from './bitrix-task-files.js';
 import {fullSelection} from './bitrix-fields.js';
 
 type Values={title:string;description:string;deadline:string|null};
@@ -116,12 +117,17 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
  const task=options.task??await getRemote(request,String(link.external_id));
  if(task.id!==String(link.external_id))throw new BitrixError('Битрикс24 вернул другой ID задачи.');
  if(!task.chatId&&!options.legacyFallback&&process.env.BITRIX_LEGACY_COMMENTS!=='true')throw new BitrixError('Чат задачи не доступен. Проверьте версию карточки и права вебхука.');
- const result:{messages:Record<string,unknown>[];users:{id:number;name:string}[]}=task.chatId?
-  await request<{messages:Record<string,unknown>[];users:{id:number;name:string}[]}>('im.dialog.messages.get',{DIALOG_ID:'chat'+task.chatId,LIMIT:50,...(olderThan?{LAST_ID:olderThan}:{})}):
+ type ActivityPage={messages:Record<string,unknown>[];users:{id:number;name:string}[];files?:Record<string,unknown>[]};
+ const result:ActivityPage=task.chatId?
+  await request<ActivityPage>('im.dialog.messages.get',{DIALOG_ID:'chat'+task.chatId,LIMIT:50,...(olderThan?{LAST_ID:olderThan}:{})}):
   {messages:(await request<Record<string,unknown>[]>('task.commentitem.getlist',{TASKID:task.id,ORDER:{POST_DATE:'desc'},FILTER:{}}))
     .map(row=>({id:row.ID,date:row.POST_DATE,text:row.POST_MESSAGE,author:row.AUTHOR_NAME})),users:[]};
  const history=options.commentsOnly?{list:[]}:await request<{list:Record<string,unknown>[]}>('tasks.task.history.list',{taskId:task.id});
  if(!Array.isArray(result.messages)||!Array.isArray(history.list))throw new BitrixError('Не удалось прочитать обсуждение или историю.');
+ const files=new Map((Array.isArray(result.files)?result.files:[]).flatMap(file=>{
+  const id=bitrixId(file?.id);
+  return id&&bitrixId(file.chatId)===task.chatId?[[id,normalizeFile(id,file)] as const]:[];
+ }));
  await transaction(async db=>{
   for(const [kind,records] of [['comment',result.messages],['history',history.list]] as const){
    for(const record of records){
@@ -131,8 +137,14 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
     const author=kind==='comment'?(result.users||[]).find(u=>String(u.id)===String(record.author_id))?.name||String(record.author??''):[person?.name,person?.lastName].filter(Boolean).join(' ');
     const value=record.value as {from?:unknown;to?:unknown}|undefined;
     const body=kind==='comment'?String(record.text??''):[record.field,value?.from,value?.to].filter(v=>v!=null).map(v=>typeof v==='object'?JSON.stringify(v):String(v)).join(' · ');
-    await db.query(`INSERT INTO bitrix_task_activity(task_id,kind,external_id,occurred_at,author,body) VALUES($1,$2,$3,$4,$5,$6)
-     ON CONFLICT(task_id,kind,external_id) DO UPDATE SET occurred_at=excluded.occurred_at,author=excluded.author,body=excluded.body`,[taskId,kind,id,when,author||'Битрикс24',body]);
+    const references=kind==='comment'?(record.params as {FILE_ID?:unknown}|undefined)?.FILE_ID:null;
+    const attachments=Array.isArray(references)?references.flatMap(ref=>{
+     const file=files.get(bitrixId(ref)??'');
+     return file?[file]:[];
+    }):[];
+    await db.query(`INSERT INTO bitrix_task_activity(task_id,kind,external_id,occurred_at,author,body,files) VALUES($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT(task_id,kind,external_id) DO UPDATE SET occurred_at=excluded.occurred_at,author=excluded.author,body=excluded.body,files=excluded.files`,
+    [taskId,kind,id,when,author||'Битрикс24',body,JSON.stringify(attachments)]);
    }
   }
  });

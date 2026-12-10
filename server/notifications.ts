@@ -32,7 +32,7 @@ export async function generatePushInvitations(now:Date){
 }
 
 export const importantNotice=`(o.task_assignment OR
- split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification-answer','defer','control','remind','task-edit-request','staff-review','branch-review','delegation-clarification')
+ split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification-answer','defer','control','remind','task-edit-request','staff-review','branch-review','delegation-clarification','plan-review','fixed-plan-notice')
  OR (o.dedupe_key LIKE 'review:%' AND (o.body LIKE 'Работа передана на приёмку%' OR o.body LIKE 'Задача возвращена в работу%'))
  OR COALESCE(o.management_notice->>'kind' IN ('director-approvals','approval-batch-ready','weekly-deadline-watch','inactivity'),false))`;
 

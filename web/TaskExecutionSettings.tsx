@@ -7,7 +7,8 @@ import {moscowClock} from '../shared/personal-calendar.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 type ReviewerSettings=NonNullable<TaskDetail['reviewerSettings']>;
 
-function ReviewerList({title,ids,people,editable,change}:{title:string;ids:string[];people:ReviewerSettings['people'];editable:boolean;change:(ids:string[])=>void}){
+function ReviewerList({title,ids,people,editable,replace,change}:{title:string;ids:string[];people:ReviewerSettings['people'];editable:boolean;
+ replace:boolean;change:(ids:string[])=>void}){
  const [person,setPerson]=useState('');
  const move=(index:number,delta:number)=>{
   const next=ids.slice();[next[index],next[index+delta]]=[next[index+delta],next[index]];change(next);
@@ -15,7 +16,7 @@ function ReviewerList({title,ids,people,editable,change}:{title:string;ids:strin
  return <fieldset className="task-reviewer-list"><legend>{title}</legend>
   {!ids.length&&<p className="muted">Дополнительных согласующих нет.</p>}
   {!!ids.length&&<ol>{ids.map((id,index)=><li key={id}>{people.find(item=>item.id===id)?.name??id}
-   {editable&&<div className="calendar-actions">
+   {editable&&replace&&<div className="calendar-actions">
     <button className="text-button" type="button" disabled={!index} onClick={()=>move(index,-1)}>Выше</button>
     <button className="text-button" type="button" disabled={index===ids.length-1} onClick={()=>move(index,1)}>Ниже</button>
     <button className="text-button" type="button" onClick={()=>change(ids.filter(other=>other!==id))}>Убрать</button>
@@ -33,13 +34,19 @@ function ReviewerList({title,ids,people,editable,change}:{title:string;ids:strin
 
 export function TaskReviewers({task,settings,act,busy}:{task:Task;settings:ReviewerSettings;act:Act;busy:boolean}){
  const [deadline,setDeadline]=useState(settings.deadline),[completion,setCompletion]=useState(settings.completion);
- const changed=deadline.join()!==settings.deadline.join()||completion.join()!==settings.completion.join();
+ const [assigned,setAssigned]=useState(settings.completionReviewerId??'');
+ const changed=deadline.join()!==settings.deadline.join()||completion.join()!==settings.completion.join()||assigned!==(settings.completionReviewerId??'');
  return <section className="task-card-section">
   <h3>Дополнительные согласующие</h3>
-  <p className="muted">Для следующих запросов по этой задаче. Действующие согласования сохраняют свои этапы.</p>
-  <form onSubmit={event=>{event.preventDefault();void act('/tasks/'+encodeURIComponent(task.id)+'/reviewers',{deadline,completion,revision:settings.revision},'PUT','Согласующие сохранены.');}}>
-   <ReviewerList title="Перенос крайнего срока" ids={deadline} people={settings.people} editable={settings.editable&&!busy} change={setDeadline}/>
-   <ReviewerList title="Приёмка результата" ids={completion} people={settings.people.filter(person=>person.id!==task.creator_id&&person.id!==task.assignee_id||completion.includes(person.id))} editable={settings.editable&&!busy} change={setCompletion}/>
+  <p className="muted">Текущий маршрут меняется в открытой заявке. Здесь настраиваются следующие согласования.</p>
+  <form onSubmit={event=>{event.preventDefault();void act('/tasks/'+encodeURIComponent(task.id)+'/reviewers',{deadline,completion,
+   ...(settings.canReplace?{completionReviewerId:assigned||null}:{}),revision:settings.revision},'PUT','Согласующие сохранены.');}}>
+   {settings.canReplace&&settings.editable&&<label>Кто принимает вместо постановщика<select value={assigned} disabled={busy} onChange={event=>setAssigned(event.target.value)}>
+    <option value="">Постановщик</option>{settings.people.filter(person=>person.available&&person.id!==task.creator_id&&person.id!==task.assignee_id&&!completion.includes(person.id))
+     .map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+   </select></label>}
+   <ReviewerList title="Перенос крайнего срока" ids={deadline} people={settings.people.filter(person=>person.id!==task.assignee_id||deadline.includes(person.id))} editable={settings.editable&&!busy} replace={!!settings.canReplace} change={setDeadline}/>
+   <ReviewerList title="Приёмка результата" ids={completion} people={settings.people.filter(person=>person.id!==task.creator_id&&person.id!==task.assignee_id&&person.id!==assigned||completion.includes(person.id))} editable={settings.editable&&!busy} replace={!!settings.canReplace} change={setCompletion}/>
    {settings.editable&&<button type="submit" className="button primary" disabled={!changed||busy}>Сохранить согласующих</button>}
   </form>
  </section>;
@@ -69,21 +76,30 @@ export function FixedTaskTime({task,editable,act,busy}:{task:Task;editable:boole
 
 export function ReviewerReplacement({approval,detail,busy,act}:{approval:Approval;detail:TaskDetail;busy:boolean;act:Act}){
  const [userId,setUserId]=useState(''),[reason,setReason]=useState('');
+ const [action,setAction]=useState<'append'|'replace'>('append'),[targetStep,setTargetStep]=useState(approval.current_step);
  const people=detail.reviewerSettings?.people.filter(person=>person.available&&person.id!==approval.requester_id&&
   person.id!==detail.task.assignee_id&&!approval.route.some(step=>step.userId===person.id));
  if(!activeTaskApproval(detail.task,approval)||!people?.length)return null;
- return <details className="task-card-section"><summary>Заменить согласующего на текущем этапе</summary>
+ const replaceLabel=detail.reviewerSettings?.canReplace?'Заменить согласующего':'Запросить замену';
+ return <details className="task-card-section"><summary>Изменить маршрут согласования</summary>
   <form onSubmit={async event=>{
    event.preventDefault();
-   if(await act('/approvals/'+approval.id+'/reviewer',{userId,reason,revision:approval.action_revision,step:approval.current_step},'PUT','Согласующий заменён.')){
+   if(await act('/approvals/'+approval.id+'/reviewer',{userId,reason,revision:approval.action_revision,step:approval.current_step,
+    action,targetStep},'PUT',action==='append'?'Добавлен этап согласования.':detail.reviewerSettings?.canReplace?'Согласующий заменён.':'Запрос замены отправлен.')){
     setUserId('');setReason('');
    }
   }}>
-   <label>Кому передать<select required value={userId} onChange={event=>setUserId(event.target.value)}>
+   <label>Действие<select value={action} onChange={event=>setAction(event.target.value==='replace'?'replace':'append')}>
+    <option value="append">Добавить этап</option><option value="replace">{replaceLabel}</option>
+   </select></label>
+   {action==='replace'&&<label>Этап<select value={targetStep} onChange={event=>setTargetStep(Number(event.target.value))}>
+    {approval.route.map((step,index)=>index<approval.current_step?null:<option key={index} value={index}>{index+1}. {detail.reviewerSettings?.people.find(person=>person.id===step.userId)?.name??step.label}</option>)}
+   </select></label>}
+   <label>Сотрудник<select required value={userId} onChange={event=>setUserId(event.target.value)}>
     <option value="">Выберите сотрудника</option>{people.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
    </select></label>
-   <label>Причина замены<textarea required minLength={5} maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></label>
-   <button className="button secondary" disabled={busy||!userId}>Передать этап</button>
+   <label>Причина<textarea required minLength={5} maxLength={500} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+   <button className="button secondary" disabled={busy||!userId}>{action==='append'?'Добавить этап':replaceLabel}</button>
   </form>
  </details>;
 }

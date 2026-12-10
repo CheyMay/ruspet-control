@@ -29,6 +29,9 @@ import {ownerControls} from './owner-controls.js';
 import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,removeMeeting} from './meetings.js';
 import {meetingMaxParts} from '../shared/meetings.js';
 import {requestTaskReconciliation,taskIntegration} from './bitrix-fields.js';
+import {bitrixTaskDetails} from './bitrix-task-details.js';
+import {taskBitrixFile} from './bitrix-task-files.js';
+import {readResultFile,removeResultFileDraft,resultFileIds,resultFileName,uploadResultFile} from './task-result-files.js';
 import {pilotReadiness,pilotQueue} from './pilot-readiness.js';
 import {managementProgress,resetObservation,setNudgePreference,nudgeTeam} from './management.js';
 import {lastUndo,staffUndoHistory,undoLastAction,undoStaffAction} from './undo.js';
@@ -65,7 +68,7 @@ import { AppError, assert } from './domain.js';
 import * as service from './service.js';
 import {accessDirectory,systemStatus} from './system-status.js';
 import {ownerTimeRouter} from './owner-time.js';
-import {bulkPlanInput,bulkPlanTasks,calendarMonthInput,personalCalendar,saveStaffWork,saveTaskPlan,staffWorkInput,taskPlanInput} from './personal-calendar.js';
+import {bulkPlanInput,bulkPlanTasks,calendarMonthInput,personalCalendar,personalPlanningQueues,saveStaffWork,saveTaskPlan,staffWorkInput,taskPlanInput} from './personal-calendar.js';
 import {analyticsOverview} from './team-analytics.js';
 import {analyticsAccess} from './analytics-scope.js';
 import {analyticsColumns,analyticsMetrics,waitingStages} from '../shared/team-analytics.js';
@@ -270,6 +273,19 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/tasks/:id/results',compress,async(req,res)=>res.json(
   await service.taskBitrixResults(req.actor,String(req.params.id),req.get(viewAsHeader)===undefined)));
  app.get('/api/tasks/:id/integration',async(req,res)=>res.json(await taskIntegration(req.actor,String(req.params.id))));
+ app.get('/api/tasks/:id/bitrix-details',compress,async(req,res)=>res.json(await bitrixTaskDetails(
+  req.actor,String(req.params.id),req.get(viewAsHeader)===undefined,req.query.expanded==='1')));
+ app.get('/api/tasks/:id/bitrix-files/:source/:owner/:file',async(req,res)=>{
+  const source=z.enum(['task','chat','result']).parse(req.params.source);
+  const reference=z.string().regex(/^[1-9]\d{0,17}$/);
+  const download=req.query.download==='1';
+  const file=await taskBitrixFile(req.actor,String(req.params.id),{source,owner:reference.parse(req.params.owner),
+   fileId:reference.parse(req.params.file)},req.get(viewAsHeader)===undefined,download);
+  if(file.state==='ready'&&download){
+   res.setHeader('X-Content-Type-Options','nosniff');
+   res.download(file.path,file.name,{dotfiles:'allow',cacheControl:false});
+  }else res.status(file.state==='ready'?200:202).json({state:file.state});
+ });
  app.post('/api/tasks/:id/integration/refresh',async(req,res)=>{
   res.status(202).json(await requestTaskReconciliation(req.actor,String(req.params.id)));
  });
@@ -553,8 +569,19 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   await taskWrite(req,res,200,()=>changeTaskLifecycle(req.actor,String(req.params.id),lifecycleInput.parse(req.body)));
  });
  app.post('/api/tasks/:id/review',async(req,res)=>{
-  const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),expectedVersion:z.number().int().positive()}).parse(req.body);
-  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion));
+  const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),
+   expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional()}).parse(req.body);
+  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds));
+ });
+ app.put('/api/tasks/:id/result-files/:file',express.raw({type:'application/octet-stream',limit:'5mb',inflate:false}),async(req,res)=>{
+  assert(Buffer.isBuffer(req.body),400,'Выберите файл.');
+  res.json(await uploadResultFile(req.actor,String(req.params.id),z.uuid().parse(req.params.file),resultFileName.parse(req.query.name),req.body));
+ });
+ app.delete('/api/tasks/:id/result-files/:file',async(req,res)=>res.json(await removeResultFileDraft(req.actor,String(req.params.id),z.uuid().parse(req.params.file))));
+ app.get('/api/tasks/:id/result-files/:file',async(req,res)=>{
+  const file=await readResultFile(req.actor,String(req.params.id),z.uuid().parse(req.params.file));
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.attachment(file.name).type('application/octet-stream').send(file.content);
  });
  app.get('/api/task-creator-views/:id/tasks',compress,async(req,res)=>{
   res.json(await listCreatorTasks(req.actor,z.string().trim().min(1).max(100).parse(req.params.id)));
@@ -570,6 +597,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.setHeader('Cache-Control','no-store');
   res.json(await personalCalendar(req.actor,calendarMonthInput.parse(req.query.month)));
  });
+ app.get('/api/personal-calendar/queues',compress,async(req,res)=>res.json(await personalPlanningQueues(req.actor)));
  app.get('/api/personal-calendar/work.csv',async(req,res)=>{
   const month=calendarMonthInput.parse(req.query.month),calendar=await personalCalendar(req.actor,month);
   assert(calendar.canLogWork,403,'Учёт часов недоступен для вашей должности.');
@@ -595,7 +623,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const input=z.object({body:text,approvalId:z.uuid().optional()}).parse(req.body);
   await taskWrite(req,res,200,async()=>{await service.addComment(req.actor,String(req.params.id),input.body,input.approvalId);return {ok:true};});
  });
- app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),proposedDeadline:date.optional(),expectedVersion:z.number().int().positive()}).parse(req.body))));
+ app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),plannedDay:z.iso.date().optional(),proposedDeadline:date.optional(),expectedVersion:z.number().int().positive()}).parse(req.body))));
  app.post('/api/approvals/history-refresh',async(req,res)=>res.json(await service.queueApprovalHistories(req.actor)));
  app.put('/api/approvals/:id/reviewer',async(req,res)=>{
   res.json(await replaceCurrentReviewer(req.actor,z.uuid().parse(req.params.id),reviewerReplacementInput.parse(req.body)));

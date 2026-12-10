@@ -62,25 +62,73 @@ export function ReviewActions({task,user,busy,act,scope,withdrawsDeadline=false,
   </div>
  </form>;
 }
-export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result}:{
- task:Task;users:User[];busy:boolean;error:string;save:(comment:string)=>Promise<boolean>;close:()=>void;withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;
+export function ResultFileLinks({taskId,files}:{taskId:string;files?:{id:string;name:string}[]}){
+ if(!files?.length)return null;
+ return <ul className="result-files">{files.map(file=><li key={file.id}>
+  <a href={'/api/tasks/'+encodeURIComponent(taskId)+'/result-files/'+file.id} download>{file.name}</a>
+ </li>)}</ul>;
+}
+
+export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles}:{
+ task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[])=>Promise<boolean>;close:()=>void;
+ withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;resultFiles?:{id:string;name:string}[];
 }){
  const [comment,setComment]=useState('');
+ const [files,setFiles]=useState<{id:string;file:File}[]>([]);
+ const [uploading,setUploading]=useState(false),[fileError,setFileError]=useState('');
+ const [voice,setVoice]=useState(false);
+ const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
+ useEffect(()=>{
+  let live=true;
+  if(action==='accept')void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
+   .then(detail=>{if(live)setLatest(detail.submissions.find(item=>item.state==='review'));}).catch(()=>{});
+  else void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
+  return()=>{live=false;};
+ },[task.id,action]);
  const requiresResult=action!=='accept'&&taskRequiresResult(task);
  const title=action==='accept'?'Принять результат':action==='submit'?'Сдать результат':'Завершить задачу';
+ const filePath='/tasks/'+encodeURIComponent(task.id)+'/result-files/';
+ async function submit(){
+  if(busy||uploading)return;
+  setUploading(true);setFileError('');
+  try{
+   for(const {id,file} of files){
+    const response=await fetch('/api'+filePath+id+'?'+new URLSearchParams({name:file.name}),{
+     method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)});
+    if(!response.ok)throw new Error((await response.json().catch(()=>null))?.error??'Не удалось загрузить файл.');
+   }
+   if(await save(comment.trim(),files.map(file=>file.id)))close();
+  }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
+  finally{setUploading(false);}
+ }
  return <div className="modal-backdrop"><form className="modal task-editor task-action-dialog" role="dialog" aria-modal="true" aria-labelledby="complete-task-heading"
-  onSubmit={async event=>{event.preventDefault();if(await save(comment))close();}}>
+  onSubmit={event=>{event.preventDefault();void submit();}}>
   <div className="panel-heading"><h2 id="complete-task-heading">{title}</h2>
-   <button className="icon-button" type="button" disabled={busy} onClick={close} aria-label="Закрыть">✕</button></div>
+   <button className="icon-button" type="button" disabled={busy||uploading} onClick={close} aria-label="Закрыть">✕</button></div>
   <p className="eyebrow"><TaskId number={taskNumber(task)}/></p><h3>{task.title}</h3>
   <TaskPeople task={task} users={users}/>
-  {action==='accept'&&result&&<blockquote className="task-action-result">{result}</blockquote>}
+  {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
+  {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}
   {action==='submit'&&<p className="muted">Результат будет передан постановщику на приёмку.</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
-  <label>{requiresResult?'Результат работы · обязательно':'Результат или комментарий · необязательно'}<textarea required={requiresResult} minLength={requiresResult?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
-  {error&&<p className="alert error" role="alert">{error}</p>}
-  <div className="drawer-actions"><button type="button" className="button secondary" disabled={busy} onClick={close}>Отмена</button>
-   <button type="submit" className="button primary" disabled={busy||task.status==='completed'}>{task.status==='completed'?'Задача завершена':title}</button></div>
+  <label>{requiresResult?'Результат работы · текст или файл':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
+  {action!=='accept'&&<>
+   {voice&&<VoiceRecorder label="Записать результат голосом" hint="Проверьте текст перед отправкой." disabled={busy||uploading}
+    onSend={async audio=>{const {transcript}=await transcribeVoice(audio);setComment(previous=>[previous,transcript].filter(Boolean).join('\n').slice(0,4000));}}/>}
+   <label>Файлы · до 5 файлов по 5 МБ<input type="file" multiple disabled={busy||uploading||files.length>=5} onChange={event=>{
+    setFileError('');
+    const selected=[...event.target.files??[]];event.target.value='';
+    if(selected.length+files.length>5||selected.some(file=>!file.size||file.size>5242880||file.name.length>200)){
+     setFileError('Проверьте число файлов, размеры и длину имени.');return;
+    }
+    setFiles(previous=>[...previous,...selected.map(file=>({id:crypto.randomUUID(),file}))]);
+   }}/></label>
+   {!!files.length&&<ul className="result-files">{files.map(({id,file})=><li key={id}>{file.name} <button type="button"
+    disabled={busy||uploading} className="text-button" onClick={()=>{setFiles(items=>items.filter(item=>item.id!==id));void api(filePath+id,'DELETE').catch(()=>{});}}>Убрать</button></li>)}</ul>}
+  </>}
+  {(fileError||error)&&<p className="alert error" role="alert">{fileError||error}</p>}
+  <div className="drawer-actions"><button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>
+   <button type="submit" className="button primary" disabled={busy||uploading||task.status==='completed'}>{uploading?'Сохраняем…':title}</button></div>
  </form></div>;
 }
 const localDate=(value:string|null|undefined)=>value?new Date(new Date(value).getTime()+10800000).toISOString().slice(0,16):'';
@@ -157,7 +205,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const acceptanceChoice=extra.acceptanceRequired??(initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
  const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
  const codeRequiresResult=resultRequiredByCode(title);
- const resultRequired=(extra.resultRequired??String(initial?.result_required??true))==='true';
+ const currentResultRequirement=initial?.result_requirement_override??(assignedToCreator?false:codeRequiresResult??initial?.result_required??true);
+ const resultRequired=(extra.resultRequired??String(currentResultRequirement))==='true';
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
  const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';
  const taskLinks=parent&&!availableTasks.some(item=>item.id===parent.id)?[parent,...availableTasks]:availableTasks;
@@ -175,7 +224,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   };
   const common={price:task&&price===''?undefined:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
-   critical:(extra.critical??String(initial?.critical??false))==='true',resultRequired:resultRequired,
+   critical:(extra.critical??String(initial?.critical??false))==='true',
+   ...(canChooseResult&&extra.resultRequired!==undefined?{resultRequirementOverride:resultRequired}:{}),
    ...(canSetAcceptance?{acceptanceRequired:acceptanceChoice==='auto'?null:acceptanceChoice==='true'}:{}),
    ...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
@@ -252,8 +302,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   {mode!=='conditional'&&<fieldset className="compose-flags"><legend className="visually-hidden">Параметры задачи</legend>
    <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
    <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
-   {canChooseResult&&<label><input type="checkbox" disabled={assignedToCreator||codeRequiresResult!==undefined} checked={!assignedToCreator&&(codeRequiresResult??resultRequired)}
-    onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>{assignedToCreator?'Для задачи себе описание результата необязательно':codeRequiresResult!==undefined?(codeRequiresResult?'Описание результата обязательно по коду':'По коду описание результата необязательно'):'Требовать описание результата'}</label>}
+   {canChooseResult&&<label><input type="checkbox" checked={resultRequired}
+    onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>Обязателен результат</label>}
    {canSetAcceptance&&<label>Приёмка результата<select value={acceptanceChoice}
     onChange={event=>setExtra({...extra,acceptanceRequired:event.target.value})}>
     <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>

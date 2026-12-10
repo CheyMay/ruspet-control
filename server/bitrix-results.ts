@@ -2,6 +2,7 @@ import {pool,transaction} from './db.js';
 import {assert} from './domain.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {bitrixId} from './bitrix-sync.js';
+import {normalizeFile,publicBitrixFile} from './bitrix-task-files.js';
 import type {BitrixResult,BitrixResults} from '../shared/types.js';
 
 export const resultsResource='task_inbound_results';
@@ -20,13 +21,12 @@ export async function refreshBitrixResults(request:BitrixRequest,externalId:stri
   const userId=bitrixId(record.createdBy);
   const users=record.userInfo as Record<string,{formattedName?:string;name?:string;lastName?:string}>|undefined;
   const person=userId?users?.[userId]:undefined;
-  const files=record.fileInfo as Record<string,{name?:unknown;NAME?:unknown}>|undefined;
+  const files=record.fileInfo as Record<string,Record<string,unknown>>|undefined;
   return {external_id:id,comment_id:bitrixId(record.commentId),occurred_at:stamp(record.createdAt)??stamp(record.updatedAt),
    author:person?.formattedName||[person?.name,person?.lastName].filter(Boolean).join(' ')||'Битрикс24',
    body:record.text,files:(Array.isArray(record.files)?record.files:[]).flatMap(value=>{
     const id=bitrixId(value);
-    const name=id?(files?.[id]?.name??files?.[id]?.NAME):null;
-    return id?[{id,name:typeof name==='string'?name:null}]:[];
+    return id?[normalizeFile(id,files?.[id])]:[];
    })};
  });
  if(new Set(results.map(row=>row.external_id)).size!==results.length)throw new BitrixError('Битрикс24 вернул повторяющиеся ID результатов.');
@@ -69,5 +69,5 @@ export async function loadBitrixResults(taskId:string,allowQueue:boolean):Promis
   [portal,resultsResource,link.external_id]);
   if(queued.rowCount||!link.state)state='pending';
  }
- return {state,origin,items:stored.rows};
+ return {state,origin,items:stored.rows.map(item=>({...item,files:item.files.map(file=>publicBitrixFile(file))}))};
 }

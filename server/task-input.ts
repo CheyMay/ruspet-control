@@ -17,7 +17,8 @@ export const taskPriceInput=z.number().finite().min(0).max(999999999999.99).refi
 
 export const taskInput=z.object({
  price:taskPriceInput.optional(),
- acceptanceRequired:z.boolean().nullable().optional(),resultRequired:z.boolean().optional(),priority:z.enum(['normal','high']).optional(),critical:z.boolean().optional(),
+ acceptanceRequired:z.boolean().nullable().optional(),resultRequired:z.boolean().optional(),
+ resultRequirementOverride:z.boolean().nullable().optional(),priority:z.enum(['normal','high']).optional(),critical:z.boolean().optional(),
  groupId:z.uuid().nullable().optional(),
  companyEpicId:z.uuid().nullable().optional(),
  title:z.string().trim().min(3).max(500),description:z.string().trim().max(10000),assigneeId:z.string().trim().min(1).max(100),

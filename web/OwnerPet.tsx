@@ -13,7 +13,7 @@ type Reaction={
   text:string;
   taskId?:string;
   tab?:WorkTask['tab'];
-  destination?:'notifications'|'overdue'|'calendar'|'time';
+  destination?:'notifications'|'overdue'|'calendar'|'plan'|'time';
   actionLabel?:string;
 };
 type Props={
@@ -25,7 +25,7 @@ type Props={
   mobile?:boolean;
   obstructed?:boolean;
   openTask:(id:string,tab?:WorkTask['tab'])=>void;
-  openPage:(page:'overview'|'calendar'|'notifications'|'overdue')=>void;
+  openPage:(page:'overview'|'calendar'|'notifications'|'overdue'|'plan')=>void;
 };
 
 const achievementKeys=Object.keys(petAchievements) as PetAchievement[];
@@ -54,6 +54,8 @@ function Bottle({fill,mood,animationId}:{fill:number;mood:Mood;animationId:strin
 }
 
 function noticeReaction(notice:Notification):Reaction{
+  if(notice.management_notice?.kind==='plan-review')
+    return {id:notice.id,mood:'important',text:brief(notice.body),destination:'plan',actionLabel:'Проверить план'};
   return {id:notice.id,mood:notice.important?'important':'notice',text:brief(notice.body),
     taskId:notice.task_id??undefined,destination:'notifications'};
 }

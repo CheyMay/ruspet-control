@@ -15,6 +15,8 @@ import {retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
+import {checklistResource,preferencesResource,refreshBitrixChecklist,refreshBitrixPreferences,refreshBitrixResultSetting,resultSettingResource} from './bitrix-task-details.js';
+import {refreshTaskBitrixFile,taskFileResource} from './bitrix-task-files.js';
 import {namesMatch} from './staff-import.js';
 import {parsePrice,taskPrice} from '../shared/pricing.js';
 import {unassignedBranch} from '../shared/branches.js';
@@ -30,7 +32,9 @@ const taskResource='task_inbound',newTaskResource='task_inbound_new',commentsRes
 const missingDiscussionLink='Сначала нужно подтвердить связь задачи с Битрикс24.';
 const outsideRoster='Исполнитель вне подтверждённого состава обмена.';
 const readFields=['ID','TITLE','DESCRIPTION','STATUS','RESPONSIBLE_ID','CREATED_BY','DEADLINE','START_DATE_PLAN',
- 'END_DATE_PLAN','CLOSED_DATE','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK','TASK_CONTROL'];
+ 'END_DATE_PLAN','CLOSED_DATE','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK','TASK_CONTROL',
+ 'AUDITORS','ACCOMPLICES','TAGS','GROUP_ID','STAGE_ID','FLOW_ID','PARENT_ID','RELATED_TASKS','UF_TASK_WEBDAV_FILES',
+ 'PRIORITY','ALLOW_CHANGE_DEADLINE','MATCH_WORK_TIME','ALLOW_TIME_TRACKING','TIME_ESTIMATE','TIME_SPENT_IN_LOGS','REPLICATE'];
 const selection=()=>[...readFields,...(process.env.BITRIX_INBOUND_PRICE_FIELD?[process.env.BITRIX_INBOUND_PRICE_FIELD]:[])];
 
 function localValues(task:Task):Values{
@@ -119,6 +123,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    await stage(remote,db,raw);
    await db.query('INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version,checked_at) VALUES($1,$2,$3,$4,now())',
     [id,remote.id,JSON.stringify({...baseline,inbound:baseline}),created.version]);
+   if(process.env.BITRIX_INBOUND_TASKS==='true')await db.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id)
+    VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[request.portal,resultSettingResource,remote.id]);
    await resumeInboundDiscussion(db,request.portal!,remote.id);
    await event(db,id,null,'imported',historical?'Задача восстановлена при сверке с Битрикс24':'Новая задача получена из Битрикс24',
     {source:'bitrix24',initialSnapshot:created});
@@ -142,7 +148,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    const queued=(await db.query<{before:Task;after:Task}>(`SELECT payload#>'{data,before}' AS before,payload#>'{data,after}' AS after
     FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled') AND payload#>'{data,before}' IS NOT NULL
     AND payload#>'{data,after}' IS NOT NULL`,[id])).rows;
-   for(const operation of queued)for(const key of writeFields(operation.before,operation.after,exchange))held.add(key);
+   for(const operation of queued)for(const key of writeFields(operation.before,operation.after,exchange))
+    if(key!=='result_required')held.add(key);
    if(held.has('status'))held.add('completed_at');
   }
   const authoritative=!linkedExchange&&process.env.BITRIX_INBOUND_AUTHORITATIVE==='true';
@@ -360,14 +367,20 @@ export async function tickInboundTasks(request:BitrixRequest,id?:string){
   if(!acquired)return null;
   const item=(await pool.query<QueueRow>(`SELECT resource,external_id,generation,delete_hint FROM bitrix_refresh_queue
    WHERE portal=$1 AND resource=ANY($2) AND state IN ('pending','failed') AND generation>done_generation
-   AND (retry_at IS NULL OR retry_at<=now()) AND ($3::text IS NULL OR external_id=$3)
-   ORDER BY (resource=ANY($4)),updated_at,external_id LIMIT 1`,[portal,[taskResource,newTaskResource,commentsResource,resultsResource,deadlineHistoryResource,deadlineCommentsResource],id??null,[commentsResource,resultsResource,deadlineHistoryResource,deadlineCommentsResource]])).rows[0];
+   AND (retry_at IS NULL OR retry_at<=now()) AND ($3::text IS NULL OR external_id=$3 OR resource=$6 AND split_part(external_id,':',1)=$3)
+   ORDER BY CASE WHEN resource=ANY($4) THEN 0 WHEN resource=ANY($5) THEN 1 ELSE 2 END,updated_at,external_id LIMIT 1`,[portal,
+   [taskResource,newTaskResource,commentsResource,resultsResource,deadlineHistoryResource,deadlineCommentsResource,checklistResource,resultSettingResource,preferencesResource,taskFileResource],
+   id??null,[taskResource,newTaskResource],[commentsResource,resultsResource,deadlineHistoryResource,deadlineCommentsResource],taskFileResource])).rows[0];
   if(!item)return null;
   const args=[portal,item.resource,item.external_id,item.generation];
   try{
    const result=item.resource===deadlineCommentsResource?await refreshPastDeadlineComments(request,item.external_id):
     item.resource===deadlineHistoryResource?await refreshDeadlineHistory(request,item.external_id):
     item.resource===resultsResource?await refreshBitrixResults(request,item.external_id):
+    item.resource===checklistResource?await refreshBitrixChecklist(request,item.external_id):
+    item.resource===resultSettingResource?await refreshBitrixResultSetting(request,item.external_id):
+    item.resource===preferencesResource?await refreshBitrixPreferences(request,item.external_id):
+    item.resource===taskFileResource?await refreshTaskBitrixFile(request,item.external_id):
     item.resource===commentsResource?await refreshComments(request,item.external_id):await refreshTask(request,item);
    const ignored='ignored' in result?result.ignored:null;
    await pool.query(`UPDATE bitrix_refresh_queue SET done_generation=$4,state=CASE WHEN generation=$4 THEN $5 ELSE 'pending' END,

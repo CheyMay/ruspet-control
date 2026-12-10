@@ -334,7 +334,8 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
   if(!claimed)continue;
   try{
    const path=notice.kind==='director-approvals'?'/?view=approvals&batch='+notice.batchId:notice.kind==='approval-batch-ready'?'/?view=approvals':
-    notice.kind==='morning-report'?'/?view=reports&report='+notice.reportId:notice.kind==='weekly-deadline-watch'?'/?view=approvals&weekly='+notice.week:'/?view=tasks&scope=team&filter=overdue';
+    notice.kind==='morning-report'?'/?view=reports&report='+notice.reportId:notice.kind==='weekly-deadline-watch'?'/?view=approvals&weekly='+notice.week:
+    notice.kind==='plan-review'?'/?view=calendar&plan=today':'/?view=tasks&scope=team&filter=overdue';
    const workdayButtons=workdayReports(notice).map(report=>[button(report.label,'reports',{id:report.id,filter:report.view})]);
    const actions=notice.kind==='client-requests'?[[button('Новых просьб нет','client_requests',{target:notice.day,values:{answer:'no'}}),
     button('Есть просьбы','client_requests',{target:notice.day,values:{answer:'yes'}})]]:notice.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:notice.batchId})]]:

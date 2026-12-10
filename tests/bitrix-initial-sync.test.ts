@@ -514,6 +514,11 @@ test('Bitrix task control follows incoming events and direct completion cannot a
   deadline:'2026-11-02T10:00:00.000Z',taskControl:'Y'};
  const writes:BitrixMethod[]=[];
  const rest:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any):Promise<T>=>{
+  if(method==='tasks.task.result.add'){
+   assert.equal(String(params.fields.taskId),id);
+   writes.push(method);
+   return {item:{id:99,taskId:id}} as T;
+  }
   assert.equal(String(params.taskId),id);
   if(method==='tasks.task.get'){
    assert(params.select.includes('TASK_CONTROL'));
@@ -565,7 +570,7 @@ test('Bitrix task control follows incoming events and direct completion cannot a
   remote.TASK_CONTROL='N';
   await live.recoverOperation(rest,op.event_id,'retry');
   await live.tickLiveSync(rest,{taskIds:[id],poll:false});
-  assert.deepEqual(writes,['tasks.task.complete']);
+  assert.deepEqual(writes,['tasks.task.result.add','tasks.task.complete']);
   assert.equal(remote.status,'5');
  }finally{
   await db.pool.query('UPDATE bitrix_live_config SET enabled=$1,sync_linked_tasks=$2 WHERE id=1',[state.enabled,state.sync_linked_tasks]);

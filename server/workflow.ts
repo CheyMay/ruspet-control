@@ -18,6 +18,7 @@ import {pool,transaction,type Db} from './db.js';
 import {assert,canRequest,canSee,canManage,globalAccess} from './domain.js';
 import {branchCovers,unassignedBranch} from '../shared/branches.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
+import {attachResultFiles} from './task-result-files.js';
 import {config,decideCore,event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {assignmentWorkload,checkAssignmentPlanDeadline,checkPersonalPlanDay,requireTaskAcceptance,suggestWorkDay} from './personal-calendar.js';
 import {getCompany} from './okb.js';
@@ -107,6 +108,12 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  if(input.acceptanceRequired!=null&&!delegated){
   await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
   task.acceptance_required=input.acceptanceRequired;
+ }
+ const requirement=input.resultRequirementOverride??delegated?.result_requirement_override??copy?.result_requirement_override;
+ if(requirement!=null){
+  await db.query('UPDATE tasks SET result_requirement_override=$2,result_required=$2 WHERE id=$1',[id,requirement]);
+  task.result_requirement_override=requirement;
+  task.result_required=requirement;
  }
  const message=delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
  await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,1)',[id,JSON.stringify(task)]);await refreshTaskFindings(db,task,u);
@@ -226,6 +233,8 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
  assert(before&&canSee(u,before),404,'Задача недоступна.');assert(reason?.trim().length>=5&&reason.length<=4000,400,'Укажите причину изменения, минимум 5 символов.');assert(before.status==='active',409,'Редактировать можно только задачу в работе.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  const editPermissionId=await useTaskEditPermission(db,u,before);
+ if(input.resultRequirementOverride!==undefined&&input.resultRequirementOverride!==(before.result_requirement_override??null))
+  assert(u.role==='admin'||isWorkingUser(u,before.creator_id),403,'Обязательность результата меняет постановщик или администратор.');
  if(input.acceptanceRequired!==undefined&&input.acceptanceRequired!==(before.acceptance_required??null)){
   assert(canConfigureTaskReviewers(u,before),403,'Приёмку настраивает постановщик или администратор.');
   assert(before.status==='active',409,'Настройка приёмки доступна для задачи в работе.');
@@ -238,6 +247,7 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
   if(end)checkAssignmentPlanDeadline(end,before.deadline);
  }
  const owner=await validateTaskAssignment(db,u,input,id,before.assignee_id,before.creator_id);
+ assert(owner.id!==before.completion_reviewer_id,422,'Назначьте другого принимающего перед передачей задачи этому сотруднику.');
  const companyId=input.companyId===undefined?before.company_id??null:input.companyId;
  if(companyId!==(before.company_id??null)){
   if(companyId)await getCompany(u,companyId);
@@ -248,6 +258,13 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  if(input.acceptanceRequired!==undefined){
   await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
   after.acceptance_required=input.acceptanceRequired;
+ }
+ const resultOverride=input.resultRequirementOverride===undefined?before.result_requirement_override??null:input.resultRequirementOverride;
+ if(resultOverride!==null||before.result_requirement_override!=null){
+  const resolved=resultOverride??resultRequiredByCode(after.title)??input.resultRequired??after.result_required??true;
+  await db.query('UPDATE tasks SET result_requirement_override=$2,result_required=$3 WHERE id=$1',[id,resultOverride,resolved]);
+  after.result_requirement_override=resultOverride;
+  after.result_required=resolved;
  }
  await provider.applyApprovedChange(db,after,before.version);
  await keepTaskApprovals(db,before,after,editedApprovalFields(before,after),'ruspet',u.id);
@@ -293,18 +310,22 @@ export async function queueResultApproval(db:Db,task:Task,requesterId:string,res
  await queueDeadlineHistories(db,[task.id]);
  if(route[0].userId!==requesterId)await notify(db,task.id,route[0].userId,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
 }
-async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number){return transaction(async db=>{
+async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number,fileIds:string[]=[]){return transaction(async db=>{
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;assert(before&&canSee(u,before),404,'Задача недоступна.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  if(action==='submit'||action==='complete')await requireTaskAcceptance(u,before,db);
  if(action==='submit'){
   assert(canRequest(u,before),403,'Нет права сдавать задачу.');
   assert(before.status==='active',409,'Задача уже передана или завершена.');
   assert(!bitrixAllowsDirectCompletion(before),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
+  if(before.creator_id===before.assignee_id&&before.acceptance_required===true)
+   assert(before.completion_reviewer_id||before.completion_reviewers?.length,409,'Назначьте другого принимающего в согласованиях задачи.');
  }
  else if(action==='complete')assert(canComplete(u,before,approvalScope(await approvalHierarchy(db,true))),403,'Завершите свою задачу или примите результат на приёмке.');
  else assert(before.status==='review',409,'Задача не ожидает приёмки.');
  if(action==='return')assert(comment.trim().length>=5,400,'Укажите причину возврата, минимум 5 символов.');
- if((action==='submit'||action==='complete')&&taskRequiresResult(before))assert(comment.trim().length>=5,400,'Укажите результат, минимум 5 символов.');
+ assert(!fileIds.length||action==='submit'||action==='complete',400,'Добавляйте файлы при сдаче результата или закрытии задачи.');
+ if((action==='submit'||action==='complete')&&taskRequiresResult(before))
+  assert(comment.trim().length>=5||fileIds.length,400,'Укажите результат (минимум 5 символов) или приложите файл.');
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' AND canceled_at IS NULL FOR UPDATE",[id])).rows[0];
  if(pending?.type==='completion'&&activeTaskApproval(before,pending)&&(action==='accept'||action==='return')){
   const decision=await decideCore(u,pending.id,{decision:action==='accept'?'approve':'reject',comment,
@@ -319,20 +340,27 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  const status=action==='submit'?'review':completing?'completed':'active';
  const after=(await db.query("UPDATE tasks SET status=$2,completed_at=CASE WHEN $2='completed' THEN now() ELSE NULL END,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[id,status])).rows[0];
  await provider.applyApprovedChange(db,after,before.version);
- if(action==='submit')await db.query("INSERT INTO task_submissions(id,task_id,round,result,author_id,state) SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,'review' FROM task_submissions WHERE task_id=$2",[randomUUID(),id,comment,u.id]);
+ let files:{id:string;name:string}[]=[];
+ if(action==='submit'||action==='complete'&&(comment.trim()||fileIds.length)){
+  const submissionId=randomUUID();
+  await db.query(`INSERT INTO task_submissions(id,task_id,round,result,author_id,state,decided_at)
+   SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,$5,CASE WHEN $5='accepted' THEN clock_timestamp() END FROM task_submissions WHERE task_id=$2`,
+   [submissionId,id,comment,u.id,completing?'accepted':'review']);
+  files=await attachResultFiles(db,u,id,submissionId,fileIds);
+ }
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
  const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:isWorkingUser(u,before.creator_id)?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
  const extras=after.completion_reviewers??[];
  const requester=[before.creator_id,before.assignee_id].find(id=>isWorkingUser(u,id))??u.id;
- const route=action==='submit'&&(extras.length||await approvalHierarchy(db,true))?
+ const route=action==='submit'&&(extras.length||after.completion_reviewer_id||after.acceptance_required===true||await approvalHierarchy(db,true))?
   appendTaskReviewers(completionApprovalRoute(after),extras,requester):[];
- if(action==='submit'&&extras.length){
+ if(action==='submit'&&(extras.length||after.completion_reviewer_id)){
   assert(route.length,422,'Выберите другого согласующего для этой задачи.');
   await validateAdditionalReviewers(db,after,extras,route);
  }
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],
-  {before,after,comment,...(route.length?{waitingForApproval:true}:{})});
+  {before,after,comment,files,...(route.length?{waitingForApproval:true}:{})});
  await refreshTaskFindings(db,after,u);
  if(completing)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
  if(route.length)await queueResultApproval(db,after,u.id,comment,route);

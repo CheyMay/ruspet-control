@@ -7,6 +7,11 @@
 .task-card .drawer-top { gap:8px; padding:11px 26px; border-bottom:0; }
 .task-card .task-card-identity,.task-card .task-card-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:7px; min-width:0; }
 .task-card .task-card-identity .task-id-copy>button { font-size:15px; font-weight:650; }
+.bitrix-task-details .task-card-fields dd { overflow-wrap:anywhere; }
+.bitrix-detail-references,.bitrix-detail-checklist { list-style:none; margin:0; padding:0; }
+.bitrix-detail-checklist li { margin-block:5px; overflow-wrap:anywhere; }
+.bitrix-detail-checklist li small { color:var(--theme-muted); }
+.bitrix-task-details .task-card-section > section { margin-block:12px; }
 .task-card-toolbar .button,.task-card-toolbar .icon-button { min-height:40px; }
 .task-card-toolbar .icon-button { min-width:40px; }
 .task-card-more { position:relative; }

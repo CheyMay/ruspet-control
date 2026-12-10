@@ -19,6 +19,9 @@ const labels={answer:'Ответить',decision:'К согласованию',r
 const kinds={all:'Любой шаг',execution:'Работа по задаче',assignment:'Ознакомление с задачей',decision:'Согласование',
  review:'Приёмка результата',answer:'Объяснение',clarification:'Уточнение',delegation_clarification:'Уточнение постановки',edit_permission:'Редактирование',rework:'Доработка'};
 type Filter='all'|WorkBucket;
+type QuickBucket='assignment'|'deadlines'|'review'|'decision'|'rework';
+const quickLabels:Record<QuickBucket,string>={assignment:'Ознакомиться',deadlines:'Срок сегодня и просрочки',
+ review:'Принять результат',decision:'Согласовать перенос',rework:'Исправить результат'};
 type Props={data:Bootstrap;open:(id:string,tab?:string)=>Promise<void>;complete?:(task:Task)=>void;
  deadline?:(task:Task)=>void;accept?:(task:Task,approval?:Approval)=>void;approve?:(task:Task,approval:Approval,forward?:boolean)=>void;
  busy?:boolean;initial?:Filter;queue?:ReturnType<typeof workQueue>};
@@ -26,6 +29,7 @@ type Props={data:Bootstrap;open:(id:string,tab?:string)=>Promise<void>;complete?
 export function ActionWorkspace({data,open,complete,deadline:moveDeadline,accept,approve,busy=false,initial='all',queue:personal}:Props){
  const [scope,setScope]=useState<WorkScope>('mine'),[bucket,setBucket]=useState<Filter>(initial);
  const [query,setQuery]=useState(''),[kind,setKind]=useState('all'),[owner,setOwner]=useState('all');
+ const [quickMode,setQuickMode]=useState(false),[quickBucket,setQuickBucket]=useState<QuickBucket>('assignment'),[skip,setSkip]=useState(0);
  const [dateField,setDateField]=useState<'deadline'|'since'>('deadline'),[from,setFrom]=useState(''),[to,setTo]=useState('');
  useEffect(()=>{setBucket(initial);},[initial]);
  const [limits,setLimits]=useState<Partial<Record<WorkBucket,number>>>({});
@@ -42,6 +46,15 @@ export function ActionWorkspace({data,open,complete,deadline:moveDeadline,accept
    matchesFilter([t.title,t.id,name(t.assignee_id),name(t.creator_id),name(row.ownerId)].join(' '),query.replace(/#/g,''));
  };
  const displayed=Object.fromEntries(buckets.map(key=>[key,queue[key].filter(matches)])) as typeof queue;
+ const ownNext=displayed.next.filter(task=>task.ownerId===data.user.id);
+ const queueByStep:Record<QuickBucket,WorkTask[]>={
+  assignment:ownNext.filter(task=>task.needsAcceptance),
+  deadlines:[...displayed.overdue,...displayed.today].filter(item=>item.ownerId===data.user.id),
+  review:ownNext.filter(item=>item.action?.kind==='review'||quickWorkActions(data,item).approval?.type==='completion'),
+  decision:ownNext.filter(item=>quickWorkActions(data,item).approval?.type==='deadline'),
+  rework:ownNext.filter(item=>item.action?.kind==='rework'),
+ };
+ const quickRows=queueByStep[quickBucket],quickCurrent=quickRows.length?quickRows[skip%quickRows.length]:undefined;
  const chosen:readonly WorkBucket[]=bucket==='all'?buckets:[bucket];
  const total=buckets.reduce((count,key)=>count+displayed[key].length,0);
  const active=bucket==='all'?total:displayed[bucket].length;
@@ -83,6 +96,17 @@ export function ActionWorkspace({data,open,complete,deadline:moveDeadline,accept
   </article>;
  }
  return <div className="work-queue">
+  <div className="calendar-actions" role="group" aria-label="Режим обработки задач">
+   <button type="button" className={!quickMode?'button primary':'button secondary'} aria-pressed={!quickMode} onClick={()=>setQuickMode(false)}>Списки задач</button>
+   <button type="button" className={quickMode?'button primary':'button secondary'} aria-pressed={quickMode} onClick={()=>{clear();setScope('mine');setQuickMode(true);setSkip(0);}}>Быстрая обработка</button>
+  </div>
+  {quickMode?<section className="panel work-group" aria-label="Быстрая обработка по одной задаче">
+   <div className="calendar-actions" role="group" aria-label="Тип действия">{(Object.keys(quickLabels) as QuickBucket[]).map(key=>
+    <button type="button" className={quickBucket===key?'button primary':'button secondary'} key={key} aria-pressed={key===quickBucket}
+     onClick={()=>{setQuickBucket(key);setSkip(0);}}>{quickLabels[key]} · {queueByStep[key].length}</button>)}</div>
+   {quickCurrent?<>{row(quickCurrent)}{quickRows.length>1&&<button type="button" className="button secondary" onClick={()=>setSkip(index=>index+1)}>Следующая задача</button>}</>:
+    <p className="muted">В этой очереди задач нет.</p>}
+  </section>:<>
   <div className="work-toolbar">
    {data.salesTeams?<TeamScopeSwitch value={scope} base={{id:'mine',label:'Мои'}} onChange={changeScope}/>:
    data.user.role!=='employee'&&<div className="task-role-switch" role="group" aria-label="Область задач">
@@ -128,5 +152,6 @@ export function ActionWorkspace({data,open,complete,deadline:moveDeadline,accept
     {tasks.length>limit&&<button type="button" className="text-button work-more" onClick={()=>setLimits(previous=>({...previous,[key]:limit+12}))}>Показать ещё · {Math.min(tasks.length-limit,12)}</button>}
    </section>;
   })}
+  </>}
  </div>;
 }

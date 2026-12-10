@@ -93,7 +93,8 @@ const readyAcceptancePush=`(o.task_notice->>'acceptanceOnly' IS DISTINCT FROM 't
  WHERE (o.task_notice->'assignmentIds') ? a.id::text AND a.withdrawn_at IS NULL AND ${hasPendingTaskAcceptance}
 ))`;
 
-type PushRow={acceptance:boolean;approval:boolean;id:string;endpoint:string;p256dh:string;auth:string;staff_review:boolean;personal_plan:boolean;management_notice:ManagementNotice|null;task_notice:{hasDeadlines:boolean;hasAssignments:boolean}|null};
+type PushRow={acceptance:boolean;approval:boolean;id:string;endpoint:string;p256dh:string;auth:string;staff_review:boolean;personal_plan:boolean;
+ fixed_plan:boolean;management_notice:ManagementNotice|null;task_notice:{hasDeadlines:boolean;hasAssignments:boolean}|null};
 export async function deliverWebPush(now=new Date()){
  const config=vapidKeys();
  if(!config)return;
@@ -101,7 +102,7 @@ export async function deliverWebPush(now=new Date()){
    'hasAssignments',COALESCE((o.task_notice->>'hasAssignments')::boolean,false) AND ${topicOn('push','assignments')},
    'hasDeadlines',COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')}) END task_notice,
    o.management_notice,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
-  o.personal_plan_alert_id IS NOT NULL AS personal_plan,(${approvalNoticeKind}) AS approval,
+  o.personal_plan_alert_id IS NOT NULL AS personal_plan,o.dedupe_key LIKE 'fixed-plan-notice:%' AS fixed_plan,(${approvalNoticeKind}) AS approval,
   (o.task_notice->>'acceptanceOnly'='true') AS acceptance
   FROM outbox o JOIN web_push_subscriptions s ON s.user_id=o.recipient_id AND o.created_at>=s.created_at
   JOIN sessions live ON live.token_hash=s.session_hash AND live.expires_at>now()
@@ -131,10 +132,16 @@ export async function deliverWebPush(now=new Date()){
   if(!claim.rowCount)continue;
   try{
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
-   const body=row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?'Проверьте согласования и приёмку.':row.personal_plan?'На сегодня запланирована задача.':row.management_notice?'Поступило рабочее уведомление.':row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
+   const body=row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?'Проверьте согласования и приёмку.':
+    row.fixed_plan?'Фиксированная задача. Проверьте согласованное время.':row.personal_plan?'На сегодня запланирована задача.':
+    row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
+    row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':
+    hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
    await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},
-    JSON.stringify({body,tag:row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.personal_plan?'ruspet-personal-plan':row.management_notice?'ruspet-management':row.staff_review?'ruspet-staff-review':hasAssignments?'ruspet-assignments':'ruspet-deadlines'}),
-    {vapidDetails:config,TTL:600,urgency:'normal',timeout:6000});
+    JSON.stringify({body,tag:row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.fixed_plan?'ruspet-fixed-time':
+     row.personal_plan?'ruspet-personal-plan':row.management_notice?.kind==='plan-review'?'ruspet-plan-review':
+     row.management_notice?'ruspet-management':row.staff_review?'ruspet-staff-review':hasAssignments?'ruspet-assignments':'ruspet-deadlines'}),
+    {vapidDetails:config,TTL:600,urgency:row.fixed_plan?'high':'normal',timeout:6000});
    await pool.query("UPDATE web_push_deliveries SET state='sent' WHERE notification_id=$1 AND endpoint=$2",[row.id,row.endpoint]);
   }catch(error){
    const code=(error as {statusCode?:number}).statusCode;

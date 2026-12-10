@@ -22,6 +22,7 @@ import {CompanyReference} from './TaskComposeTools.js';
 import type {ProcessDraft} from './WorkDesign.js';
 import {BitrixActivity} from './BitrixActivity.js';
 import {TaskDiscussion,TaskResults} from './TaskDiscussion.js';
+import {BitrixTaskData} from './BitrixTaskDetails.js';
 import {EmployeeFilter,SearchFilter} from './SearchFilter.js';
 import {AccessDirectory,SystemHealth,moscowTimestamp} from './SystemHealth.js';
 import {AccountSettings} from './AccountSettings.js';
@@ -45,6 +46,7 @@ import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {OwnerPanel} from './OwnerPanel.js';
 import {OwnerPet} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
+import {PlanningQueue} from './PlanningQueue.js';
 import {ImportantNotices,NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {syncDeviceNotifications} from './DeviceNotifications.js';
 import {playNotificationSound,unlockNotificationSound} from './NotificationSound.js';
@@ -153,7 +155,7 @@ export function App(){
   setError('');setCompletionMode(mode??(canComplete(data.user,task,data.approvalScope)?'complete':'submit'));
   setCompletionApproval(approval??null);setCompletingTask(task);
  }
- const [boardMove,setBoardMove]=useState<{id:string;deadline?:string}|null>(null);
+ const [boardMove,setBoardMove]=useState<{id:string;deadline?:string;plannedDay?:string}|null>(null);
  const [okbCompany,setOkbCompany]=useState<string|null>(null);
  const refreshGeneration=useRef(0),detailGeneration=useRef(0),toastTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const taskOpener=useRef<HTMLElement|null>(null),drawerClose=useRef<HTMLButtonElement>(null);
@@ -595,7 +597,7 @@ export function App(){
   return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
    {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
-    openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):openCommandPage(area)}/>}
+    openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
    {commandPanel}</TaskNumbers>;
  }
  const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
@@ -623,7 +625,7 @@ export function App(){
   filter==='all'&&!groupFilter&&!workDay&&!search.trim()&&!fromDate&&!toDate&&branch==='all'&&priceFilter==='all');
  const pending=data.approvals.filter(a=>{const task=taskIndex.get(a.task_id);return !!task&&activeTaskApproval(task,a);});
  const pendingTasks=new Set(pending.map(a=>a.task_id));
- const boardMoveTask=boardMove&&taskIndex.get(boardMove.id);
+ const boardMoveTask=boardMove&&(taskIndex.get(boardMove.id)??(detail?.task.id===boardMove.id?detail.task:undefined));
  const canMoveBoardTask=(task:Task)=>!viewingEmployee&&!task.workspace_read_only&&!busy&&task.status==='active'&&!pendingTasks.has(task.id)&&allowedRequest(data.user,task);
  function moveBoardTask(task:Task,deadline?:string){
   if(canMoveBoardTask(task)){setError('');setBoardMove({id:task.id,deadline});}
@@ -707,8 +709,16 @@ export function App(){
   {page==='bot'&&<BotConversation key={accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
   {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
    obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
-   openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):go(area)}/>}
+   openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):
+    area==='plan'?go('calendar',undefined,undefined,'all',true,{plan:'today'}):go(area)}/>}
   {page==='overview'&&!viewingEmployee&&<ImportantNotices items={data.notifications} open={openTask}/>}
+  {['overview','calendar','actions'].includes(page)&&!viewingEmployee&&<PlanningQueue key={data.user.id+':'+page}
+   refreshKey={data.serverTime} compact={page==='overview'} initial={page==='calendar'&&new URLSearchParams(location.search).get('plan')==='today'?'today':'unplanned'}
+   open={id=>void openTask(id)} changed={()=>void refresh()} deadline={(id,plannedDay)=>{
+    if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
+    setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T18:00'});
+    if(!taskIndex.has(id))void openTask(id,'info');
+   }}/>}
   {page==='overview'&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>go('actions',undefined,undefined,bucket)} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
    complete={viewingEmployee?undefined:task=>{beginCompletion(task);}} busy={busy}
    team={canOpenTeamTasks?()=>go('tasks','all','team'):undefined}
@@ -859,6 +869,7 @@ export function App(){
       <div><dt>Крайний срок</dt><dd className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</dd></div>
       <div><dt>Исполнитель</dt><dd>{userById(detail.task.assignee_id)?.name??detail.participants?.find(person=>person.id===detail.task.assignee_id)?.name??'—'}</dd></div>
       <div><dt>Постановщик</dt><dd>{userById(detail.task.creator_id)?.name??detail.participants?.find(person=>person.id===detail.task.creator_id)?.name??'—'}</dd></div>
+      {!!detail.approvalObservers?.length&&<div><dt>Наблюдатели</dt><dd>{detail.approvalObservers.map(person=>person.name).join(', ')}</dd></div>}
       <div><dt>Цена</dt><dd>{formatPrice(detail.task)}</dd><small>{priceLabels[priceBand(detail.task)]}</small></div>
      </dl>
      <div className="task-card-overview">
@@ -881,8 +892,12 @@ export function App(){
       editable={!cardReadOnly&&detail.task.status==='active'&&(data.user.role==='admin'||isWorkingUser(data.user,detail.task.creator_id))}/>
      {!cardReadOnly&&detail.personalPlan&&(detail.task.status==='active'||detail.personalPlan.plannedDay)&&<div data-task-section="plan" tabIndex={-1}>
       <PersonalTaskPlan key={detail.task.id+':'+detail.personalPlan.epoch} task={detail.task} plan={detail.personalPlan} busy={busy} error={error} act={act}
-       deadlineAction={cardApproval?{label:'К согласованию',run:()=>showTaskSection('approvals')}:cardCanMove?{label:'Предложить новый срок',run:()=>setRequestType('deadline')}:undefined}/>
+       deadlineAction={cardApproval?{label:'К согласованию',run:()=>showTaskSection('approvals')}:cardCanMove?{label:'Предложить новый срок',run:plannedDay=>{
+        if(plannedDay){setError('');setBoardMove({id:detail.task.id,plannedDay,deadline:plannedDay+'T18:00'});}
+        else setRequestType('deadline');
+       }}:undefined}/>
      </div>}
+     {detail.bitrixLinked&&!cardReadOnly&&<BitrixTaskData key={detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
      <TaskCardDisclosure section="links" label="Связи, поручения и напоминания">
        <div className="task-card-links">
      {!cardReadOnly&&detail.task.company_id&&canUseOkb(data.user)&&<CompanyReference key={detail.task.company_id} id={detail.task.company_id} open={id=>{go('okb');setOkbCompany(id);}}/>}
@@ -998,17 +1013,18 @@ export function App(){
     </div>}
     </>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
   {requestType&&detail&&<RequestModal type={requestType} task={detail.task} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');}}}/>}
-  {boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} min={data.rules.responseMinLength} busy={busy}
+  {boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} min={data.rules.responseMinLength} busy={busy}
    error={error} close={()=>{setBoardMove(null);setError('');}} submit={async body=>{
     if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
    }}/>}
   {commandPanel}
   {editor&&<TaskEditor key={editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)} availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error} save={async(path,body,method,message)=>{const saved=await act(path,body,method,message,editor.copyOf||editor.parent?id=>void openTask(id):undefined);if(saved)void refreshGroups().catch(()=>{});return saved;}} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
   {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
+   resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
    withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
-   close={()=>setCompletingTask(null)} save={comment=>completionMode==='accept'&&completionApproval?
+   close={()=>setCompletingTask(null)} save={(comment,fileIds)=>completionMode==='accept'&&completionApproval?
     act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
-    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,expectedVersion:completingTask.version},'POST',completionMode==='submit'?'Результат передан на приёмку':completionMode==='accept'?'Результат принят':'Задача завершена')}/>}
+    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,expectedVersion:completingTask.version},'POST',completionMode==='submit'?'Результат передан на приёмку':completionMode==='accept'?'Результат принят':'Задача завершена')}/>}
   {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
@@ -1196,14 +1212,14 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,taskDetail}: {
  </section>;
 }
 function ExplanationForm({min,busy,submit}: {min:number;busy:boolean;submit:(body:unknown)=>Promise<boolean>}){return <form className="explanation-form" onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);await submit({reason:f.get('reason'),progress:f.get('progress'),plan:f.get('plan')});}}><h3>Ответ по результатам проверки</h3><p>Каждое поле — минимум {min} символов. Это проверка полноты, содержание оценивает руководитель.</p>{[{id:'reason',label:'Что помешало выполнить задачу?'},{id:'progress',label:'Что уже сделано?'},{id:'plan',label:'Что будете делать дальше?'}].map(f=><label key={f.id}>{f.label}<textarea name={f.id} required minLength={min} maxLength={4000}/></label>)}<button disabled={busy} className="button primary">Сохранить объяснение</button></form>;}
-function RequestModal({type,task,initialDeadline,min,busy,error,close,submit}:{
- type:'deadline'|'completion';task:Task;initialDeadline?:string;min:number;busy:boolean;error:string;close:()=>void;submit:(body:unknown)=>Promise<void>;
+function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close,submit}:{
+ type:'deadline'|'completion';task:Task;initialDeadline?:string;plannedDay?:string;min:number;busy:boolean;error:string;close:()=>void;submit:(body:unknown)=>Promise<void>;
 }){
  return <div className="modal-backdrop"><form className="modal task-action-dialog" role="dialog" aria-modal="true" aria-label="Новый запрос" onSubmit={event=>{
   event.preventDefault();
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};
-  void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change});
+  void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change,...(plannedDay?{plannedDay}:{})});
  }}>
   <div className="panel-heading"><h2>{type==='deadline'?'Запросить перенос срока':'Запросить закрытие'}</h2>
    <button type="button" className="icon-button" aria-label="Закрыть запрос" onClick={close} disabled={busy}><X size={20}/></button>
@@ -1212,7 +1228,8 @@ function RequestModal({type,task,initialDeadline,min,busy,error,close,submit}:{
   {error&&<div className="alert error" role="alert">{error}</div>}
   {type==='deadline'&&<>
    <p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>
-   <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||'18:00'} required/></label></div>
+   {plannedDay&&<p>Запрошенный день работы · {plannedDay.split('-').reverse().join('.')}</p>}
+   <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||'18:00'} required/></label></div>
   </>}
   <label>Причина запроса<textarea autoFocus={type==='completion'} name="reason" required minLength={min} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
   {type==='completion'?<label>Результат выполненной работы<textarea name="plan" required={taskRequiresResult(task)} minLength={taskRequiresResult(task)?min:undefined} maxLength={4000}/></label>:

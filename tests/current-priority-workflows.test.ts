@@ -1,6 +1,6 @@
 import {before,after,test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {businessDay} from '../shared/queues.js';
@@ -59,7 +59,7 @@ test('per-task approvers for deadlines are snapshotted and completion waits for 
  const {id}=await workflow.createTask(director,input(worker.id));
  await setTaskReviewers(director,id,{revision:0,deadline:[head.id],completion:[admin.id]});
  assert.deepEqual((await service.detail(director,id)).reviewerSettings?.completion,[admin.id]);
- assert.equal((await service.detail(worker,id)).reviewerSettings,null);
+ assert.equal((await service.detail(worker,id)).reviewerSettings?.canReplace,false);
  const next=new Date(Date.now()+5*86400000).toISOString();
  const change=await service.requestApproval(director,id,{type:'deadline',reason:'Клиент согласовал новую дату выполнения',proposedDeadline:next,expectedVersion:1});
  assert.equal(change.applied,undefined);
@@ -80,6 +80,69 @@ test('per-task approvers for deadlines are snapshotted and completion waits for 
  await assert.rejects(service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0}),/этап/);
  await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
  assert.equal((await task(id)).status,'completed');
+});
+
+test('workday queues separate missed plans and a date from the transfer form is applied only after approval',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const at=(offset:number)=>new Date(Date.now()+offset*86400000).toISOString();
+ const day=(offset:number)=>businessDay(at(offset));
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline:at(2)});
+ assert((await calendar.personalPlanningQueues(worker)).unplanned.some(row=>row.id===id));
+ const first=await calendar.taskPersonalPlan(worker,await task(id));
+ assert(first);
+ await calendar.saveTaskPlan(worker,id,{accept:first.needsAcceptance,epoch:first.epoch,revision:first.revision,plannedDay:day(0)});
+ await db.pool.query("UPDATE personal_task_plans SET planned_at=$2 WHERE task_id=$1",[id,at(-1)]);
+ assert((await calendar.personalPlanningQueues(worker)).overdue.some(row=>row.id===id));
+ const before=await task(id);
+ const approval=await service.requestApproval(worker,id,{type:'deadline',reason:'Нужно запланировать дополнительный день',
+  plannedDay:day(4),proposedDeadline:at(5),expectedVersion:before.version});
+ assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.plannedDay,day(-1));
+ await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
+ assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.plannedDay,day(4));
+ assert(!(await calendar.personalPlanningQueues(worker)).overdue.some(row=>row.id===id));
+ const moved=await calendar.bulkPlanTasks(worker,{ids:[id],plannedDay:day(0),reschedule:true});
+ assert.equal(moved[0].plannedDay,day(0));
+ await calendar.notifyEveningPlan(new Date());
+ await calendar.notifyEveningPlan(new Date());
+ assert.equal((await db.pool.query(`SELECT count(*)::int AS n FROM outbox
+  WHERE recipient_id=$1 AND management_notice->>'kind'='plan-review'`,[worker.id])).rows[0].n,1);
+});
+
+test('a required file can be the result of direct completion and only task participants can download it',async()=>{
+ const files=await import('../server/task-result-files.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РЗМ* Подготовить файл',resultRequirementOverride:true,acceptanceRequired:false});
+ await plan(worker,id);
+ const fileId=randomUUID();
+ await assert.rejects(files.uploadResultFile(other,id,fileId,'fixture.txt',Buffer.from('fixture')),{status:404});
+ await files.uploadResultFile(worker,id,fileId,'fixture.txt',Buffer.from('fixture'));
+ await assert.rejects(files.readResultFile(director,id,fileId),{status:404});
+ const done=await workflow.reviewTask(worker,id,'complete','',(await task(id)).version,[fileId]);
+ assert.equal(done.state,'completed');
+ const submission=(await service.detail(director,id)).submissions[0];
+ assert.deepEqual(submission.files,[{id:fileId,name:'fixture.txt'}]);
+ assert.equal((await files.readResultFile(director,id,fileId)).content.toString(),'fixture');
+ await assert.rejects(files.readResultFile(other,id,fileId),{status:404});
+});
+
+test('an executor appends a live approval step and the manager replaces a pending step with the old reviewer observing',async()=>{
+ const {replaceCurrentReviewer}=await import('../server/task-reviewers.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),acceptanceRequired:true});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Работа готова к проверке',(await task(id)).version);
+ const approval=(await service.detail(director,id)).approvals.find(item=>item.state==='pending')!;
+ await replaceCurrentReviewer(worker,approval.id,{action:'append',userId:head.id,reason:'Нужна дополнительная проверка',
+  revision:approval.action_revision,step:0});
+ const after=(await service.detail(director,id)).approvals.find(item=>item.id===approval.id)!;
+ assert.deepEqual(after.route.map(item=>item.userId),[director.id,head.id]);
+ assert.equal((await replaceCurrentReviewer(worker,approval.id,{action:'replace',userId:admin.id,reason:'Просьба заменить согласующего',
+  revision:after.action_revision,step:0})).requested,true);
+ await replaceCurrentReviewer(director,approval.id,{action:'replace',targetStep:1,userId:admin.id,reason:'Передали проверку другому руководителю',
+  revision:after.action_revision,step:0});
+ const current=await service.detail(director,id);
+ assert(current.approvalObservers.some(observer=>observer.id===head.id));
+ const replaced=current.approvals.find(item=>item.id===approval.id)!;
+ assert.deepEqual(replaced.route.map(item=>item.userId),[director.id,admin.id]);
+ await assert.rejects(service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0,expectedRevision:after.action_revision}),{status:409});
 });
 
 test('a fixed slot prevents overlap and deadline changes, with reminders retracted on release',async()=>{

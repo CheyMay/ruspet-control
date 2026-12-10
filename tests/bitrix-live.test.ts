@@ -2,7 +2,7 @@ import {before,after,mock,test} from 'node:test';
 import fsPromises from 'node:fs/promises';
 import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
 import pg from 'pg';
 import type {Server} from 'node:http';
@@ -14,6 +14,8 @@ const database='ruspet_live_test_'+randomBytes(6).toString('hex'),savedWrite=pro
 const deadlineInDays=(days:number)=>new Date(Date.now()+days*86_400_000).toISOString();
 const remote=new Map<string,Record<string,any>>(),calls:{method:BitrixMethod;body:any}[]=[];let lostComment=false;
 const messages=new Map<string,{id:number;date:string;author_id:number;text:string}[]>();let lostBeforeDelivery=false,lostCreation=false;
+const nativeResults=new Map<string,{id:number;taskId:string;text:string}[]>();
+let loseResultAck=false;
 const transport:BitrixRequest=async<T>(method:BitrixMethod,body:any,_observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3]):Promise<T>=>{
  calls.push({method,body});
  if(method==='tasks.task.getFields')return {fields:{TITLE:{title:'Название',type:'string'},UF_PRICE:{title:'Цена задачи',type:'double'},UF_NOTES:{title:'Дополнительные сведения',type:'string'}}} as T;
@@ -27,12 +29,31 @@ const transport:BitrixRequest=async<T>(method:BitrixMethod,body:any,_observe?:Pa
   if(lostCreation)throw new(await import('../server/bitrix-rest.js')).BitrixError('Нет подтверждения создания','uncertain');
   return {task:{id}} as T;
  }
- if(method==='tasks.task.list')return {tasks:[...remote.values()].filter(row=>row.title===body.filter.TITLE)} as T;
- const task=remote.get(String(body.taskId||body.TASKID||body.fields?.taskId));assert(task,'fixture task exists');
- if(method==='tasks.task.get')return {task:{...task}} as T;
+ if(method==='tasks.task.list')return {tasks:[...remote.values()].filter(row=>body.filter.ID?
+  row.id===String(body.filter.ID):row.title===body.filter.TITLE)} as T;
+ if(method==='tasks.task.result.add'){
+  const taskId=String(body.fields.taskId),items=nativeResults.get(taskId)??[];
+  assert(remote.has(taskId));
+  const item={id:items.length+1,taskId,text:String(body.fields.text)};
+  items.push(item);nativeResults.set(taskId,items);
+  if(loseResultAck)throw new (await import('../server/bitrix-rest.js')).BitrixError('Подтверждение записи потеряно','uncertain');
+  return {item} as T;
+ }
+ if(method==='tasks.task.result.list')return (nativeResults.get(String(body.taskId))??[]) as T;
+ if(method==='disk.attachedObject.get'&&body.id==='77')return {ID:'77',MODULE_ID:'tasks',ENTITY_TYPE:'tasks_task',
+  ENTITY_ID:'9715',SIZE:4,NAME:'Фикстура.txt',DOWNLOAD_URL:'https://fixture.bitrix24.ru/fixture-download'} as T;
+ const task=remote.get(String(body.taskId||body.TASKID||body.fields?.taskId||body.id));assert(task,'fixture task exists');
+ if(method==='tasks.task.get'){
+  if(options?.rest3)return {task:{id:task.id,group:{id:12,name:'Проект фикстуры'},autocompleteSubTasks:true}} as T;
+  const {taskRequireResult:ignored,...base}=task;
+  return {task:base} as T;
+ }
+ if(method==='task.checklistitem.getlist')return [{ID:'81',TASK_ID:task.id,PARENT_ID:'0',TITLE:'Работы',IS_COMPLETE:'N'},
+  {ID:'82',TASK_ID:task.id,PARENT_ID:'81',TITLE:'Проверить',IS_COMPLETE:'Y',SORT_INDEX:'1'}] as T;
  if(method==='tasks.task.update'){
   const names={TITLE:'title',DESCRIPTION:'description',DEADLINE:'deadline',RESPONSIBLE_ID:'responsibleId',UF_PRICE:'ufPrice',TASK_CONTROL:'taskControl'};
   for(const [key,value] of Object.entries(body.fields))task[names[key as keyof typeof names]||key]=value;
+  if(body.fields.SE_PARAMETER)task.taskRequireResult=body.fields.SE_PARAMETER.find((item:{CODE:number})=>item.CODE===3)?.VALUE;
   return {task:{...task}} as T;
  }
  if(method==='tasks.task.complete'){task.status=task.taskControl==='Y'?'4':'5';return {task:{...task}} as T;}
@@ -284,6 +305,99 @@ test('a closure request mirrors Bitrix control and either side can accept or ret
  }
 });
 
+test('task details load on demand and a confirmed result requirement synchronizes both ways',async()=>{
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ const id='9715',task={id,chatId:id,title:'Сверка дополнительных полей',description:'Данные фикстуры',
+  status:'3',responsibleId:'202',createdBy:'201',createdDate:new Date().toISOString(),taskControl:'Y',deadline:null,
+  taskRequireResult:'N',auditors:['203'],groupId:12,ufTaskWebdavFiles:['77'],allowChangeDeadline:'N'};
+ remote.set(id,task);
+ await db.pool.query("UPDATE bitrix_event_capture SET enabled=true,portal=$1,mode='online' WHERE id=1",[request.portal]);
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ const login=await fetch(base+'/api/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:director.id})});
+ const headers={Cookie:login.headers.get('set-cookie')!.split(';')[0]};
+ const {bitrixTaskDetails}=await import('../server/bitrix-task-details.js');
+ const {taskBitrixFile}=await import('../server/bitrix-task-files.js');
+ const root=await mkdtemp('/tmp/ruspet-bitrix-task-file-');
+ const {rows:[gate]}=await db.pool.query('SELECT portal,next_at FROM bitrix_rest_gate WHERE id=1');
+ const oldDirectory=process.env.BITRIX_TASK_DOWNLOAD_DIR;
+ process.env.BITRIX_TASK_DOWNLOAD_DIR=root;
+ try{
+  await queueRefresh(db.pool,request.portal,'task_inbound_new',id);
+  assert.equal((await tickInboundTasks(request,id))?.id,id);
+  assert.equal((await bitrixTaskDetails(director,id,true,true))?.checklist.state,'pending');
+  for(let i=0;i<3;i++)assert((await tickInboundTasks(request,id))?.result);
+  const details=await bitrixTaskDetails(director,id,true,true);
+  assert.deepEqual(details?.people,[{id:'203',role:'auditor',name:ivan.name}]);
+  assert.equal(details?.checklist.items[1].parentId,'81');
+  assert(details?.settings.some(item=>item.label==='Статус в Битрикс24'&&item.value==='Выполняется'));
+  assert(details?.settings.some(item=>item.value==='Проект фикстуры'));
+  assert(details?.settings.some(item=>item.label==='Автозавершение по подзадачам'&&item.value==='Да'));
+  const stored=(await service.detail(director,id)).task;
+  assert.equal(stored.result_required,false);
+  assert.equal(stored.status,'active');
+  await workflow.editTask(director,id,{title:task.title,description:task.description,assigneeId:anna.id,deadline:null,
+   plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null,resultRequired:true},stored.version,'Запись признака результата');
+  assert.equal((await live.tickLiveSync(request,{taskIds:[id],poll:false})).sent,1);
+  assert.equal(task.taskRequireResult,'Y');
+  const info=await fetch(base+'/api/tasks/'+id+'/bitrix-details?expanded=1',{headers});
+  assert.equal(info.status,200);
+  const file={source:'task' as const,owner:id,fileId:'77'};
+  await assert.rejects(taskBitrixFile(ivan,id,file,true,false),{status:404});
+  await assert.rejects(taskBitrixFile(director,id,{...file,fileId:'999'},true,false),{status:404});
+  await db.pool.query('UPDATE bitrix_rest_gate SET portal=$1,next_at=now() WHERE id=1',[request.portal]);
+  const binary=mock.method(globalThis,'fetch',async()=>new Response('mock'));
+  try{
+   assert.deepEqual(await taskBitrixFile(director,id,file,true,false),{state:'pending'});
+   for(let i=0;i<4;i++){const tick=await tickInboundTasks(request,id);if(tick?.resource==='task_inbound_file'){assert(tick.result);break;}}
+   const cached=await taskBitrixFile(director,id,file,true,true);
+   assert.equal(cached.state,'ready');
+   if(cached.state==='ready')assert.equal(await readFile(cached.path,'utf8'),'mock');
+   assert.equal(binary.mock.callCount(),1);
+  }finally{binary.mock.restore();}
+  const download=await fetch(base+'/api/tasks/'+id+'/bitrix-files/task/'+id+'/77?download=1',{headers});
+  assert.equal(download.status,200);
+  assert.match(download.headers.get('content-disposition')??'',/^attachment/);
+  assert.equal(await download.text(),'mock');
+ }finally{
+  if(oldDirectory===undefined)delete process.env.BITRIX_TASK_DOWNLOAD_DIR;else process.env.BITRIX_TASK_DOWNLOAD_DIR=oldDirectory;
+  await rm(root,{force:true,recursive:true});
+  await db.pool.query('UPDATE bitrix_rest_gate SET portal=$1,next_at=$2 WHERE id=1',[gate.portal,gate.next_at]);
+  await db.pool.query('UPDATE bitrix_event_capture SET enabled=false WHERE id=1');
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+ }
+});
+
+test('deadline requests become Bitrix results without changing status and a lost acknowledgement is recovered once',async()=>{
+ const task=await makeLinked('9716');
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ try{
+  const future=deadlineInDays(4);
+  const approval=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Клиент перенёс согласование документов',proposedDeadline:future,expectedVersion:task.version});
+  assert(approval.id);
+  loseResultAck=true;
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  loseResultAck=false;
+  const {rows:[op]}=await db.pool.query("SELECT event_id,state,phase FROM bitrix_operations WHERE task_id=$1 AND payload->>'kind'='approval_requested'",[task.id]);
+  assert.equal(op.state,'uncertain');
+  assert.equal(op.phase,'tasks.task.result.add');
+  await live.recoverOperation(request,op.event_id,'verify');
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  assert.equal(remote.get('9716')?.status,'2');
+  assert.equal(remote.get('9716')?.deadline,task.deadline);
+  const created=nativeResults.get('9716');
+  assert.equal(created?.length,1);
+  assert.match(created![0].text,/Запрос переноса крайнего срока/);
+  assert.match(created![0].text,/Клиент перенёс согласование документов/);
+ }finally{
+  loseResultAck=false;
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
 test('Bitrix changes cannot return or close a task during additional acceptance',async()=>{
  const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
  const {queueRefresh}=await import('../server/bitrix-events.js');
@@ -318,6 +432,7 @@ test('Bitrix changes cannot return or close a task during additional acceptance'
   await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
   await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
   portalTask.status='2';
+  await live.tickLiveSync(request,{taskIds:[id],poll:false});
   await live.tickLiveSync(request,{taskIds:[id],poll:false});
   assert.equal(portalTask.status,'5');
  }finally{
@@ -454,6 +569,7 @@ test('staff undo reverses a verified linked deadline in Bitrix and blocks uncert
   const approval=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Требуется дополнительная проверка',proposedDeadline:deadline,expectedVersion:task.version});
   await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
   await live.tickLiveSync(request,{taskIds:[task.id]});
+  await live.tickLiveSync(request,{taskIds:[task.id]});
   assert.equal(remote.get('9811')!.deadline,deadline);
   const [edit]=await staffUndoHistory(staff,task.id);
   assert.equal(edit.problem,null);
@@ -461,7 +577,7 @@ test('staff undo reverses a verified linked deadline in Bitrix and blocks uncert
   await live.tickLiveSync(request,{taskIds:[task.id]});
   assert.equal(remote.get('9811')!.deadline,task.deadline);
   assert.deepEqual((await db.pool.query("SELECT payload->>'kind' kind,state FROM bitrix_operations WHERE task_id=$1 ORDER BY sequence",[task.id])).rows,
-   [{kind:'deadline_changed',state:'sent'},{kind:'action_undone',state:'sent'}]);
+   [{kind:'approval_requested',state:'sent'},{kind:'deadline_changed',state:'sent'},{kind:'action_undone',state:'sent'}]);
   assert.equal((await db.pool.query('SELECT state FROM approvals WHERE id=$1',[approval.id])).rows[0].state,'pending');
 
   await service.addComment(director,task.id,'Комментарий с неизвестным результатом отправки');

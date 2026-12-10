@@ -4,15 +4,18 @@ import {isWorkingUser} from './work-user.js';
 export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission'|'delegation_clarification';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
 export const isSelfTask=(task:Task)=>task.assignee_id===task.creator_id;
 export const taskAcceptanceSetting=(task:Task)=>task.acceptance_required??task.bitrix_task_control??null;
-export const requiresTaskReview=(task:Task)=>!!task.completion_reviewers?.length||
+export const requiresTaskReview=(task:Task)=>!!task.completion_reviewers?.length||!!task.completion_reviewer_id||task.acceptance_required===true||
  !isSelfTask(task)&&(!!task.delegated_from_id||taskAcceptanceSetting(task)===true);
 export const bitrixAllowsDirectCompletion=(task:Task)=>
  !requiresTaskReview(task)&&taskAcceptanceSetting(task)===false&&!isSelfTask(task);
 export const usesCreatorApproval=(task:Task,scope?:ApprovalScope|null)=>
  scope?.creatorApproverId===task.creator_id&&!(scope.onlySelfDirect&&isSelfTask(task));
 export const additionalReviewerLabel='Дополнительный согласующий';
-export const completionApprovalRoute=(task:Task):Step[]=>isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
-export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>isWorkingUser(u,t.creator_id)&&!isSelfTask(t);
+export const completionApprovalRoute=(task:Task):Step[]=>task.completion_reviewer_id?
+ [{userId:task.completion_reviewer_id,label:'Назначенный принимающий',substituteFor:task.creator_id}]:
+ isSelfTask(task)?[]:[{userId:task.creator_id,label:'Постановщик'}];
+export const canReview=(u:User,t:Task,_scope?:ApprovalScope|null)=>
+ isWorkingUser(u,t.completion_reviewer_id??t.creator_id)&&(!isSelfTask(t)||!!t.completion_reviewer_id);
 export function canComplete(u:User,t:Task,scope?:ApprovalScope|null){
  if(t.status==='completed'||t.status==='canceled'||requiresTaskReview(t))return false;
  if(t.status==='active'&&bitrixAllowsDirectCompletion(t))return isWorkingUser(u,t.assignee_id)||isWorkingUser(u,t.creator_id);
@@ -50,7 +53,7 @@ export function taskNextAction(task:Task,approval?:Approval,_scope?:ApprovalScop
   const {clarification,userId}=approvalTurn(approval);
   return {userId,label:clarification?'Ответить на уточнение':approval.type==='deadline'?'Решить вопрос о переносе':'Принять результат'};
  }
- if(task.status==='review')return {userId:task.creator_id,label:'Принять результат'};
+ if(task.status==='review')return {userId:task.completion_reviewer_id??task.creator_id,label:'Принять результат'};
  if(task.status==='active')return {userId:task.assignee_id,label:task.assignment_pending?'Ознакомиться и запланировать шаг':'Выполнить задачу'};
  return null;
 }

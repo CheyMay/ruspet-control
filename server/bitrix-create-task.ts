@@ -20,6 +20,7 @@ async function createFields(task:Task,cfg:Configuration){
  assert(creator&&assignee,409,'Для создания в Битрикс24 свяжите профили постановщика и исполнителя.');
  const fields:Record<string,unknown>={TITLE:task.title,DESCRIPTION:withRuspetTaskReference(task.description,task.id),
   CREATED_BY:creator,RESPONSIBLE_ID:assignee,TASK_CONTROL:(task.acceptance_required??(creator!==assignee))?'Y':'N'};
+ if(task.result_required!=null)fields.SE_PARAMETER=[{CODE:3,VALUE:(task.result_requirement_override??(creator!==assignee&&task.result_required))?'Y':'N'}];
  if(task.deadline)fields.DEADLINE=task.deadline;
  if(task.planned_start&&task.planned_end){fields.START_DATE_PLAN=task.planned_start;fields.END_DATE_PLAN=task.planned_end;}
  if(task.priority==='high')fields.PRIORITY='2';

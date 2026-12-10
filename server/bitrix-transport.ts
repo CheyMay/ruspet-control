@@ -6,7 +6,7 @@ export class BitrixTransportError extends Error {
  constructor(message:string,public disposition:'rejected'|'uncertain'='uncertain'){super(message);}
 }
 export type BalancerConfig={url:string;publicKey:string;privateKey:string};
-export type BitrixSendOptions={operationId?:string};
+export type BitrixSendOptions={operationId?:string;rest3?:boolean};
 // The gateway may wait 300 seconds for quota and another 30 for Bitrix.
 const gatewayDeadline=340000;
 // Use the request's AbortSignal as the total deadline; the built-in header timeout is shorter.

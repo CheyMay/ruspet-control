@@ -2,6 +2,7 @@ import {TaskId} from './TaskId.js';
 import {useState,type ReactNode} from 'react';
 import {ArrowRight,ClipboardCheck,GitPullRequest} from 'lucide-react';
 import {TaskIntegration} from './TaskIntegration.js';
+import {ResultFileLinks} from './TaskWorkflow.js';
 import {activeTaskApproval} from '../shared/actions.js';
 import type {Approval,Submission,Task,TaskDetail,User} from '../shared/types.js';
 import type {TaskEditAccess} from '../shared/task-edit.js';
@@ -27,6 +28,7 @@ export function TaskSubmissionRecord({submission,name,date}:{
   <strong>{title} · {submissionState[submission.state]}</strong>
   <small>{[name(submission.author_id),date(submission.submitted_at,true)+' МСК'].filter(Boolean).join(' · ')}</small>
   {submission.result&&<p>{submission.result}</p>}
+  <ResultFileLinks taskId={submission.task_id} files={submission.files}/>
   {submission.remark&&<blockquote>
    <strong>{submission.reviewer_id?name(submission.reviewer_id)??'Замечание':'Замечание'}</strong>
    {submission.remark}
