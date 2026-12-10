@@ -1,0 +1,37 @@
+import {activeTaskApproval,approvalTurn} from './actions.js';
+import type {Bootstrap,Task} from './types.js';
+import {quickWorkActions} from './work-actions.js';
+import {isWorkingUser} from './work-user.js';
+import {workBuckets,type WorkQueue,type WorkTask} from './work-queue.js';
+
+export const quickReviewLabels={
+ assignment:'Ознакомление',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
+ decision:'Переносы',rework:'Доработка',
+} as const;
+export type QuickReviewKind=keyof typeof quickReviewLabels;
+export type QuickReviewItem={key:string;kind:QuickReviewKind;task:Task;approvalId?:string;row?:WorkTask};
+
+export function quickReviewItems(data:Bootstrap,queue:WorkQueue):QuickReviewItem[]{
+ const items:QuickReviewItem[]=[];
+ const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
+ for(const bucket of workBuckets){
+  for(const row of queue[bucket]){
+   const task=row.task;
+   if(task.workspace_read_only||!isWorkingUser(data.user,row.ownerId))continue;
+   const approval=approvals.get(task.id);
+   if(approval&&activeTaskApproval(task,approval)){
+    const turn=approvalTurn(approval);
+    if(isWorkingUser(data.user,turn.userId)&&!approval.task_change?.routeIssue&&
+       (!approval.deferred_until||Date.parse(approval.deferred_until)<=Date.parse(data.serverTime))){
+     items.push({key:approval.id,kind:approval.type==='deadline'?'decision':'review',task,approvalId:approval.id,row});
+    }
+    continue;
+   }
+   const action=quickWorkActions(data,row);
+   const kind:QuickReviewKind|null=row.needsAcceptance?'assignment':action.accept?'review':
+    row.action?.kind==='rework'&&action.finish?'rework':(bucket==='today'||bucket==='overdue')&&(action.finish||action.deadline)?'deadlines':null;
+   if(kind)items.push({key:kind+':'+task.id,kind,task,row});
+  }
+ }
+ return items;
+}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {workCount,workQueue} from '../shared/work-queue.js';
 import {quickWorkActions} from '../shared/work-actions.js';
+import {quickReviewItems} from '../shared/quick-review.js';
 import {branchApprovalLead} from '../shared/branches.js';
 import type {Approval,Bootstrap,ControlRequest,Task,User} from '../shared/types.js';
 
@@ -75,6 +76,25 @@ test('personal work queue separates expired tasks, remaining deadlines, next ste
  assert.equal(workCount(result),7);
  const ids=Object.values(result).flat().map(row=>row.task.id);
  assert.equal(ids.length,new Set(ids).size);
+});
+
+test('one-card review includes today assignments and linked owner actions, excluding deferred and read-only requests',()=>{
+ const owner={...user('root','admin'),root_access:true,owner_account_id:'worker'};
+ const fixture=data(owner,{
+  tasks:[task('assigned','worker',today),task('late','worker',now),task('future','worker',tomorrow),task('decision','employee',today),
+   task('deferred','employee',today),task('read-only','employee',today,{workspace_read_only:true}),
+   task('needs-answer','worker',today)],
+  pendingAssignmentIds:['assigned'],
+  approvals:[
+   approval('decision-approval','decision','worker',{requester_id:'employee'}),
+   approval('deferred-approval','deferred','worker',{requester_id:'employee',deferred_until:tomorrow}),
+   approval('read-only-approval','read-only','worker',{requester_id:'employee'}),
+   approval('needs-answer-approval','needs-answer','director',{clarification_requested_at:now}),
+  ],
+ });
+ assert.deepEqual(quickReviewItems(fixture,workQueue(fixture)).map(item=>[item.task.id,item.kind]),[
+  ['late','deadlines'],['assigned','assignment'],['decision','decision'],['needs-answer','decision'],
+ ]);
 });
 
 test('team work requires explicit scope and respects the manager team and current decision owner',()=>{

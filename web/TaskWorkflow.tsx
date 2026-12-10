@@ -69,9 +69,10 @@ export function ResultFileLinks({taskId,files}:{taskId:string;files?:{id:string;
  </li>)}</ul>;
 }
 
-export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles}:{
- task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[])=>Promise<boolean>;close:()=>void;
+export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles,inline=false,returnResult,onUploading}:{
+ task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[])=>Promise<boolean>;close?:()=>void;
  withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;resultFiles?:{id:string;name:string}[];
+ inline?:boolean;returnResult?:(comment:string)=>Promise<boolean>;onUploading?:(value:boolean)=>void;
 }){
  const [comment,setComment]=useState('');
  const [files,setFiles]=useState<{id:string;file:File}[]>([]);
@@ -80,38 +81,41 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
  useEffect(()=>{
   let live=true;
-  if(action==='accept')void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
-   .then(detail=>{if(live)setLatest(detail.submissions.find(item=>item.state==='review'));}).catch(()=>{});
-  else void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
+  if(action==='accept'){
+   if(!inline)void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
+    .then(detail=>{if(live)setLatest(detail.submissions.find(item=>item.state==='review'));}).catch(()=>{});
+  }else void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
   return()=>{live=false;};
- },[task.id,action]);
+ },[task.id,action,inline]);
  const requiresResult=action!=='accept'&&taskRequiresResult(task);
  const title=action==='accept'?'Принять результат':action==='submit'?'Сдать результат':'Завершить задачу';
  const filePath='/tasks/'+encodeURIComponent(task.id)+'/result-files/';
  async function submit(){
   if(busy||uploading)return;
-  setUploading(true);setFileError('');
+  setUploading(true);onUploading?.(true);setFileError('');
   try{
    for(const {id,file} of files){
     const response=await fetch('/api'+filePath+id+'?'+new URLSearchParams({name:file.name}),{
      method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)});
     if(!response.ok)throw new Error((await response.json().catch(()=>null))?.error??'Не удалось загрузить файл.');
    }
-   if(await save(comment.trim(),files.map(file=>file.id)))close();
+   if(await save(comment.trim(),files.map(file=>file.id)))close?.();
   }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
-  finally{setUploading(false);}
+  finally{setUploading(false);onUploading?.(false);}
  }
- return <div className="modal-backdrop"><form className="modal task-editor task-action-dialog" role="dialog" aria-modal="true" aria-labelledby="complete-task-heading"
+ const form=<form className={inline?'quick-review-form':'modal task-editor task-action-dialog'} role={inline?undefined:'dialog'}
+  aria-modal={inline?undefined:true} aria-labelledby="complete-task-heading"
   onSubmit={event=>{event.preventDefault();void submit();}}>
   <div className="panel-heading"><h2 id="complete-task-heading">{title}</h2>
-   <button className="icon-button" type="button" disabled={busy||uploading} onClick={close} aria-label="Закрыть">✕</button></div>
-  <p className="eyebrow"><TaskId number={taskNumber(task)}/></p><h3>{task.title}</h3>
-  <TaskPeople task={task} users={users}/>
-  {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
-  {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}
+   {!inline&&<button className="icon-button" type="button" disabled={busy||uploading} onClick={close} aria-label="Закрыть">✕</button>}</div>
+  {!inline&&<><p className="eyebrow"><TaskId number={taskNumber(task)}/></p><h3>{task.title}</h3>
+   <TaskPeople task={task} users={users}/>
+   {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
+   {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}</>}
   {action==='submit'&&<p className="muted">Результат будет передан постановщику на приёмку.</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
-  <label>{requiresResult?'Результат работы · текст или файл':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
+  <label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
+   action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
   {action!=='accept'&&<>
    {voice&&<VoiceRecorder label="Записать результат голосом" hint="Проверьте текст перед отправкой." disabled={busy||uploading}
     onSend={async audio=>{const {transcript}=await transcribeVoice(audio);setComment(previous=>[previous,transcript].filter(Boolean).join('\n').slice(0,4000));}}/>}
@@ -127,9 +131,14 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
     disabled={busy||uploading} className="text-button" onClick={()=>{setFiles(items=>items.filter(item=>item.id!==id));void api(filePath+id,'DELETE').catch(()=>{});}}>Убрать</button></li>)}</ul>}
   </>}
   {(fileError||error)&&<p className="alert error" role="alert">{fileError||error}</p>}
-  <div className="drawer-actions"><button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>
-   <button type="submit" className="button primary" disabled={busy||uploading||task.status==='completed'}>{uploading?'Сохраняем…':title}</button></div>
- </form></div>;
+  <div className="drawer-actions">
+   {!inline&&<button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>}
+   <button type="submit" className="button primary" disabled={busy||uploading||task.status==='completed'}>{uploading?'Сохраняем…':title}</button>
+   {returnResult&&<button type="button" className="button reject" disabled={busy||uploading||comment.trim().length<5}
+    onClick={()=>void returnResult(comment.trim())}>Вернуть с замечаниями</button>}
+  </div>
+ </form>;
+ return inline?form:<div className="modal-backdrop">{form}</div>;
 }
 const localDate=(value:string|null|undefined)=>value?new Date(new Date(value).getTime()+10800000).toISOString().slice(0,16):'';
 type TaskDraft={

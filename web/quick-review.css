@@ -1,0 +1,70 @@
+.quick-review { width:min(100%,1080px); margin-inline:auto; display:grid; gap:12px; }
+.quick-review-entry { display:flex; justify-content:flex-start; margin-bottom:12px; }
+.quick-review-bar,.quick-review-card-top,.quick-review-tabs {
+ display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px;
+}
+.quick-review-bar p { margin:0; color:var(--theme-text-secondary); font-size:14px; }
+.quick-review-bar .text-button { margin-inline-start:auto; }
+.quick-review-tabs .button { min-height:38px; }
+.quick-review-focus { min-width:0; scroll-margin-top:74px; }
+.quick-review-focus:focus { outline:none; }
+.quick-review-card {
+ overflow:hidden; min-width:0; box-shadow:0 12px 32px var(--theme-shadow,#18281a25);
+ animation:quick-review-in 160ms ease-out;
+}
+.quick-review-card-top {
+ justify-content:space-between; padding:10px clamp(14px,3vw,26px);
+ background:var(--theme-surface-raised); border-bottom:1px solid var(--theme-border);
+}
+.quick-review-card-top span { font-size:14px; font-weight:650; color:var(--theme-text); }
+.quick-review-title,.quick-review-content,.quick-review-empty,.quick-review-pending { padding:clamp(14px,3vw,26px); }
+.quick-review-title { border-bottom:1px solid var(--theme-border); }
+.quick-review-title h2,.quick-review-empty h2,.quick-review-pending h2 {
+ margin:8px 0; font-size:clamp(20px,3.8vw,28px); line-height:1.2; overflow-wrap:anywhere;
+}
+.quick-review-title .badge { margin-inline-start:6px; }
+.quick-review-facts { margin:12px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); gap:8px; }
+.quick-review-facts div { min-width:0; padding:7px 10px; border-radius:7px; background:var(--theme-surface-soft); }
+.quick-review-facts dt { font-size:12px; color:var(--theme-text-secondary); }
+.quick-review-facts dd { margin:2px 0 0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.quick-review-content {
+ display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); grid-template-areas:"context actions" "extra actions";
+ grid-template-rows:auto 1fr; gap:clamp(12px,2.4vw,25px);
+}
+.quick-review-context { grid-area:context; }
+.quick-review-choices { grid-area:actions; }
+.quick-review-extra { grid-area:extra; }
+.quick-review-context,.quick-review-choices,.quick-review-extra { display:grid; align-content:start; gap:12px; min-width:0; }
+.quick-review-content h3 { margin:0 0 6px; font-size:15px; }
+.quick-review-text { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.quick-review-comment { border-top:1px solid var(--theme-border); padding:7px 0; }
+.quick-review-comment strong,.quick-review-flags { color:var(--theme-text-secondary); font-size:13px; }
+.quick-review-flags,.quick-review-content .task-card-section { margin:0; }
+.quick-review-form {
+ display:grid; gap:9px; padding:12px; min-width:0; border-radius:9px;
+ border:1px solid var(--theme-border); background:var(--theme-surface-soft);
+}
+.quick-review-form h2 { margin:0; font-size:16px; }
+.quick-review-form p { margin:0; }
+.quick-review-form label { display:grid; gap:5px; font-size:13px; min-width:0; }
+.quick-review-form :is(textarea,input,select) {
+ width:100%; min-width:0; padding:8px; border:1px solid var(--theme-border); border-radius:6px;
+ background:var(--theme-surface); color:var(--theme-text); font:inherit;
+}
+.quick-review-form textarea { min-height:72px; }
+.quick-review-form .drawer-actions { margin:0; padding:0; flex-wrap:wrap; }
+.quick-review-form .button,.quick-review-choices .decision-form .button { min-height:42px; }
+.quick-review-form .editor-grid { grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr)); }
+.quick-review-choices .approval-card.in-drawer { margin:0; }
+.quick-review-choices .approval-body { grid-template-columns:minmax(0,1fr); }
+.quick-review-choices .deadline-change { display:flex; flex-wrap:wrap; }
+.quick-review-choices .decision-form > div { flex-wrap:wrap; }
+@keyframes quick-review-in {
+ from { opacity:.65; transform:translateY(7px); }
+ to { opacity:1; transform:translateY(0); }
+}
+@media(prefers-reduced-motion:reduce) { .quick-review-card { animation:none; } }
+@media(max-width:740px) {
+ .quick-review-content { grid-template-columns:minmax(0,1fr); grid-template-areas:"context" "actions" "extra"; grid-template-rows:auto; }
+ .quick-review-bar .text-button { margin-inline-start:0; }
+}
