@@ -8,6 +8,7 @@ import pg from 'pg';
 import type {Server} from 'node:http';
 import type {User,Task} from '../shared/types.js';
 import type {BitrixRequest,BitrixMethod} from '../server/bitrix-rest.js';
+import {businessDay} from '../shared/queues.js';
 let server:Server,base:string;const savedDemo=process.env.DEMO_AUTH;
 let db:typeof import('../server/db.js'),service:typeof import('../server/service.js'),workflow:typeof import('../server/workflow.js'),live:typeof import('../server/bitrix-live.js'),fields:typeof import('../server/bitrix-fields.js'),adminConnection:pg.Client,director:User,anna:User,ivan:User;
 const database='ruspet_live_test_'+randomBytes(6).toString('hex'),savedWrite=process.env.BITRIX_WRITE_ENABLED;
@@ -375,7 +376,11 @@ test('deadline requests become Bitrix results without changing status and a lost
  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
  try{
   const future=deadlineInDays(4);
-  const approval=await service.requestApproval(anna,task.id,{type:'deadline',reason:'Клиент перенёс согласование документов',proposedDeadline:future,expectedVersion:task.version});
+  const reason='Клиент перенёс согласование документов',stamp=(value:string)=>businessDay(value).split('-').reverse().join(' ');
+  const expected=['Кто запросил: '+anna.name,'Текущий крайний срок: '+stamp(task.deadline!),
+   'Предложенный крайний срок: '+stamp(future),'Комментарий:',reason].join('\n');
+  nativeResults.set('9716',[{id:1,taskId:'9716',text:expected}]);
+  const approval=await service.requestApproval(anna,task.id,{type:'deadline',reason,proposedDeadline:future,expectedVersion:task.version});
   assert(approval.id);
   loseResultAck=true;
   await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
@@ -388,13 +393,53 @@ test('deadline requests become Bitrix results without changing status and a lost
   assert.equal(remote.get('9716')?.status,'2');
   assert.equal(remote.get('9716')?.deadline,task.deadline);
   const created=nativeResults.get('9716');
-  assert.equal(created?.length,1);
-  assert.match(created![0].text,/Запрос переноса крайнего срока/);
-  assert.match(created![0].text,/Клиент перенёс согласование документов/);
+  assert.deepEqual(created?.map(item=>item.text),[expected,expected]);
+  assert.equal((await db.pool.query('SELECT result_external_id FROM bitrix_operations WHERE event_id=$1',[op.event_id])).rows[0].result_external_id,'2');
  }finally{
   loseResultAck=false;
   await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
   await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
+test('a different deadline received from Bitrix withdraws the approval, while the proposed deadline preserves it',async()=>{
+ const externalId='9726';
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ remote.set(externalId,{id:externalId,title:'Тестовая задача для сверки срока',description:'Сверка согласования',
+  status:'2',responsibleId:'202',createdBy:'201',createdDate:new Date().toISOString(),deadline:deadlineInDays(2)});
+ const propose=async(version:number,deadline:string)=>service.requestApproval(anna,externalId,{type:'deadline',
+  reason:'Проверяем новый график клиента',proposedDeadline:deadline,expectedVersion:version});
+ const refresh=async(deadline:string)=>{
+  Object.assign(remote.get(externalId)!,{deadline});
+  await queueRefresh(db.pool,request.portal,'task_inbound',externalId);
+  const inbound=await tickInboundTasks(request,externalId);
+  assert.ok(inbound?.result,JSON.stringify(inbound));
+  return service.detail(anna,externalId);
+ };
+ try{
+  await queueRefresh(db.pool,request.portal,'task_inbound_new',externalId);
+  const adopted=await tickInboundTasks(request,externalId);
+  assert.ok(adopted?.result,JSON.stringify(adopted));
+  const {task}=await service.detail(anna,externalId);
+  const proposed=deadlineInDays(4);
+  const {id}=await propose(task.version,proposed);
+  assert.equal((await refresh(proposed)).approvals.find(approval=>approval.id===id)?.state,'pending');
+  // Same calendar day, different time.
+  const other=new Date(Date.parse(proposed)+60000).toISOString();
+  const detail=await refresh(other);
+  const withdrawn=detail.approvals.find(approval=>approval.id===id);
+  assert.equal(detail.task.deadline,other);
+  assert.equal(withdrawn?.state,'stale');
+  assert.ok(withdrawn?.canceled_at);
+  assert.ok(detail.events.some(event=>event.kind==='approval_canceled'&&event.data.approvalId===id));
+  assert.equal((await db.pool.query("SELECT count(*)::int AS active FROM outbox WHERE dedupe_key LIKE $1 AND withdrawn_at IS NULL",['approval:'+id+':%'])).rows[0].active,0);
+  const next=await propose(detail.task.version,deadlineInDays(6));
+  assert.equal((await refresh(other)).approvals.find(approval=>approval.id===next.id)?.state,'pending');
+ }finally{
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
  }
 });
 

@@ -12,7 +12,7 @@ import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {fetchResultRequired,fieldValue,fullSelection,readResultRequired,readTaskControl} from './bitrix-fields.js';
 import {resultSettingResource} from './bitrix-task-details.js';
 import {resultsResource} from './bitrix-results.js';
-import {moscowClock} from '../shared/personal-calendar.js';
+import {businessDay} from '../shared/queues.js';
 import {taskRequiresResult} from '../shared/queues.js';
 import {bitrixId,remoteTask} from './bitrix-sync.js';
 import {queueRefresh} from './bitrix-events.js';
@@ -277,29 +277,44 @@ function operationComment(op:any,actorName:string){
  for(const [key,label] of Object.entries(labels))if(typeof data[key]==='string'&&data[key].trim())parts.push(label+': '+data[key]);
  return `РУСПЭТ · ${actorName}\n${parts.join('\n')}\n[ruspet:${op.event_id}]`;
 }
-function resultText(kind:string,data:Record<string,unknown>){
+function resultText(kind:string,data:Record<string,unknown>,actorName='Система'){
  const note=typeof data.comment==='string'?data.comment.trim():'';
  const files=Array.isArray(data.files)?data.files as {id:string;name:string}[]:[];
  if(kind==='approval_requested'&&typeof data.newDeadline==='string'){
-  const stamp=(value:unknown)=>typeof value==='string'&&Number.isFinite(Date.parse(value))?moscowClock(value).replace('T',' ')+' МСК':'Без срока';
-  return ['Запрос переноса крайнего срока','Текущий срок · '+stamp(data.oldDeadline),'Предложенный срок · '+stamp(data.newDeadline),
-   typeof data.reason==='string'?data.reason.trim():''].filter(Boolean).join('\n');
+  const stamp=(value:unknown)=>typeof value==='string'&&Number.isFinite(Date.parse(value))?businessDay(value).split('-').reverse().join(' '):'Без срока';
+  return ['Кто запросил: '+actorName,'Текущий крайний срок: '+stamp(data.oldDeadline),
+   'Предложенный крайний срок: '+stamp(data.newDeadline),'Комментарий:',typeof data.reason==='string'?data.reason.trim():''].join('\n');
  }
  if((kind==='review_submitted'||kind==='task_completed')&&(note||files.length)){
   const label=kind==='review_submitted'?'Сдан результат':'Комментарий при завершении';
   const origin=process.env.PUBLIC_ORIGIN;
   const safeOrigin=origin&&/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)?origin:null;
   const links=files.map(file=>safeOrigin?safeOrigin+'/api/tasks/'+encodeURIComponent(String((data.after as Task).id))+'/result-files/'+file.id+' · '+file.name:file.name);
-  return [label,note,...links].filter(Boolean).join('\n');
+  return ['РУСПЭТ · '+actorName,label,note,...links].filter(Boolean).join('\n');
  }
  return null;
 }
 
-async function findPublishedResult(request:BitrixRequest,externalId:string,eventId:string){
+type ResultReceipt={text:string;previousIds:string[]};
+function normalizedResultText(text:string){return text.replace(/\r\n/g,'\n').trim();}
+async function readPublishedResults(request:BitrixRequest,externalId:string){
  const evidence=await request<{id:unknown;taskId:unknown;text?:string}[]>('tasks.task.result.list',{taskId:externalId});
- const ids=evidence.filter(item=>bitrixId(item.taskId)===externalId&&item.text?.includes('[ruspet:'+eventId+']'));
- assert(ids.length===1&&bitrixId(ids[0].id),409,'Битрикс24 пока не подтвердил запись результата. Проверьте раздел «Результаты».');
- return bitrixId(ids[0].id)!;
+ if(!Array.isArray(evidence))throw new BitrixError('Битрикс24 не вернул список результатов.');
+ return evidence.map(item=>{
+  const id=bitrixId(item?.id);
+  if(!id||bitrixId(item?.taskId)!==externalId||typeof item.text!=='string')throw new BitrixError('Битрикс24 вернул неполные данные результата.');
+  return {id,text:normalizedResultText(item.text)};
+ });
+}
+async function findPublishedResult(request:BitrixRequest,externalId:string,eventId:string,receipt:ResultReceipt|null){
+ const evidence=await readPublishedResults(request,externalId);
+ const previousIds=new Set(receipt?.previousIds);
+ // Operations queued before receipts were introduced may already have reached the portal.
+ const matches=evidence.filter(item=>receipt?
+  !previousIds.has(item.id)&&item.text===normalizedResultText(receipt.text):
+  item.text.includes('[ruspet:'+eventId+']'));
+ assert(matches.length===1,409,'Битрикс24 пока не подтвердил запись результата. Проверьте раздел «Результаты».');
+ return matches[0].id;
 }
 export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:string[];poll?:boolean}={}){
  const lock=await pool.connect();let acquired=false;
@@ -383,7 +398,10 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
     const publishResult=async()=>{
      if(!nativeText||op.result_external_id)return;
      const actor=(await pool.query('SELECT name FROM users WHERE id=$1',[op.payload.actorId])).rows[0];
-     const text=`РУСПЭТ · ${actor?.name||'Система'}\n${nativeText}\n[ruspet:${op.event_id}]`;
+     const text=resultText(op.payload.kind,data,actor?.name||'Система')!;
+     const previous=await readPublishedResults(request,externalId);
+     const receipt:ResultReceipt={text,previousIds:previous.map(item=>item.id)};
+     await pool.query('UPDATE bitrix_operations SET result_receipt=$2 WHERE event_id=$1',[op.event_id,receipt]);
      const ack=await write(nativeResultPhase,{fields:{taskId:Number(externalId),text}}) as {item?:{id:unknown;taskId:unknown}};
      const resultId=bitrixId(ack?.item?.id);
      if(!resultId||bitrixId(ack?.item?.taskId)!==externalId)
@@ -479,7 +497,7 @@ export async function recoverOperation(request:BitrixRequest,id:string,mode:'ret
  const cfg=await config();
  if(op.payload.kind==='created')return verifyBitrixCreation(request,op,cfg);
  if(op.phase===nativeResultPhase){
-  const resultId=await findPublishedResult(request,String(op.external_id),id);
+  const resultId=op.result_external_id??await findPublishedResult(request,String(op.external_id),id,op.result_receipt);
   const result=await pool.query(`UPDATE bitrix_operations SET result_external_id=$2,state='pending',
    phase='reading',error=NULL,retry_at=NULL WHERE event_id=$1 AND state='uncertain'`,[id,resultId]);
   assert(result.rowCount,409,'Операция уже изменилась.');

@@ -14,7 +14,7 @@ export const canConfigureTaskReviewers=(actor:User,task:Task)=>canManage(actor)|
 const canAddTaskReviewers=(actor:User,task:Task)=>canConfigureTaskReviewers(actor,task)||isWorkingUser(actor,task.assignee_id);
 const keepObserver=(db:Db,taskId:string,userId:string)=>db.query('INSERT INTO task_approval_observers(task_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[taskId,userId]);
 
-async function reviewerCandidates(db:Db,task:Task){
+export async function reviewerCandidates(db:Db,task:Task){
  return (await db.query<User>(`SELECT u.* FROM users u WHERE NOT u.root_access
   AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    OR (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)

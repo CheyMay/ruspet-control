@@ -1,4 +1,5 @@
-import {appendTaskReviewers,taskReviewerSettings,validateAdditionalReviewers} from './task-reviewers.js';
+import {appendTaskReviewers,reviewerCandidates,taskReviewerSettings,validateAdditionalReviewers} from './task-reviewers.js';
+import {taskChecklist} from './task-checklist.js';
 import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
 import {taskNotifications} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
@@ -27,7 +28,7 @@ import {plannedMinutesOn,plannedInterval} from '../shared/analytics.js';
 import { taskQueue, taskRequiresResult } from '../shared/queues.js';
 import { randomUUID } from 'node:crypto';
 import { pool, transaction, type Db } from './db.js';
-import type { Task, User, Rules, Approval, ControlRequest, Step, BitrixDiscussion, TaskApprovalProgress } from '../shared/types.js';
+import type { Task, User, Rules, Approval, ControlRequest, Step, BitrixDiscussion, TaskApprovalProgress, DeadlineRoutePreview } from '../shared/types.js';
 import { assert, canAccess, canSee, canRequest, canManage, globalAccess, evaluate, metrics, moscowDay } from './domain.js';
 import { providers } from './providers.js';
 import {applyPlanningIntent,capturePlanningIntent,pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentReceipt,taskPersonalPlan} from './personal-calendar.js';
@@ -190,6 +191,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   approvalObservers:(await db.query<Pick<User,'id'|'name'>>('SELECT u.id,u.name FROM task_approval_observers o JOIN users u ON u.id=o.user_id WHERE o.task_id=$1 ORDER BY u.name',[id])).rows,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
   reviewerSettings:includePrivate&&!task.workspace_read_only?await taskReviewerSettings(db,user,task):null,
+  checklist:await taskChecklist(db,user,task,!includePrivate||!!task.workspace_read_only),
   approvalWatch:task.workspace_read_only?null:await approvalWatch(user,task,db),
   delegationClarification:(await db.query<{reason:string;requestedAt:string}>(`SELECT reason,requested_at AS "requestedAt"
    FROM task_delegation_clarifications WHERE task_id=$1 AND resolved_at IS NULL`,[id])).rows[0]??null,
@@ -308,7 +310,42 @@ async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline']):P
  return route.filter((step,index)=>selectors[index]!=='salesHead'||
   !selectors.some((selector,position)=>selector==='branchManager'&&route[position].userId===step.userId));
 }
-async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number}) {
+async function deadlineApprovalRoute(db:Db,task:Task,user:User,selectors:Rules['routes']['deadline'],selected?:string,preview=false){
+ const hierarchy=await approvalHierarchy(db,true);
+ const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
+ const lowRoute=lowBudgetDeadlineRoute(task,requester);
+ const creatorRoute=lowRoute!==undefined?lowRoute:hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
+ const direct=creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester);
+ const base=direct?[]:creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,selectors));
+ const configured=task.deadline_reviewers??[];
+ const existing=appendTaskReviewers(base,configured,requester);
+ const candidates=preview||selected?(await reviewerCandidates(db,task)).filter(person=>
+  person.id!==task.assignee_id&&!isWorkingUser(user,person.id)&&!existing.some(step=>step.userId===person.id)): [];
+ if(selected)assert(candidates.some(person=>person.id===selected),422,'Выберите сотрудника с доступом к задаче вне текущего маршрута.');
+ const additional=selected?[...configured,selected]:configured;
+ assert(additional.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
+ const route=appendTaskReviewers(base,additional,requester);
+ assert(direct||route.length>0,422,'Маршрут не настроен.');
+ assert(!route.some(step=>isWorkingUser(user,step.userId)),422,'Согласовать собственный запрос нельзя.');
+ await validateAdditionalReviewers(db,task,additional,route);
+ const reason=direct?'Для этой задачи основной этап согласования не требуется.':
+  lowRoute!==undefined?'Перенос задачи дешевле 5 000 ₽ согласует постановщик.':'Основные этапы определены по участникам задачи и настройкам согласования.';
+ return {route,additional,reason,candidates:configured.length<8?candidates.map(({id,name})=>({id,name})):[]};
+}
+
+export async function previewDeadlineApproval(user:User,id:string,selected?:string):Promise<DeadlineRoutePreview>{
+ return transaction(async db=>{
+  const task=await taskFor(db,id,user);
+  assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
+  assert(task.status==='active'||task.status==='review',409,'Задача уже завершена.');
+  assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.');
+  const {route,reason,candidates}=await deadlineApprovalRoute(db,task,user,(await config(db)).config.routes.deadline,selected,true);
+  const people=route.length?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[route.map(step=>step.userId)])).rows:[];
+  return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates};
+ });
+}
+
+async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number;additionalReviewerId?:string;expectedRoute?:string[]}) {
  return transaction(async db=>{
   const task=await taskFor(db,id,user,true); assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   if(input.type==='completion'){
@@ -327,14 +364,13 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   if(input.type==='deadline')await assertDelegationDeadline(db,task,input.proposedDeadline!);
   const planningIntent=input.type==='deadline'&&input.plannedDay?
    await capturePlanningIntent(db,user,task,input.plannedDay,input.proposedDeadline!):null;
-  const hierarchy=await approvalHierarchy(db,true);
+  const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config.routes.deadline,input.additionalReviewerId):null;
+  const additional=deadlineRoute?.additional??task.completion_reviewers??[];
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
-  const lowRoute=input.type==='deadline'?lowBudgetDeadlineRoute(task,requester):undefined;
-  const creatorRoute=lowRoute!==undefined?lowRoute:input.type==='deadline'&&hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
-  const additional=input.type==='deadline'?task.deadline_reviewers??[]:task.completion_reviewers??[];
-  const directDeadline=input.type==='deadline'&&(creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester));
-  const extraRoute=appendTaskReviewers([],additional,requester);
-  if(directDeadline&&!extraRoute.length){
+  const route=deadlineRoute?.route??appendTaskReviewers(completionApprovalRoute(task),additional,requester);
+  if(input.expectedRoute)assert(input.expectedRoute.length===route.length&&route.every((step,i)=>step.userId===input.expectedRoute![i]),
+   409,'Маршрут согласования изменился. Проверьте согласующих и отправьте запрос заново.');
+  if(deadlineRoute&&!route.length){
    await event(db,id,user.id,'approval_requested','Запрошен перенос срока',{
     oldDeadline:task.deadline,newDeadline:input.proposedDeadline,reason:input.reason,direct:true});
    const next=(await db.query<Task>('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.proposedDeadline])).rows[0];
@@ -344,12 +380,8 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    await refreshTaskFindings(db,next,user);
    return {id,applied:true};
   }
-  const base=input.type==='completion'?completionApprovalRoute(task):directDeadline?[]:
-   creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,cfg.config.routes.deadline));
-  const route=appendTaskReviewers(base,additional,requester);
-  await validateAdditionalReviewers(db,task,additional,route);
-  assert(route.length>0,422,input.type==='completion'?'Завершите свою задачу напрямую.':'Маршрут не настроен.');
-  if(input.type==='deadline')assert(!route.some(s=>isWorkingUser(user,s.userId)),422,'Согласовать собственный запрос нельзя.');
+  if(!deadlineRoute)await validateAdditionalReviewers(db,task,additional,route);
+  assert(route.length>0,422,'Завершите свою задачу напрямую.');
   if(pending)await cancelTaskApproval(db,pending,user.id,'Запрос на перенос снят при сдаче результата');
   const review=input.type==='completion'&&task.status==='active';
   const after=review?(await db.query<Task>("UPDATE tasks SET status='review',version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[id])).rows[0]:task;

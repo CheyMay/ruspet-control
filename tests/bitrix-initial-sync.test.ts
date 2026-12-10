@@ -514,6 +514,7 @@ test('Bitrix task control follows incoming events and direct completion cannot a
   deadline:'2026-11-02T10:00:00.000Z',taskControl:'Y'};
  const writes:BitrixMethod[]=[];
  const rest:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any):Promise<T>=>{
+  if(method==='tasks.task.result.list')return [] as T;
   if(method==='tasks.task.result.add'){
    assert.equal(String(params.fields.taskId),id);
    writes.push(method);

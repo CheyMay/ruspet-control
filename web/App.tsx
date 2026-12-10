@@ -10,6 +10,7 @@ import {approvalResult,submissionState,TaskBranchReview,TaskCardDisclosure,TaskC
 import {roleLabels as roles} from './employee-roles.js';
 import {DelegationInbox,OrgWorkspace} from './OrgWorkspace.js';
 import {TaskDelegation} from './TaskDelegation.js';
+import {TaskChecklist} from './TaskChecklist.js';
 import {normalizeTaskNumber,taskNumber,taskNumberAliases} from '../shared/task-number.js';
 import {taskCode,taskRequiresResult} from '../shared/queues.js';
 import {ProductCatalog} from './Crm.js';
@@ -87,7 +88,7 @@ import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canReview,c
 import { History as TaskHistory } from './History.js';
 import { Operations } from './Operations.js';
 import {api,ApiError,loadWorkspace,viewAs} from './api.js';
-import type { Bootstrap, Task, User, TaskDetail, Rules, Approval, DeadlineTransfer, Event } from '../shared/types.js';
+import type { Bootstrap, Task, User, TaskDetail, Rules, Approval, DeadlineTransfer, Event, DeadlineRoutePreview } from '../shared/types.js';
 type TaskView=ReportView|'personal';
 const defaultTaskView:TaskView='personal';
 const TeamAnalytics=lazy(()=>import('./TeamAnalytics.js').then(module=>({default:module.TeamAnalytics})));
@@ -96,7 +97,7 @@ const Okb=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.Okb})
 const WorkDesign=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.WorkDesign})));
 const canUseOkb=(user:User)=>canOpenWorkspacePage(user,'okb');
 const canManageCatalog=(user:User)=>['admin','director','sales_head'].includes(user.role);
-const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(comments|review|approvals)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
+const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(comments|review|approvals|checklist)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
  ||method==='PUT'&&/^\/tasks\/[^/]+$/.test(path);
 class WorkspaceSection extends Component<{label:string;children:ReactNode},{failed:boolean}>{
  state={failed:false};
@@ -897,6 +898,9 @@ export function App(){
         else setRequestType('deadline');
        }}:undefined}/>
      </div>}
+     {detail.checklist&&<TaskChecklist key={detail.task.id} taskId={detail.task.id} deadline={detail.task.deadline}
+      checklist={detail.checklist} busy={busy} act={act}
+      createSubtask={!cardReadOnly&&detail.task.status==='active'?()=>setEditor({task:null,parent:detail.task}):undefined}/>}
      {detail.bitrixLinked&&!cardReadOnly&&<BitrixTaskData key={detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
      <TaskCardDisclosure section="links" label="Связи, поручения и напоминания">
        <div className="task-card-links">
@@ -1215,11 +1219,28 @@ function ExplanationForm({min,busy,submit}: {min:number;busy:boolean;submit:(bod
 function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close,submit}:{
  type:'deadline'|'completion';task:Task;initialDeadline?:string;plannedDay?:string;min:number;busy:boolean;error:string;close:()=>void;submit:(body:unknown)=>Promise<void>;
 }){
+ const [reviewer,setReviewer]=useState(''),[preview,setPreview]=useState<DeadlineRoutePreview|null>(null);
+ const [routeError,setRouteError]=useState(''),[revision,refreshRoute]=useState(0);
+ const routeKey=JSON.stringify([task.id,task.version,task.reviewer_revision,reviewer,revision]);
+ const [loadedRoute,setLoadedRoute]=useState('');
+ const routeReady=type!=='deadline'||!!preview&&loadedRoute===routeKey;
+ useEffect(()=>{
+  if(type!=='deadline')return;
+  let current=true;
+  setRouteError('');
+  const query=reviewer?'?reviewer='+encodeURIComponent(reviewer):'';
+  api<DeadlineRoutePreview>('/tasks/'+encodeURIComponent(task.id)+'/deadline-route'+query,'GET',undefined,{timeout:10000})
+   .then(value=>{if(current){setPreview(value);setLoadedRoute(routeKey);}})
+   .catch(error=>{if(current)setRouteError(error.message);});
+  return ()=>{current=false;};
+ },[type,task.id,reviewer,routeKey]);
  return <div className="modal-backdrop"><form className="modal task-action-dialog" role="dialog" aria-modal="true" aria-label="Новый запрос" onSubmit={event=>{
   event.preventDefault();
+  if(!routeReady)return;
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};
-  void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change,...(plannedDay?{plannedDay}:{})});
+  const route=type==='deadline'&&preview?{expectedRoute:preview.route.map(step=>step.userId),additionalReviewerId:reviewer||undefined}:{};
+  void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})});
  }}>
   <div className="panel-heading"><h2>{type==='deadline'?'Запросить перенос срока':'Запросить закрытие'}</h2>
    <button type="button" className="icon-button" aria-label="Закрыть запрос" onClick={close} disabled={busy}><X size={20}/></button>
@@ -1230,12 +1251,25 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
    <p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>
    {plannedDay&&<p>Запрошенный день работы · {plannedDay.split('-').reverse().join('.')}</p>}
    <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||'18:00'} required/></label></div>
+   <section className="deadline-route-preview" aria-label="Маршрут согласования">
+    <strong>Маршрут согласования</strong>
+    {routeError?<p role="alert">{routeError} <button type="button" className="text-button" onClick={()=>refreshRoute(value=>value+1)}>Обновить</button></p>:
+     !routeReady?<p className="muted" role="status">Проверяем маршрут…</p>:
+     <><p className="muted">{preview?.reason}</p>{preview?.route.length?<ol>{preview.route.map((step,index)=><li key={index}>{step.name} · {step.label}</li>)}</ol>:
+      <p>Крайний срок изменится сразу после отправки.</p>}</>}
+    {!!preview?.candidates.length&&<label>Дополнительный согласующий для этого запроса
+     <select value={reviewer} disabled={busy} onChange={event=>setReviewer(event.target.value)}>
+      <option value="">Не добавлять</option>{preview.candidates.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
+     </select>
+    </label>}
+    {error&&<button type="button" className="text-button" disabled={busy} onClick={()=>refreshRoute(value=>value+1)}>Обновить маршрут</button>}
+   </section>
   </>}
   <label>Причина запроса<textarea autoFocus={type==='completion'} name="reason" required minLength={min} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
   {type==='completion'?<label>Результат выполненной работы<textarea name="plan" required={taskRequiresResult(task)} minLength={taskRequiresResult(task)?min:undefined} maxLength={4000}/></label>:
    <p className="muted">Если требуется согласование, текущий крайний срок сохранится до решения.</p>}
   <div className="drawer-actions"><button type="button" className="button secondary" onClick={close} disabled={busy}>Отмена</button>
-   <button disabled={busy} className="button primary">{type==='deadline'?'Отправить запрос':'Отправить на согласование'}</button>
+   <button disabled={busy||!routeReady} className="button primary">{type==='deadline'&&preview?.route.length===0?'Изменить срок':'Отправить на согласование'}</button>
   </div>
  </form></div>;
 }

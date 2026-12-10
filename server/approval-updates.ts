@@ -34,8 +34,25 @@ export async function cancelTaskApproval(db:Db,approval:Approval,actorId:string|
  await event(db,approval.task_id,actorId,'approval_canceled',reason,{...context,approvalId:approval.id});
 }
 
+// Call under the task lock, only for a newly observed portal deadline.
+export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previousDeadline:string|null,deadline:string|null){
+ const timestamp=(value:string|null)=>value===null?null:Date.parse(value);
+ if(timestamp(previousDeadline)===timestamp(deadline))return;
+ const {rows}=await db.query<Approval>(`SELECT * FROM approvals WHERE task_id=$1
+  AND state='pending' AND canceled_at IS NULL AND type='deadline' FOR UPDATE`,[taskId]);
+ for(const approval of rows){
+  if(deadline!==null&&timestamp(deadline)===timestamp(approval.approved_deadline??approval.proposed_deadline))continue;
+  await cancelTaskApproval(db,approval,null,'Запрос на перенос снят: в Битрикс24 изменён крайний срок',
+   {source:'bitrix',previousDeadline,deadline,proposedDeadline:approval.proposed_deadline});
+  await notify(db,taskId,approval.requester_id,'Запрос снят: в Битрикс24 уже изменён крайний срок задачи.',
+   'approval-canceled-bitrix:'+approval.id);
+ }
+}
+
 // Call with the task locked and in the transaction that applies the new version.
 export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:readonly string[],source:ApprovalTaskChange['source'],actorId:string|null){
+ if(source==='bitrix'&&fields.includes('deadline'))
+  await cancelMismatchedBitrixDeadline(db,after.id,before.deadline,after.deadline);
  const {rows}=await db.query<Approval>(`SELECT * FROM approvals WHERE task_id=$1
   AND state='pending' AND canceled_at IS NULL AND task_version=$2 FOR UPDATE`,[after.id,before.version]);
  if(!rows.length)return;

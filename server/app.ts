@@ -1,6 +1,7 @@
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
 import {replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
+import {addChecklistItem,checklistItemUpdate,checklistRevision,newChecklistItem,removeChecklistItem,updateChecklistItem} from './task-checklist.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {pilotMonitoring} from './pilot-monitoring.js';
 import {notifyTaskBranchLead} from './notifications.js';
@@ -539,6 +540,12 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.put('/api/tasks/:id/fixed-time',async(req,res)=>res.json(await saveFixedTime(req.actor,String(req.params.id),fixedTimeInput.parse(req.body))));
  app.put('/api/tasks/:id/reviewers',async(req,res)=>res.json(await setTaskReviewers(req.actor,String(req.params.id),reviewerInput.parse(req.body))));
+ app.post('/api/tasks/:id/checklist',async(req,res)=>taskWrite(req,res,201,()=>
+  addChecklistItem(req.actor,String(req.params.id),newChecklistItem.parse(req.body))));
+ app.patch('/api/tasks/:id/checklist/:item',async(req,res)=>res.json(await updateChecklistItem(
+  req.actor,String(req.params.id),z.uuid().parse(req.params.item),checklistItemUpdate.parse(req.body))));
+ app.delete('/api/tasks/:id/checklist/:item',async(req,res)=>res.json(await removeChecklistItem(
+  req.actor,String(req.params.id),z.uuid().parse(req.params.item),checklistRevision.parse(req.body).revision)));
  app.put('/api/tasks/:id',async(req,res)=>{
   const input=taskInput.extend({reason:z.string().trim().min(5).max(4000),expectedVersion:z.number().int().positive()}).parse(req.body);
   await taskWrite(req,res,200,()=>editTask(req.actor,String(req.params.id),input,input.expectedVersion,input.reason));
@@ -623,7 +630,12 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const input=z.object({body:text,approvalId:z.uuid().optional()}).parse(req.body);
   await taskWrite(req,res,200,async()=>{await service.addComment(req.actor,String(req.params.id),input.body,input.approvalId);return {ok:true};});
  });
- app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),plannedDay:z.iso.date().optional(),proposedDeadline:date.optional(),expectedVersion:z.number().int().positive()}).parse(req.body))));
+ app.get('/api/tasks/:id/deadline-route',async(req,res)=>res.json(await service.previewDeadlineApproval(req.actor,String(req.params.id),z.string().min(1).max(100).optional().parse(req.query.reviewer))));
+ app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({
+  type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),plannedDay:z.iso.date().optional(),
+  proposedDeadline:date.optional(),expectedVersion:z.number().int().positive(),additionalReviewerId:z.string().min(1).max(100).optional(),
+  expectedRoute:z.array(z.string().min(1).max(100)).max(32).optional(),
+ }).parse(req.body))));
  app.post('/api/approvals/history-refresh',async(req,res)=>res.json(await service.queueApprovalHistories(req.actor)));
  app.put('/api/approvals/:id/reviewer',async(req,res)=>{
   res.json(await replaceCurrentReviewer(req.actor,z.uuid().parse(req.params.id),reviewerReplacementInput.parse(req.body)));

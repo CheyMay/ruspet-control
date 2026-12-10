@@ -36,7 +36,7 @@ after(async()=>{
  if(adminConnection){await adminConnection.query(`DROP DATABASE IF EXISTS ${database}`);await adminConnection.end();}
 });
 
-test('clarification stays in the queue until the original task is edited, then delegation removes it',async()=>{
+test('clarification stays in the queue and the original returns if its only delegation is canceled',async()=>{
  await db.pool.query("UPDATE users SET position='Аналитик' WHERE id=$1",[director.id]);
  const {id}=await workflow.createTask(director,input(lead.id));
  const monitoring=(await import('../server/pilot-monitoring.js')).pilotMonitoring;
@@ -50,8 +50,49 @@ test('clarification stays in the queue until the original task is edited, then d
  await workflow.editTask(director,id,{...input(lead.id),title:'ТЕСТ* Подготовить проверяемый результат'},1,'Уточнено по запросу');
  assert.equal((await service.detail(director,id)).delegationClarification,null);
  assert.match((await queued())?.reason||'',/делегирования|рукфил/iu);
+ const child=await workflow.delegateTask(lead,id,{assigneeId:worker.id,expectedVersion:(await task(id)).version});
+ assert.equal(await queued(),undefined);
+ const {changeTaskLifecycle}=await import('../server/task-lifecycle.js');
+ await changeTaskLifecycle(lead,child.id,{action:'cancel',version:(await task(child.id)).version,reason:'Изменился состав поручения'});
+ assert.match((await queued())?.reason||'',/Изменился состав поручения/);
  await workflow.delegateTask(lead,id,{assigneeId:worker.id,expectedVersion:(await task(id)).version});
  assert.equal(await queued(),undefined);
+});
+
+test('deadline preview shows the actual steps and adds a reviewer to one request only',async()=>{
+ const {id}=await workflow.createTask(director,input(worker.id));
+ const preview=await service.previewDeadlineApproval(worker,id,head.id);
+ assert.deepEqual(preview.route.map(step=>[step.userId,step.name]),[[director.id,director.name],[head.id,head.name]]);
+ assert.ok(preview.candidates.some(person=>person.id===head.id));
+ assert.ok(!preview.candidates.some(person=>person.id===director.id||person.id===worker.id));
+ const request={type:'deadline' as const,reason:'Клиент подтвердил дату встречи',proposedDeadline:new Date(Date.now()+4*86400000).toISOString(),
+  expectedVersion:(await task(id)).version,additionalReviewerId:head.id};
+ await assert.rejects(service.requestApproval(worker,id,{...request,expectedRoute:[director.id]}),/Маршрут согласования изменился/);
+ const result=await service.requestApproval(worker,id,{...request,expectedRoute:preview.route.map(step=>step.userId)});
+ const {approvals,reviewerSettings}=await service.detail(worker,id);
+ assert.deepEqual(approvals.find(approval=>approval.id===result.id)?.route.map(step=>step.userId),[director.id,head.id]);
+ assert.deepEqual(reviewerSettings?.deadline,[]);
+});
+
+test('checklist items retain revisions, follow the deadline day and keep their own progress',async()=>{
+ const checklist=await import('../server/task-checklist.js');
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const day=businessDay(deadline);
+ const later=businessDay(new Date(Date.parse(deadline)+86400000));
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline});
+ const fields={title:'Проверить документы',dueDay:day};
+ await assert.rejects(checklist.addChecklistItem(other,id,fields),/недоступна|могут менять/);
+ await assert.rejects(checklist.addChecklistItem(worker,id,{...fields,dueDay:later}),/позже крайнего срока/);
+ const item=await checklist.addChecklistItem(worker,id,fields);
+ const noDate=await checklist.addChecklistItem(director,id,{title:'Отправить письмо',dueDay:null});
+ const updated=await checklist.updateChecklistItem(worker,id,item.id,{revision:item.revision,done:true});
+ await assert.rejects(checklist.updateChecklistItem(worker,id,item.id,{revision:item.revision,done:false}),/Пункт изменился/);
+ await assert.rejects(checklist.updateChecklistItem(worker,id,item.id,{...fields,dueDay:later,revision:updated.revision}),/позже крайнего срока/);
+ const renamed=await checklist.updateChecklistItem(worker,id,item.id,{title:'Проверены все документы',dueDay:day,revision:updated.revision});
+ await checklist.removeChecklistItem(director,id,noDate.id,noDate.revision);
+ assert.deepEqual((await service.detail(worker,id)).checklist,{items:[renamed],editable:true});
+ assert.equal(renamed.done,true);
+ assert.equal((await task(id)).status,'active');
 });
 
 test('per-task approvers for deadlines are snapshotted and completion waits for the extra stage',async()=>{

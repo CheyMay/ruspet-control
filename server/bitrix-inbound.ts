@@ -3,7 +3,7 @@ import {delegatedTaskAccepted} from './delegation-review.js';
 import {deadlineCommentsResource,deadlineHistoryResource,refreshDeadlineHistory,refreshPastDeadlineComments} from './deadline-history.js';
 import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
 import {writeFields} from './bitrix-live.js';
-import {keepTaskApprovals} from './approval-updates.js';
+import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updates.js';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {pool,transaction,type Db} from './db.js';
 import {assert,AppError} from './domain.js';
@@ -140,10 +140,10 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   const base={...storedBase,bitrix_task_control:storedBase.bitrix_task_control??null};
   const exchange=link?(await db.query('SELECT sync_linked_tasks,price_field FROM bitrix_live_config WHERE id=1')).rows[0]:null;
   const linkedExchange=!!exchange?.sync_linked_tasks;
+  const previousRaw=link?(await db.query('SELECT raw FROM bitrix_task_snapshots WHERE external_id=$1',[remote.id])).rows[0]?.raw:null;
   const held=new Set<Property>();
   if(linkedExchange){
-   const snapshot=(await db.query('SELECT raw FROM bitrix_task_snapshots WHERE external_id=$1',[remote.id])).rows[0]?.raw;
-   const last=snapshot&&readDate(snapshot,'CHANGED_DATE'),current=readDate(raw,'CHANGED_DATE');
+   const last=previousRaw&&readDate(previousRaw,'CHANGED_DATE'),current=readDate(raw,'CHANGED_DATE');
    if(last&&current&&current<last)return {changed:false,conflict:false};
    const queued=(await db.query<{before:Task;after:Task}>(`SELECT payload#>'{data,before}' AS before,payload#>'{data,after}' AS after
     FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled') AND payload#>'{data,before}' IS NOT NULL
@@ -177,6 +177,10 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     !(permissionConflict&&workflowFields.includes(key))));
   const conflicts=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&
    (protectedFields.has(key)&&!(key==='status'&&localReview)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
+  if(link&&fieldValue(raw,'DEADLINE')!==undefined){
+   const previousDeadline=previousRaw&&fieldValue(previousRaw,'DEADLINE')!==undefined?readDate(previousRaw,'DEADLINE'):base.deadline;
+   await cancelMismatchedBitrixDeadline(db,id,previousDeadline,next.deadline);
+  }
   const merged={...local,...Object.fromEntries(changed.map(key=>[key,next[key]]))};
   const owner=(await db.query<User>('SELECT * FROM users WHERE id=$1',[merged.assignee_id])).rows[0];
   if(changed.length){
