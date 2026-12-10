@@ -172,17 +172,17 @@ export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,
  const after=data.after as Task|undefined;
  const before=data.before as Task|undefined;
  const native=linked.sync_linked_tasks&&!!resultText(kind,data);
- if(!native&&(kind==='approval_requested'&&data.direct===true||kind==='review_submitted'&&after&&!canSendReviewToBitrix(after)))return;
- if(linked.sync_linked_tasks&&!native&&!['created','comment'].includes(kind)&&(!before||!after||!writeFields(before,after,linked).length))return;
+ if(!native&&(kind==='approval_requested'&&data.direct===true||kind==='review_submitted'&&after&&(data.localReview||!canSendReviewToBitrix(after))))return;
+ if(linked.sync_linked_tasks&&!native&&!['created','comment'].includes(kind)&&(!before||!after||!writeFields(before,after,linked,data.localReview===true).length))return;
  if(after&&!linked.sync_linked_tasks){const people=(await db.query('SELECT user_id FROM bitrix_pilot_members WHERE user_id=ANY($1)',[[after.assignee_id,after.creator_id]])).rows;assert(new Set(people.map(p=>p.user_id)).size===new Set([after.assignee_id,after.creator_id]).size,409,'Для связанной задачи выбирайте исполнителя и постановщика из участников пилота.');}
  await db.query('INSERT INTO bitrix_operations(event_id,task_id,payload) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[eventId,taskId,JSON.stringify({kind,message,data,actorId})]);
 }
-export function writeFields(before:Task,after:Task,cfg:Pick<Config,'sync_linked_tasks'|'price_field'>){
+export function writeFields(before:Task,after:Task,cfg:Pick<Config,'sync_linked_tasks'|'price_field'>,localReview=false){
  const old=localValues(before),next=localValues(after);
  const settings:(keyof Values)[]=after.acceptance_required!=null&&after.acceptance_required!==before.acceptance_required?['bitrix_task_control']:[];
  if(after.result_required!=null&&old.result_required!==next.result_required)settings.push('result_required');
  return [...changeFields,...settings].filter(key=>!same(old[key],next[key])&&
-  (key!=='status'||after.status!=='review'||canSendReviewToBitrix(after))&&(!cfg.sync_linked_tasks||
+  (key!=='status'||after.status!=='review'||!localReview&&canSendReviewToBitrix(after))&&(!cfg.sync_linked_tasks||
   (key!=='price'||!!cfg.price_field)));
 }
 type QueueOperation={state:string;phase:string|null;attempts:number;payload:{kind:string;data?:{before?:Task;after?:Task}}};
@@ -218,8 +218,8 @@ export function canRestoreLinkedFields(before:Task,after:Task,cfg:Config){
   (!restore.includes('price')||taskPrice(before)!==null)&&
   (!restore.includes('status')||before.status==='active');
 }
-async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,cfg:Config,recovering=false,portalWasOnReview=false){
- const remote=await remoteValues(raw,cfg,before),old=localValues(before),next=localValues(after),changed=writeFields(before,after,cfg);
+async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,cfg:Config,recovering=false,portalWasOnReview=false,keepReviewLocal=false){
+ const remote=await remoteValues(raw,cfg,before),old=localValues(before),next=localValues(after),changed=writeFields(before,after,cfg,keepReviewLocal);
  const sharedReview=portalWasOnReview&&canSendReviewToBitrix(before);
  const localReview=!sharedReview&&old.status==='review'&&remote.status==='active'&&(cfg.sync_linked_tasks||requiresTaskReview(before));
  if(sharedReview&&old.status==='review'&&changed.includes('status'))
@@ -414,7 +414,7 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
      if(op.independent)assert(remote.assignee_id===op.independent.assignee_id&&remote.status===op.independent.status,409,
       'Исполнитель или статус изменились в Битрикс24. Сначала сверьте задачу.');
      const portalWasOnReview=(cfg.sync_linked_tasks?link.baseline?.inbound?.status:link.live_baseline?.status)==='review';
-     const plan=await outboundFields(before,after,raw,cfg,op.recovering,portalWasOnReview);
+     const plan=await outboundFields(before,after,raw,cfg,op.recovering,portalWasOnReview,data.localReview===true);
      ({retained,rebased,roleChanged,controlOff,resultUnavailable}=plan);
      if(plan.replay.includes('status')&&after.status==='completed'&&before.status==='active'&&
        bitrixAllowsDirectCompletion(before)&&remote.status!=='completed')

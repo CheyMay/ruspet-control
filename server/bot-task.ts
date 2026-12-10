@@ -42,7 +42,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const people=(await db.query('SELECT id,name FROM users WHERE id=ANY($1)',[ids])).rows;
  const name=(id:string)=>people.find(x=>x.id===id)?.name||id;
  const extra={id:t.id,list:p.list},back=[button('← К задаче','task',extra),button('Меню','home')];
- if(t.workspace_read_only){
+ if(t.workspace_read_only&&!t.approval_access){
   const description=t.description.trim()?'\n\n'+h(botExcerpt(t.description,700)):'';
   const result=await htmlScreen(u,ch,`<b>${h(compactTaskTitle(t.title))}</b> · #${h(taskNumber(t))}\n${h(botTaskStatus(t,now,!!pending))}\n\nИсполнитель · ${h(name(t.assignee_id))}\nПостановщик · ${h(name(t.creator_id))}\nКрайний срок · ${h(date(t.deadline))}${description}`,
    [[...(p.list?[button('К списку',p.list.op,p.list)]:[]),button('Меню','home')]]);

@@ -1,4 +1,4 @@
-import {activeTaskApproval,additionalReviewerLabel,completionApprovalRoute} from '../shared/actions.js';
+import {activeTaskApproval,additionalReviewerLabel} from '../shared/actions.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {z} from 'zod';
 import {transaction,type Db} from './db.js';
@@ -6,8 +6,10 @@ import {assert,canManage,canSee} from './domain.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import type {Approval,Step,Task,User} from '../shared/types.js';
 import {event,notify} from './service.js';
+import {completionPolicySteps} from './approval-policy.js';
+import {approvalLetter} from '../shared/approval-policy.js';
 
-const reviewers=z.array(z.string().trim().min(1).max(100)).max(8);
+export const reviewers=z.array(z.string().trim().min(1).max(100)).max(8);
 export const reviewerInput=z.object({deadline:reviewers,completion:reviewers,completionReviewerId:z.string().min(1).max(100).nullable().optional(),
  revision:z.number().int().nonnegative()});
 export const canConfigureTaskReviewers=(actor:User,task:Task)=>canManage(actor)||isWorkingUser(actor,task.creator_id);
@@ -18,7 +20,20 @@ export async function reviewerCandidates(db:Db,task:Task){
  return (await db.query<User>(`SELECT u.* FROM users u WHERE NOT u.root_access
   AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    OR (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
-    AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id))) ORDER BY u.name,u.id`)).rows.filter(u=>canSee(u,task));
+    AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id))) ORDER BY u.name,u.id`)).rows.filter(u=>canSee(u,task)||canManage(u));
+}
+
+export async function buildTaskReviewerRoute(db:Db,task:Task,user:User,base:Step[],configured:string[],selected:string[],preview=false){
+ const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
+ const existing=appendTaskReviewers(base,configured,requester);
+ const people=preview||selected.length?await reviewerCandidates(db,task):[];
+ const candidates=people.filter(person=>person.id!==task.assignee_id&&!isWorkingUser(user,person.id)&&!existing.some(step=>step.userId===person.id));
+ assert(selected.every(id=>candidates.some(person=>person.id===id)),422,'Выберите сотрудников вне текущего маршрута.');
+ const additional=[...new Set([...configured,...selected])];
+ assert(additional.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
+ const route=appendTaskReviewers(base,additional,requester);
+ await validateAdditionalReviewers(db,task,additional,route,preview||selected.length?people:undefined);
+ return {route,additional,candidates:candidates.map(({id,name})=>({id,name})),remaining:8-configured.length};
 }
 
 export async function taskReviewerSettings(db:Db,actor:User,task:Task){
@@ -46,6 +61,7 @@ export async function setTaskReviewers(actor:User,id:string,input:z.infer<typeof
   assert(completion.every(id=>id!==task.assignee_id&&id!==task.creator_id),422,'Дополнительную приёмку поручите другому сотруднику.');
   const canReplace=canConfigureTaskReviewers(actor,task);
   const assigned=input.completionReviewerId===undefined?task.completion_reviewer_id??null:input.completionReviewerId;
+  assert(!approvalLetter(task)||assigned===(task.completion_reviewer_id??null),422,'Для этой задачи основной согласующий определяется по коду.');
   assert(canReplace||(assigned===(task.completion_reviewer_id??null)&&
    (task.deadline_reviewers??[]).every((id,i)=>deadline[i]===id)&&(task.completion_reviewers??[]).every((id,i)=>completion[i]===id)),
   403,'Исполнитель может добавить согласующего. Для замены или удаления обратитесь к постановщику или руководителю.');
@@ -62,7 +78,7 @@ export async function setTaskReviewers(actor:User,id:string,input:z.infer<typeof
    const {rows:[submission]}=await db.query<{author_id:string;result:string}>(`SELECT author_id,result FROM task_submissions
     WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL ORDER BY round DESC LIMIT 1`,[id]);
    const requester=submission?.author_id??task.assignee_id;
-   const route=appendTaskReviewers(completionApprovalRoute({...task,completion_reviewer_id:assigned}),completion,requester);
+   const route=appendTaskReviewers(await completionPolicySteps(db,{...task,completion_reviewer_id:assigned},requester),completion,requester);
    assert(route.length&&!route.some(step=>step.userId===requester),422,'Выберите принимающего, который не сдавал эту задачу.');
    const {queueResultApproval}=await import('./workflow.js');
    await queueResultApproval(db,{...task,completion_reviewers:completion,completion_reviewer_id:assigned},requester,submission?.result??'',route);
@@ -87,14 +103,14 @@ export function appendTaskReviewers(route:Step[],ids:string[],requester:string){
  return [...route,...extra];
 }
 
-export async function validateAdditionalReviewers(db:Db,task:Task,ids:string[],route:Step[]){
+export async function validateAdditionalReviewers(db:Db,task:Task,ids:string[],route:Step[],people?:User[]){
  const additional=route.filter(step=>step.substituteFor||step.label===additionalReviewerLabel&&ids.includes(step.userId)).map(step=>step.userId);
  if(!additional.length)return;
- const allowed=new Set((await reviewerCandidates(db,task)).map(user=>user.id));
+ const allowed=new Set((people??await reviewerCandidates(db,task)).map(user=>user.id));
  assert(additional.every(id=>allowed.has(id)),422,'У дополнительного согласующего больше нет доступа. Обновите список в карточке.');
 }
 
-export const reviewerReplacementInput=z.object({userId:z.string().trim().min(1).max(100),
+export const reviewerReplacementInput=z.object({userId:z.string().trim().min(1).max(100).optional(),userIds:reviewers.optional(),
  reason:z.string().trim().min(5).max(500),revision:z.number().int().positive(),step:z.number().int().nonnegative(),
  targetStep:z.number().int().nonnegative().optional(),action:z.enum(['replace','append']).default('replace')});
 
@@ -112,11 +128,16 @@ export async function replaceCurrentReviewer(actor:User,id:string,input:z.input<
    409,'Этап согласования изменился. Откройте актуальную заявку.');
   const target=input.targetStep??input.step;
   const current=approval.route[target];
-  assert((action==='append'||current&&target>=input.step)&&input.userId!==approval.requester_id&&input.userId!==task.assignee_id&&
-   !approval.route.some(step=>step.userId===input.userId),422,'Выберите сотрудника вне состава этого согласования.');
-  assert((await reviewerCandidates(db,task)).some(person=>person.id===input.userId),422,'У сотрудника нет действующего доступа к задаче.');
+  const ids=[...new Set(action==='append'&&input.userIds?input.userIds:input.userId?[input.userId]:[])];
+  assert(ids.length&&ids.every(userId=>userId!==approval.requester_id&&userId!==task.assignee_id&&
+   !approval.route.some(step=>step.userId===userId)),422,'Выберите сотрудников вне состава этого согласования.');
+  if(action==='append')assert(ids.every(userId=>!approval.additional_reviewers?.includes(userId)),422,'Сотрудник уже добавлен в этот запрос.');
+  if(action==='replace')assert(current&&target>=input.step&&!current.requiredByPolicy,422,'Этот этап определяется по буквенному коду или важности задачи.');
+  const candidates=new Set((await reviewerCandidates(db,task)).map(person=>person.id));
+  assert(ids.every(userId=>candidates.has(userId)),422,'У выбранных сотрудников нет действующего доступа.');
+  const [userId]=ids;
   if(action==='replace'&&!canConfigureTaskReviewers(actor,task)){
-   const details={approvalId:id,step:target,from:current.userId,to:input.userId,reason:input.reason};
+   const details={approvalId:id,step:target,from:current.userId,to:userId,reason:input.reason};
    const request=(await db.query(`SELECT 1 FROM task_events WHERE task_id=$1 AND actor_id=$2 AND kind='approval_reviewer_requested'
     AND data @> $3::jsonb AND data->>'revision'=$4 LIMIT 1`,[task.id,actor.id,JSON.stringify(details),String(input.revision)])).rowCount;
    if(!request){
@@ -127,18 +148,18 @@ export async function replaceCurrentReviewer(actor:User,id:string,input:z.input<
   }
   const revision=approval.action_revision+1;
   if(action==='append'){
-   assert((approval.additional_reviewers??[]).length<8,422,'В заявке уже восемь дополнительных согласующих.');
-   const route=[...approval.route,{userId:input.userId,label:additionalReviewerLabel}];
-   await db.query('UPDATE approvals SET route=$2,action_revision=$3,additional_reviewers=array_append(additional_reviewers,$4) WHERE id=$1',
-    [id,JSON.stringify(route),revision,input.userId]);
+   assert((approval.additional_reviewers??[]).length+ids.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
+   const route=[...approval.route,...ids.map(userId=>({userId,label:additionalReviewerLabel}))];
+   await db.query('UPDATE approvals SET route=$2,action_revision=$3,additional_reviewers=additional_reviewers || $4::text[] WHERE id=$1',
+    [id,JSON.stringify(route),revision,ids]);
    if(!approval.deferred_until&&(!approval.clarification_requested_at||approval.clarification_answered_at))
     await notify(db,task.id,approval.route[input.step].userId,'Обновился маршрут согласования · #'+task.id,`approval:${id}:added:${revision}`);
-   await event(db,task.id,actor.id,'approval_reviewer_added','Добавлен этап открытого согласования',
-    {approvalId:id,reviewerId:input.userId,reason:input.reason});
+   await event(db,task.id,actor.id,'approval_reviewer_added','Добавлены согласующие в открытое согласование',
+    {approvalId:id,reviewerId:userId,reviewerIds:ids,reason:input.reason});
    return {ok:true};
   }
   const original=current.substituteFor??current.userId;
-  const route=approval.route.map((step,index)=>index===target?{...step,userId:input.userId,substituteFor:original}:step);
+  const route=approval.route.map((step,index)=>index===target?{...step,userId,substituteFor:original}:step);
   const change=approval.task_change?{...approval.task_change,routeIssue:false}:null;
   await db.query(`UPDATE approvals SET route=$2,action_revision=$3,
    deferred_until=CASE WHEN $5 THEN NULL ELSE deferred_until END,
@@ -149,9 +170,9 @@ export async function replaceCurrentReviewer(actor:User,id:string,input:z.input<
    AND split_part(dedupe_key,':',2)=$3 AND split_part(dedupe_key,':',1) IN ('approval','clarification-answer','defer')`,
   [task.id,current.userId,id]);
   await event(db,task.id,actor.id,'approval_reviewer_replaced',target===input.step?'Заменён согласующий на текущем этапе':'Заменён согласующий на будущем этапе',
-   {approvalId:id,step:target,from:current.userId,to:input.userId,original,reason:input.reason});
+   {approvalId:id,step:target,from:current.userId,to:userId,original,reason:input.reason});
   if(target===input.step&&(!approval.clarification_requested_at||approval.clarification_answered_at))
-   await notify(db,task.id,input.userId,'Вам передано согласование по задаче #'+task.id,`approval:${id}:replace:${revision}`);
+   await notify(db,task.id,userId,'Вам передано согласование по задаче #'+task.id,`approval:${id}:replace:${revision}`);
   return {ok:true};
  });
 }

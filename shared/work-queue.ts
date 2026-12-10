@@ -45,7 +45,7 @@ export function workQueue(data:Bootstrap,scope:WorkScope='mine'):WorkQueue{
   if(!previous||priority[item.kind]<priority[previous.kind])actions.set(item.taskId,item);
  }
  for(const task of data.tasks){
-  if(task.status==='completed'||personal&&task.workspace_read_only)continue;
+  if(task.status==='completed'||personal&&task.workspace_read_only&&!task.approval_access)continue;
   const own=isWorkingUser(user,task.assignee_id);
   if(!personal&&(own||(teamTasks?!teamTasks.has(task.id):!allVisible&&!members.has(task.assignee_id))))continue;
   const approval=approvals.get(task.id);

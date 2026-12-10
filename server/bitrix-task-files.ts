@@ -2,6 +2,7 @@ import {resolve} from 'node:path';
 import {rm,stat} from 'node:fs/promises';
 import {pool} from './db.js';
 import {AppError,assert,canSee} from './domain.js';
+import {hasTaskApprovalAccess} from './approval-access.js';
 import {archiveFile} from './bitrix-file-archive.js';
 import {bitrixId} from './bitrix-sync.js';
 import {fieldValue} from './bitrix-fields.js';
@@ -57,7 +58,7 @@ export async function taskBitrixFile(actor:User,taskId:string,key:Omit<Key,'exte
   coalesce($2,c.portal,g.portal) AS portal,(c.enabled OR l.live_enabled) AS enabled FROM tasks t
   JOIN bitrix_task_links l ON l.task_id=t.id CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g WHERE t.id=$1`,
  [taskId,process.env.BITRIX_PORTAL??null]);
- assert(task&&canSee(actor,task)&&allowQueue,404,'Файл недоступен.');
+ assert(task&&allowQueue&&(canSee(actor,task)||await hasTaskApprovalAccess(pool,task,actor)),404,'Файл недоступен.');
  const full={...key,externalId:task.external_id!};
  const jobId=idOf(full);
  assert(identifyFileJob(jobId),400,'Некорректный номер файла.');

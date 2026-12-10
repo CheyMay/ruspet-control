@@ -1,4 +1,4 @@
-import {appendTaskReviewers,canConfigureTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
+import {buildTaskReviewerRoute,canConfigureTaskReviewers} from './task-reviewers.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {groupTask,groupCompanyTask} from './task-groups.js';
 import {queueDeadlineHistories} from './deadline-history.js';
@@ -9,7 +9,10 @@ import {plannedInterval} from '../shared/analytics.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
-import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview,completionApprovalRoute} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview} from '../shared/actions.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
+import {completionPolicySteps} from './approval-policy.js';
+import {hasTaskApprovalAccess} from './approval-access.js';
 import {findDelegationClients,resolveCompanyResponsibility} from './company-responsibility.js';
 import {actingManager,delegatesFor} from './org.js';
 import {recordTaskAction,recordTaskBarrier} from './undo-record.js';
@@ -23,7 +26,7 @@ import {config,decideCore,event,notify,notifyTaskAssignment,refreshTaskFindings}
 import {assignmentWorkload,checkAssignmentPlanDeadline,checkPersonalPlanDay,requireTaskAcceptance,suggestWorkDay} from './personal-calendar.js';
 import {getCompany} from './okb.js';
 import {MockTaskProvider} from './providers.js';
-import type {Approval,Task,User} from '../shared/types.js';
+import type {Approval,Step,Task,User} from '../shared/types.js';
 import type {TaskInput} from './task-input.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 export type {TaskInput} from './task-input.js';
@@ -302,26 +305,47 @@ export async function editTaskPrice(u:User,id:string,price:number,version:number
  }));
 }
 
-export async function queueResultApproval(db:Db,task:Task,requesterId:string,result:string,route:ReturnType<typeof completionApprovalRoute>){
+export async function queueResultApproval(db:Db,task:Task,requesterId:string,result:string,route:Step[],additional=task.completion_reviewers??[]){
  const approvalId=randomUUID(),cfg=await config(db);
  await db.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,task_version,state,route,route_version,additional_reviewers)
-  VALUES($1,$2,$3,'completion',$4,$5,$6,'pending',$7,$8,$9)`,[approvalId,task.id,requesterId,'Результат передан на приёмку',result,task.version,JSON.stringify(route),cfg.version,task.completion_reviewers??[]]);
- await event(db,task.id,requesterId,'approval_requested','Результат передан постановщику',{approvalId,route,plan:result});
+  VALUES($1,$2,$3,'completion',$4,$5,$6,'pending',$7,$8,$9)`,[approvalId,task.id,requesterId,'Результат передан на приёмку',result,task.version,JSON.stringify(route),cfg.version,additional]);
+ await event(db,task.id,requesterId,'approval_requested','Результат передан на приёмку',{approvalId,route,plan:result});
  await queueDeadlineHistories(db,[task.id]);
  if(route[0].userId!==requesterId)await notify(db,task.id,route[0].userId,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
 }
-async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number,fileIds:string[]=[]){return transaction(async db=>{
- const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;assert(before&&canSee(u,before),404,'Задача недоступна.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
+async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number,fileIds:string[]=[],selected:string[]=[]){return transaction(async db=>{
+ const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
+ const deciding=action==='accept'||action==='return';
+ assert(before&&(canSee(u,before)||deciding&&await hasTaskApprovalAccess(db,before,u)),404,'Задача недоступна.');
+ assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  if(action==='submit'||action==='complete')await requireTaskAcceptance(u,before,db);
+ const hierarchy=action==='submit'||action==='complete'?await approvalHierarchy(db,true):null;
+ const policy=taskApprovalPolicy(before),hasPolicy=!!policy.letter||policy.sales;
+ const scope=approvalScope(hierarchy);
+ if(selected.length){
+  assert((action==='complete'||action==='submit')&&before.status==='active'&&canRequest(u,before),403,'Допсогласующих можно выбрать при сдаче открытой задачи.');
+  action='submit';
+ }
  if(action==='submit'){
   assert(canRequest(u,before),403,'Нет права сдавать задачу.');
   assert(before.status==='active',409,'Задача уже передана или завершена.');
-  assert(!bitrixAllowsDirectCompletion(before),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
-  if(before.creator_id===before.assignee_id&&before.acceptance_required===true)
+  assert(selected.length||!bitrixAllowsDirectCompletion(before),409,'Приёмка отключена в Битрикс24. Выберите «Завершить задачу».');
+  if(!hasPolicy&&!selected.length&&before.creator_id===before.assignee_id&&before.acceptance_required===true)
    assert(before.completion_reviewer_id||before.completion_reviewers?.length,409,'Назначьте другого принимающего в согласованиях задачи.');
  }
- else if(action==='complete')assert(canComplete(u,before,approvalScope(await approvalHierarchy(db,true))),403,'Завершите свою задачу или примите результат на приёмке.');
+ else if(action==='complete')assert(canComplete(u,before,scope),403,'Завершите свою задачу или примите результат на приёмке.');
  else assert(before.status==='review',409,'Задача не ожидает приёмки.');
+ const requester=[before.creator_id,before.assignee_id].find(id=>isWorkingUser(u,id))??u.id;
+ const extras=before.completion_reviewers??[];
+ const {route,additional}=action==='submit'&&(hasPolicy||selected.length||extras.length||before.completion_reviewer_id||before.acceptance_required===true||hierarchy)?
+  await buildTaskReviewerRoute(db,before,u,(await completionPolicySteps(db,before,requester))
+   .filter(step=>!selected.length||step.userId!==requester),extras,selected):{route:[],additional:extras};
+ if(action==='submit'&&!route.length){
+  if(hasPolicy){
+   if(policy.letter==='З'&&!policy.sales)assert(isWorkingUser(u,before.assignee_id),403,'Задачу с кодом «З» завершает исполнитель.');
+   action='complete';
+  }else if(extras.length||before.completion_reviewer_id)assert(false,422,'Выберите другого согласующего для этой задачи.');
+ }
  if(action==='return')assert(comment.trim().length>=5,400,'Укажите причину возврата, минимум 5 символов.');
  assert(!fileIds.length||action==='submit'||action==='complete',400,'Добавляйте файлы при сдаче результата или закрытии задачи.');
  if((action==='submit'||action==='complete')&&taskRequiresResult(before))
@@ -351,19 +375,12 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
  const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:isWorkingUser(u,before.creator_id)?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
- const extras=after.completion_reviewers??[];
- const requester=[before.creator_id,before.assignee_id].find(id=>isWorkingUser(u,id))??u.id;
- const route=action==='submit'&&(extras.length||after.completion_reviewer_id||after.acceptance_required===true||await approvalHierarchy(db,true))?
-  appendTaskReviewers(completionApprovalRoute(after),extras,requester):[];
- if(action==='submit'&&(extras.length||after.completion_reviewer_id)){
-  assert(route.length,422,'Выберите другого согласующего для этой задачи.');
-  await validateAdditionalReviewers(db,after,extras,route);
- }
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],
-  {before,after,comment,files,...(route.length?{waitingForApproval:true}:{})});
+  {before,after,comment,files,...(route.length?{waitingForApproval:true,
+   localReview:route.length>1||route[0].userId!==after.creator_id||additional.length>0}:{})});
  await refreshTaskFindings(db,after,u);
  if(completing)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
- if(route.length)await queueResultApproval(db,after,u.id,comment,route);
+ if(route.length)await queueResultApproval(db,after,u.id,comment,route,additional);
  else if(action!=='submit'||before.creator_id!==u.id)await notify(db,id,action==='submit'?before.creator_id:before.assignee_id,`${labels[action]} · #${id}${comment.trim()?': '+comment:''}`,`review:${id}:${after.version}`);
  return {state:status};
 });}
@@ -378,4 +395,6 @@ export async function taskAssignees(u:User,id:string,db:Db=pool){
 
 export async function editTask(...args:Parameters<typeof editTaskCore>){return recordTaskAction(args[0],args[1],'Изменение параметров задачи',()=>editTaskCore(...args));}
 
-export async function reviewTask(...args:Parameters<typeof reviewTaskCore>){return recordTaskAction(args[0],args[1],'Приёмка / сдача результата',()=>reviewTaskCore(...args));}
+export async function reviewTask(...args:Parameters<typeof reviewTaskCore>){
+ return recordTaskAction(args[0],args[1],'Приёмка / сдача результата',()=>reviewTaskCore(...args),args[2]==='accept'||args[2]==='return');
+}

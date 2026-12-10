@@ -69,7 +69,7 @@ const transport:BitrixRequest=async<T>(method:BitrixMethod,body:any,_observe?:Pa
  throw Error('Unexpected fixture method '+method);
 };
 async function makeLinked(externalId:string){
- const input={title:'РЗМ* Пилотная задача фикстуры',description:'Проверка обмена',assigneeId:anna.id,price:10000,deadline:'2026-12-10T15:00:00.000Z',plannedStart:null,plannedEnd:null,important:true,customerRisk:false,parentId:null};
+ const input={title:'РОМ* Пилотная задача фикстуры',description:'Проверка обмена',assigneeId:anna.id,price:10000,deadline:'2026-12-10T15:00:00.000Z',plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null};
  const made=await workflow.createTask(director,input),task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[made.id])).rows[0];
  remote.set(externalId,{id:externalId,chatId:externalId,title:task.title,description:task.description,deadline:task.deadline,status:'2',responsibleId:'202',createdBy:'201',groupId:'123',taskControl:'Y',ufPrice:10000,ufNotes:{text:'Не терять вложенные значения',items:[1,2]},auditors:['201'],ufTaskWebdavFiles:['77']});
  await (await import('../server/bitrix-sync.js')).linkTask(transport,task.id,externalId);
@@ -91,9 +91,9 @@ after(async()=>{if(server)await new Promise<void>(r=>server.close(()=>r()));if(s
 test('verified event mode skips background task scans and reads an idle task only when its ID is queued',async()=>{
  const task=await makeLinked('9799');
  await db.pool.query("UPDATE bitrix_event_capture SET enabled=true,verified_at=now() WHERE id=1");
- const before=calls.length;remote.get('9799')!.title='РЗМ* Изменено по событию';
+ const before=calls.length;remote.get('9799')!.title='РОМ* Изменено по событию';
  await live.tickLiveSync(transport);assert.equal(calls.slice(before).filter(c=>c.method==='tasks.task.get'&&String(c.body.taskId)==='9799').length,0);
- await live.tickLiveSync(transport,{taskIds:[task.id],poll:false});assert.equal((await db.pool.query('SELECT title FROM tasks WHERE id=$1',[task.id])).rows[0].title,'РЗМ* Изменено по событию');
+ await live.tickLiveSync(transport,{taskIds:[task.id],poll:false});assert.equal((await db.pool.query('SELECT title FROM tasks WHERE id=$1',[task.id])).rows[0].title,'РОМ* Изменено по событию');
  await db.pool.query('UPDATE bitrix_event_capture SET enabled=false,verified_at=NULL WHERE id=1');await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
 });
 
@@ -503,7 +503,7 @@ test('legacy live exchange sends completion when additional acceptance was local
 test('delegated acceptance from Bitrix submits a source for its own acceptance before closing it',async()=>{
  const lead=(await db.pool.query<User>("SELECT * FROM users WHERE id='lead-msk'")).rows[0];
  await fields.mapBitrixUser(transport,lead.id,'204',true);await db.pool.query("INSERT INTO bitrix_pilot_members(user_id,pilot_role) VALUES($1,'leader')",[lead.id]);
- const source=await workflow.createTask(director,{title:'РЗМ* Источник поручения',description:'Фикстура автоматической сдачи',assigneeId:lead.id,price:55000,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
+ const source=await workflow.createTask(director,{title:'РОМ* Источник поручения',description:'Фикстура автоматической сдачи',assigneeId:lead.id,price:55000,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
  const child=await workflow.delegateTask(lead,source.id,{assigneeId:anna.id,expectedVersion:1});
  for(const [id,externalId,owner,creator] of [[source.id,'9801','204','201'],[child.id,'9802','202','204']]){
   const task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
@@ -522,7 +522,7 @@ test('delegated acceptance from Bitrix submits a source for its own acceptance b
  for(let i=0;i<2;i++)await live.tickLiveSync(transport);
  assert.equal(remote.get('9801')!.status,'5');
  assert.equal((await db.pool.query('SELECT count(*)::int n FROM delegation_auto_reviews WHERE source_id=$1',[source.id])).rows[0].n,1);
- const oldSource=await workflow.createTask(director,{title:'РЗМ* Историческая сверка',description:'Фикстура первичного выравнивания',assigneeId:lead.id,price:0,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
+ const oldSource=await workflow.createTask(director,{title:'РОМ* Историческая сверка',description:'Фикстура первичного выравнивания',assigneeId:lead.id,price:0,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
  const oldChild=await workflow.delegateTask(lead,oldSource.id,{assigneeId:anna.id,expectedVersion:1}),oldTask=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[oldChild.id])).rows[0];
  remote.set('9803',{id:'9803',chatId:'9803',title:oldTask.title,description:oldTask.description,deadline:null,status:'5',responsibleId:'202',createdBy:'204',groupId:'123',taskControl:'Y',ufPrice:0});
  await (await import('../server/bitrix-sync.js')).linkTask(transport,oldChild.id,'9803');await live.activateLiveTask(transport,oldChild.id,true);
@@ -537,7 +537,7 @@ test('all task fields survive staging and a live queue synchronizes edits, price
  const snapshot=(await db.pool.query("SELECT raw FROM bitrix_task_snapshots WHERE external_id=901")).rows[0].raw;
  assert.deepEqual(snapshot.ufNotes,{text:'Не терять вложенные значения',items:[1,2]});
  assert((calls.find(c=>c.method==='tasks.task.get')!.body.select as string[]).includes('UF_NOTES'));
- const edited={title:'РЗМ* Изменена пилотная фикстура',description:task.description,assigneeId:ivan.id,price:55000,deadline:task.deadline,plannedStart:null,plannedEnd:null,important:task.important,customerRisk:task.customer_risk,parentId:null};
+ const edited={title:'РОМ* Изменена пилотная фикстура',description:task.description,assigneeId:ivan.id,price:55000,deadline:task.deadline,plannedStart:null,plannedEnd:null,important:task.important,customerRisk:task.customer_risk,parentId:null};
  await workflow.editTask(director,task.id,edited,task.version,'Проверка настоящего обмена');
  assert.equal((await fields.taskIntegration(ivan,task.id)).state,'pending');
  const result=await live.tickLiveSync(transport);assert.equal(result.sent,1);assert.equal(remote.get('901')!.ufPrice,55000);assert.equal(remote.get('901')!.responsibleId,'203');
@@ -580,11 +580,11 @@ test('task acceptance can be changed independently of the result and verified ag
 });
 
 test('remote changes pull in with history; conflicts and unknown comment sends block only their task without duplicate retries',async()=>{
- let task=await makeLinked('902');remote.get('902')!.ufPrice=500000;remote.get('902')!.title='РЗМ* Изменено на портале';await live.tickLiveSync(transport);
- task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0];assert.equal(Number(task.price),500000);assert.equal(task.title,'РЗМ* Изменено на портале');
- const edit={title:'РЗМ* Локальное название',description:task.description,assigneeId:anna.id,price:500000,deadline:task.deadline,plannedStart:null,plannedEnd:null,important:task.important,customerRisk:task.customer_risk,parentId:null};
- await workflow.editTask(director,task.id,edit,task.version,'Локальная правка для сверки');remote.get('902')!.title='РЗМ* Конкурирующая правка';await live.tickLiveSync(transport);
- assert.equal((await fields.taskIntegration(anna,task.id)).state,'blocked');assert.equal(remote.get('902')!.title,'РЗМ* Конкурирующая правка');
+ let task=await makeLinked('902');remote.get('902')!.ufPrice=500000;remote.get('902')!.title='РОМ* Изменено на портале';await live.tickLiveSync(transport);
+ task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0];assert.equal(Number(task.price),500000);assert.equal(task.title,'РОМ* Изменено на портале');
+ const edit={title:'РОМ* Локальное название',description:task.description,assigneeId:anna.id,price:500000,deadline:task.deadline,plannedStart:null,plannedEnd:null,important:task.important,customerRisk:task.customer_risk,parentId:null};
+ await workflow.editTask(director,task.id,edit,task.version,'Локальная правка для сверки');remote.get('902')!.title='РОМ* Конкурирующая правка';await live.tickLiveSync(transport);
+ assert.equal((await fields.taskIntegration(anna,task.id)).state,'blocked');assert.equal(remote.get('902')!.title,'РОМ* Конкурирующая правка');
  const other=await makeLinked('903');await service.addComment(director,other.id,'Комментарий с неизвестным результатом отправки');lostComment=true;await live.tickLiveSync(transport);lostComment=false;
  assert.equal((await fields.taskIntegration(anna,other.id)).state,'uncertain');const writes=calls.filter(c=>c.method==='tasks.task.chat.message.send').length;
  await service.addComment(director,other.id,'Следующий комментарий ждёт сверки предыдущего');await live.tickLiveSync(transport);assert.equal(calls.filter(c=>c.method==='tasks.task.chat.message.send').length,writes);
@@ -641,8 +641,8 @@ test('independent portal edits survive outbound writes; unknown messages without
  await db.pool.query('UPDATE bitrix_live_config SET enabled=true WHERE id=1');
  let task=await makeLinked('905');
  await workflow.editTask(director,task.id,{title:task.title,description:task.description,assigneeId:anna.id,price:12000,deadline:task.deadline,plannedStart:null,plannedEnd:null,important:task.important,customerRisk:task.customer_risk,parentId:null},task.version,'Изменяем только цену');
- remote.get('905')!.title='РЗМ* Независимое изменение Битрикс24';await live.tickLiveSync(transport);
- task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0];assert.equal(task.title,'РЗМ* Независимое изменение Битрикс24');assert.equal(Number(task.price),12000);assert.equal((await fields.taskIntegration(anna,task.id)).state,'synced');
+ remote.get('905')!.title='РОМ* Независимое изменение Битрикс24';await live.tickLiveSync(transport);
+ task=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.id])).rows[0];assert.equal(task.title,'РОМ* Независимое изменение Битрикс24');assert.equal(Number(task.price),12000);assert.equal((await fields.taskIntegration(anna,task.id)).state,'synced');
  await service.addComment(director,task.id,'Комментарий мог не дойти до портала');lostBeforeDelivery=true;await live.tickLiveSync(transport);lostBeforeDelivery=false;
  const uncertain=(await db.pool.query("SELECT event_id FROM bitrix_operations WHERE task_id=$1 AND state='uncertain'",[task.id])).rows[0].event_id;
  await assert.rejects(()=>live.recoverOperation(transport,uncertain,'verify'),/не найден/);assert.equal((await fields.taskIntegration(anna,task.id)).state,'uncertain');

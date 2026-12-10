@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {transaction,type Db} from './db.js';
 import {assert,canSee} from './domain.js';
+import {hasTaskApprovalAccess} from './approval-access.js';
 import type {User,Task} from '../shared/types.js';
 import {accountUserId} from '../shared/work-user.js';
 export type ActionState={task:Task;approvals:any[];submissions:any[];controls:any[];events:any[];comments:any[];decisions:any[];outbox:any[];rules:number};
@@ -28,10 +29,11 @@ export async function spawnedTasks(db:Db,eventIds:string[]){
  return !!(await db.query(`SELECT 1 FROM task_acceptance_events e JOIN business_runs r USING(event_id)
   WHERE e.event_id=ANY($1::uuid[]) AND r.task_id IS NOT NULL LIMIT 1`,[eventIds])).rowCount;
 }
-export async function recordTaskAction<T>(u:User,id:string,label:string,run:()=>Promise<T>):Promise<T>{
+export async function recordTaskAction<T>(u:User,id:string,label:string,run:()=>Promise<T>,approvalAccess=false):Promise<T>{
  return transaction(async db=>{
   await lockDelegationChain(db,id);
-  const task=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;assert(task&&canSee(u,task),404,'Задача недоступна.');
+  const task=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
+  assert(task&&(canSee(u,task)||approvalAccess&&await hasTaskApprovalAccess(db,task,u)),404,'Задача недоступна.');
   const before=await actionState(db,id),result=await run(),after=await actionState(db,id);
   const known=new Set(before.events.map(e=>e.id)),added=after.events.filter(e=>!known.has(e.id));
   assert(added.every(e=>e.actor_id===u.id),409,'Параллельно произошло другое действие. Обновите задачу.');

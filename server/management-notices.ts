@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
 import {approvalHierarchy,codeRequiresReview,needsSalesDeadlineApproval} from './approval-hierarchy.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {taskNumber} from '../shared/task-number.js';
 import {controlsTask,staffWorkIds} from './staff-rollout.js';
@@ -70,8 +71,12 @@ async function tasksFromPreviousWeek(db:Db,head:string,week:string){
   FROM tasks t JOIN users u ON u.id=t.assignee_id WHERE t.status='active' AND NOT u.root_access
   AND t.created_at>=$2::timestamptz-interval '7 days' AND t.created_at<$2::timestamptz
   ORDER BY t.created_at DESC,t.id`,[head,week+'T00:00:00+03:00']);
- return rows.map(t=>({id:t.id,number:taskNumber(t),title:t.title,assignee:t.name,watched:t.watched,
-  required:t.assignee_id!==t.creator_id&&(needsSalesDeadlineApproval(t)||codeRequiresReview(t)||t.creator_id===head)}));
+ return rows.map(t=>{
+  const {letter,sales}=taskApprovalPolicy(t);
+  const fixed=!!letter||sales;
+  return {id:t.id,number:taskNumber(t),title:t.title,assignee:t.name,watched:!fixed&&t.watched,fixed,
+   required:sales||!fixed&&t.assignee_id!==t.creator_id&&(needsSalesDeadlineApproval(t)||codeRequiresReview(t)||t.creator_id===head)};
+ });
 }
 export async function weeklyDirectorTasks(actor:User,week:string,now=new Date()){
  const hierarchy=await approvalHierarchy(pool);

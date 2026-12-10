@@ -1,7 +1,7 @@
 import {QuickTaskReview} from './QuickTaskReview.js';
 import {quickReviewItems,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
-import {FixedTaskTime,ReviewerReplacement,TaskLifecycle,TaskReviewers} from './TaskExecutionSettings.js';
+import {AdditionalReviewerPicker,FixedTaskTime,ReviewerReplacement,TaskLifecycle,TaskReviewers} from './TaskExecutionSettings.js';
 import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
 import {PilotMonitoring} from './PilotMonitoring.js';
 import {TaskId,TaskNumbers,TaskReferences} from './TaskId.js';
@@ -87,7 +87,7 @@ import {approvalChangeLines} from '../shared/approval-changes.js';
 import { CompleteTaskDialog,ReviewActions,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
 import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
-import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canAcceptCurrentResult,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import { History as TaskHistory } from './History.js';
 import { Operations } from './Operations.js';
 import {api,ApiError,loadWorkspace,viewAs} from './api.js';
@@ -492,8 +492,7 @@ export function App(){
   const rows=tasks.slice(tablePage*50,tablePage*50+50);
   const eligible=rows.filter(task=>{
    const approval=data!.approvals.find(item=>activeTaskApproval(task,item));
-   return !task.workspace_read_only&&task.status==='review'&&canReview(data!.user,task)&&approval?.type!=='deadline'
-    &&(!approval?.clarification_requested_at||!!approval.clarification_answered_at);
+   return canAcceptCurrentResult(data!.user,task,approval);
   });
   const selectedReview=eligible.filter(row=>bulkReviewIds.includes(row.id));
 
@@ -535,7 +534,7 @@ export function App(){
     <td className="mono">{t.transfer_count||'—'}</td>
     <td><div className="task-row-actions">
      {!viewingEmployee&&!t.workspace_read_only&&t.assignee_id===data!.user.id&&t.assignment_pending&&<button type="button" className="button secondary" onClick={()=>void openTask(t.id)}>Ознакомиться</button>}
-     {!viewingEmployee&&!t.workspace_read_only&&t.status==='review'&&canReview(data!.user,t)&&approval?.type!=='deadline'&&(!approval?.clarification_requested_at||!!approval.clarification_answered_at)&&
+     {!viewingEmployee&&canAcceptCurrentResult(data!.user,t,approval)&&
       <button type="button" className="button primary" disabled={busy} onClick={()=>void act(`/tasks/${t.id}/review`,{action:'accept',comment:'',expectedVersion:t.version},'POST','Результат принят, задача завершена.')}>Принять результат</button>}
      {!viewingEmployee&&!t.workspace_read_only&&canComplete(data!.user,t,data!.approvalScope)&&approval?.type!=='completion'&&!blockedByAcceptance&&
       <button type="button" className="button secondary" disabled={busy} onClick={()=>{beginCompletion(t);}}>Завершить</button>}
@@ -644,7 +643,7 @@ export function App(){
  const showQuickReview=()=>{setError('');go('actions',undefined,undefined,'all',true,{quick:'1'});};
  const renderQuickReview=(item:QuickReviewItem,taskDetail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=><QuickReviewCard
   key={item.key} item={item} detail={taskDetail} data={data} busy={busy} error={error} act={act} done={done} lock={lock}/>;
- const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&!taskIndex.get(a.task_id)?.workspace_read_only);
+ const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&(!taskIndex.get(a.task_id)?.workspace_read_only||taskIndex.get(a.task_id)?.approval_access));
  const scopedMetrics=summarize(matchingTasks,now,pendingTasks);
  const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||(t.status==='active'||t.status==='review')).length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'К ознакомлению',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'completed',label:'Завершены'},...(scopedMetrics.canceled?[{id:'canceled',label:'Отменены',count:scopedMetrics.canceled}]:[])];
  const cardReadOnly=viewingEmployee||!!detail?.task.workspace_read_only;
@@ -656,7 +655,7 @@ export function App(){
  const cardTab=drawerTab==='result-review'?'result':drawerTab==='edit-approval'?'approvals':
   ['result','approvals','discussion','history'].includes(drawerTab)?drawerTab:'info';
  const cardApprovalTurn=cardApproval?approvalTurn(cardApproval):null;
- const cardCanDecide=!!cardApprovalTurn&&!cardReadOnly&&isWorkingUser(data.user,cardApprovalTurn.userId)&&
+ const cardCanDecide=!!cardApprovalTurn&&!viewingEmployee&&(!cardReadOnly||detail?.task.approval_access)&&isWorkingUser(data.user,cardApprovalTurn.userId)&&
   (cardApprovalTurn.clarification||!cardApproval?.task_change?.routeIssue);
  const cardCanReview=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status==='review'&&canReview(data.user,detail.task,detail.approvalScope);
  const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&!detail.task.fixed_start&&(detail.task.status==='active'||detail.task.status==='review')&&allowedRequest(data.user,detail.task);
@@ -667,7 +666,7 @@ export function App(){
  const displayedApproval=cardApproval??detail?.approvals[0];
  const earlierApprovals=detail?.approvals.filter(approval=>approval.id!==displayedApproval?.id)??[];
  let cardAction:{label:string;run:()=>void}|undefined;
- if(detail&&!cardReadOnly){
+ if(detail&&(!cardReadOnly||cardCanDecide)){
   if(cardCanDecide)cardAction={label:cardTab==='approvals'?'К текущему запросу':cardApprovalTurn?.clarification?'Ответить на уточнение':'Рассмотреть запрос',run:()=>showTaskSection('approvals')};
   else if(detail.editAccess.canDecide)cardAction={label:cardTab==='approvals'?'К запросу на правку':'Рассмотреть правку',run:()=>showTaskSection('edit-approval')};
   else if(cardBlockedByAcceptance)cardAction={label:'Ознакомиться',run:()=>showTaskSection('plan')};
@@ -1039,9 +1038,9 @@ export function App(){
   {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
    withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
-   close={()=>setCompletingTask(null)} save={(comment,fileIds)=>completionMode==='accept'&&completionApproval?
+   close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds)=>completionMode==='accept'&&completionApproval?
     act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
-    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,expectedVersion:completingTask.version},'POST',completionMode==='submit'?'Результат передан на приёмку':completionMode==='accept'?'Результат принят':'Задача завершена')}/>}
+    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,expectedVersion:completingTask.version},'POST',completionMode==='submit'||additionalReviewerIds.length?'Результат передан на приёмку':completionMode==='accept'?'Результат принят':'Задача завершена')}/>}
   {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
@@ -1072,9 +1071,9 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
   if(saved&&(!approval||path.startsWith('/approvals/')))done();
   return saved;
  };
- const review=(action:'complete'|'submit'|'accept'|'return',comment:string,fileIds:string[]=[])=>save(
-  '/tasks/'+encodeURIComponent(task.id)+'/review',{action,comment,fileIds,expectedVersion:task.version},'POST',
-  action==='complete'?'Задача завершена':action==='submit'?'Результат передан на приёмку':action==='accept'?'Результат принят':'Задача возвращена в работу');
+ const review=(action:'complete'|'submit'|'accept'|'return',comment:string,fileIds:string[]=[],additionalReviewerIds:string[]=[])=>save(
+  '/tasks/'+encodeURIComponent(task.id)+'/review',{action,comment,fileIds,additionalReviewerIds,expectedVersion:task.version},'POST',
+  action==='submit'||additionalReviewerIds.length?'Результат передан на приёмку':action==='complete'?'Задача завершена':action==='accept'?'Результат принят':'Задача возвращена в работу');
  return <>
   <div className="quick-review-title">
    <div><TaskId number={taskNumber(task)}/> <Badge state={status}>{status==='overdue'?'Просрочена':undefined}</Badge></div>
@@ -1112,7 +1111,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
        act={save} deadlineAction={mayMove?{label:'Перенести срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>}
       {resultAction&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
-       save={(comment,fileIds)=>review(resultAction,comment,fileIds)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
+       save={(comment,fileIds,reviewers)=>review(resultAction,comment,fileIds,reviewers)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
       {mayMove&&(transfer?<RequestModal inline type="deadline" task={task}
        plannedDay={transfer.plannedDay} initialDeadline={transfer.plannedDay?transfer.plannedDay+'T18:00':undefined}
        min={data.rules.responseMinLength} busy={disabled} error={error} close={()=>setTransfer(null)}
@@ -1187,7 +1186,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,quick=false,taskD
  const change=a.task_change;
  const active=!!task&&activeTaskApproval(task,a);
  const shownState=a.canceled_at?'canceled':a.state==='pending'&&!active?'stale':a.state;
- const canDecide=active&&!task?.workspace_read_only&&!change?.routeIssue&&isWorkingUser(data.user,actor?.id)&&!waiting&&(a.type==='completion'||!isWorkingUser(data.user,a.requester_id));
+ const canDecide=active&&(!task?.workspace_read_only||task.approval_access)&&!change?.routeIssue&&isWorkingUser(data.user,actor?.id)&&!waiting&&(a.type==='completion'||!isWorkingUser(data.user,a.requester_id));
  const canAnswer=active&&!task?.workspace_read_only&&waiting&&isWorkingUser(data.user,a.requester_id);
  const isDeadline=a.type==='deadline';
  const editDeadlineInline=!viewingEmployee&&canDecide&&canSetApprovedDeadline(turn.userId??'',a,task,{
@@ -1291,7 +1290,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,quick=false,taskD
    {discussion.map(c=><article className="comment" key={c.id}><div><strong>{data.users.find(u=>u.id===c.author_id)?.name}<small>{date(c.created_at,true)}</small></strong><p>{c.body}</p></div></article>)}
    {a.clarification_question&&!discussion.some(c=>c.kind==='clarification'&&c.body==='Уточнение по согласованию: '+a.clarification_question)&&<p>Уточнение по согласованию: {a.clarification_question}</p>}
    {a.clarification_answer&&!discussion.some(c=>c.kind==='clarification'&&c.body==='Ответ на уточнение: '+a.clarification_answer)&&<p>Ответ на уточнение: {a.clarification_answer}</p>}
-   {!viewingEmployee&&!task?.workspace_read_only&&(canAnswer?<div className="decision-form">
+   {!viewingEmployee&&(!task?.workspace_read_only||task.approval_access)&&(canAnswer?<div className="decision-form">
     <textarea aria-label="Ответ на уточнение" placeholder="Ответьте на вопрос согласующего…" value={answer} onChange={e=>setAnswer(e.target.value)} maxLength={4000}/>
     <button type="button" className="button primary" disabled={busy||answer.trim().length<5} onClick={async()=>{
      if(await act(`/approvals/${a.id}/clarification`,{answer,expectedRevision:a.action_revision},'POST','Ответ добавлен. Запрос вернулся тому же согласующему.'))setAnswer('');
@@ -1318,28 +1317,28 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
  type:'deadline'|'completion';task:Task;initialDeadline?:string;plannedDay?:string;min:number;busy:boolean;error:string;close:()=>void;
  submit:(body:unknown)=>Promise<void>;inline?:boolean;
 }){
- const [reviewer,setReviewer]=useState(''),[preview,setPreview]=useState<DeadlineRoutePreview|null>(null);
+ const [reviewers,setReviewers]=useState<string[]>([]),[preview,setPreview]=useState<DeadlineRoutePreview|null>(null);
  const [routeError,setRouteError]=useState(''),[revision,refreshRoute]=useState(0);
- const routeKey=JSON.stringify([task.id,task.version,task.reviewer_revision,reviewer,revision]);
+ const routeKey=JSON.stringify([task.id,task.version,task.reviewer_revision,reviewers,revision]);
  const [loadedRoute,setLoadedRoute]=useState('');
  const routeReady=type!=='deadline'||!!preview&&loadedRoute===routeKey;
  useEffect(()=>{
   if(type!=='deadline')return;
   let current=true;
   setRouteError('');
-  const query=reviewer?'?reviewer='+encodeURIComponent(reviewer):'';
+  const query=reviewers.length?'?'+new URLSearchParams(reviewers.map(id=>['reviewer',id])):'';
   api<DeadlineRoutePreview>('/tasks/'+encodeURIComponent(task.id)+'/deadline-route'+query,'GET',undefined,{timeout:10000})
    .then(value=>{if(current){setPreview(value);setLoadedRoute(routeKey);}})
    .catch(error=>{if(current)setRouteError(error.message);});
   return ()=>{current=false;};
- },[type,task.id,reviewer,routeKey]);
+ },[type,task.id,reviewers,routeKey]);
  const form=<form className={inline?'quick-review-form':'modal task-action-dialog'} role={inline?undefined:'dialog'}
   aria-modal={inline?undefined:true} aria-label="Новый запрос" onSubmit={event=>{
   event.preventDefault();
   if(!routeReady)return;
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};
-  const route=type==='deadline'&&preview?{expectedRoute:preview.route.map(step=>step.userId),additionalReviewerId:reviewer||undefined}:{};
+  const route=type==='deadline'&&preview?{expectedRoute:preview.route.map(step=>step.userId),additionalReviewerIds:reviewers}:{};
   void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})});
  }}>
   <div className="panel-heading"><h2>{type==='deadline'?'Запросить перенос срока':'Запросить закрытие'}</h2>
@@ -1357,11 +1356,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
      !routeReady?<p className="muted" role="status">Проверяем маршрут…</p>:
      <><p className="muted">{preview?.reason}</p>{preview?.route.length?<ol>{preview.route.map((step,index)=><li key={index}>{step.name} · {step.label}</li>)}</ol>:
       <p>Крайний срок изменится сразу после отправки.</p>}</>}
-    {!!preview?.candidates.length&&<label>Дополнительный согласующий для этого запроса
-     <select value={reviewer} disabled={busy} onChange={event=>setReviewer(event.target.value)}>
-      <option value="">Не добавлять</option>{preview.candidates.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-     </select>
-    </label>}
+    {preview&&<AdditionalReviewerPicker people={preview.candidates} ids={reviewers} change={setReviewers} limit={preview.remaining??8} disabled={busy}/>}
     {error&&<button type="button" className="text-button" disabled={busy} onClick={()=>refreshRoute(value=>value+1)}>Обновить маршрут</button>}
    </section>
   </>}
@@ -1376,5 +1371,5 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
 }
 function Settings({data,busy,act}: {data:Bootstrap;busy:boolean;act:Act}){
  const [rules,setRules]=useState<Rules>(data.rules);const admin=data.user.role==='admin';const selectors=[{id:'branchManager',name:'Руководитель филиала'},{id:'salesHead',name:'Руководитель продаж'},{id:'director',name:'Директор'},{id:'creator',name:'Постановщик'}];
- return <div className="settings-grid"><form className="panel settings-form" onSubmit={e=>{e.preventDefault();void act('/rules',{rules,expectedVersion:data.rulesVersion},'PUT');}}><div className="panel-heading"><div><h2>Правила контроля</h2><p>Изменения сохраняются отдельной версией</p></div><Badge state="active">v{data.rulesVersion}</Badge></div><label className="toggle-row"><span><strong>Показывать планирование</strong><small>Плановые даты, нагрузка и проверки планирования. Данные сохраняются при выключении.</small></span><input type="checkbox" checked={!!rules.showPlanning} disabled={!admin||busy} onChange={e=>setRules({...rules,showPlanning:e.target.checked})}/></label>{([{key:'overdue',title:'Просроченный крайний срок',desc:'Незавершённые задачи, срок которых уже прошёл.'},{key:'missingDeadline',title:'Отсутствие крайнего срока',desc:'Задачи без даты завершения.'},{key:'plannedOverdue',title:'Нарушение планового срока',desc:'Плановый срок прошёл, крайний ещё не наступил.'},{key:'requiredFields',title:'Обязательные признаки задачи',desc:'Важность и риск потери клиента должны быть заполнены.'},{key:'planning',title:'Качество плана и подзадачи',desc:'Полнота дат, длительность до 6 часов и соответствие срокам родителя.'},{key:'code',title:'Буквенный код · правило GAS',desc:'Формат [РЕ][ЗПОВ][БМ]*; старые коды с # разрешены. Личные задачи исключены.'}] as const).filter(r=>rules.showPlanning||!['plannedOverdue','planning'].includes(r.key)).map(r=><label className="toggle-row" key={r.key}><span><strong>{r.title}</strong><small>{r.desc}</small></span><input type="checkbox" checked={rules[r.key]??false} disabled={!admin||busy} onChange={e=>setRules({...rules,[r.key]:e.target.checked})}/></label>)}<WrittenRules value={rules.writtenRules||[]} disabled={!admin||busy} onChange={writtenRules=>setRules({...rules,writtenRules})}/><div className="numeric-settings">{[{id:'responseMinLength',label:'Минимум символов в поле ответа',min:5,max:200},{id:'reminderMinutes',label:'Интервал напоминаний, мин.',min:1,max:1440},{id:'maxReminders',label:'Напоминаний до эскалации',min:0,max:10}].map(n=><label key={n.id}>{n.label}<input type="number" required min={n.min} max={n.max} value={rules[n.id as 'responseMinLength']} disabled={!admin||busy} onChange={e=>setRules({...rules,[n.id]:Number(e.target.value)})}/></label>)}</div><h3>Маршруты согласования</h3><p className="muted">При закрытии задачи результат принимает её постановщик.</p>{(['deadline'] as const).map(kind=><div className="route-editor" key={kind}><strong>Перенос срока</strong>{rules.routes[kind].map((s,i)=><label key={i}>Этап {i+1}<select disabled={!admin||busy} value={s} onChange={e=>setRules({...rules,routes:{...rules.routes,[kind]:rules.routes[kind].map((old,j)=>j===i?e.target.value:old)}} as Rules)}>{selectors.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}</div>)}<div className="settings-save">{admin?<button disabled={busy} className="button primary">Сохранить новую версию</button>:<p className="muted">Изменение настроек доступно администратору.</p>}</div></form><div><section className="panel integration-card"><h2>Подключения</h2><div><strong>Битрикс24</strong><Badge state="warning">Отключено</Badge><p>Исходные задачи импортированы из Excel. Изменения применяются к локальной копии. Реальный REST/event-адаптер не реализован.</p></div><div><strong>Telegram</strong><Badge state="warning">Личные чаты</Badge><p>Личный пилот настраивается в разделе «Рабочий бот». Подключение сотрудников и разделение их Telegram-аккаунтов ещё не настроены.</p></div><div><strong>Хранилище</strong><Badge state="completed">PostgreSQL</Badge><p>Задачи, история, версии правил и отчёты сохраняются на сервере.</p></div></section><section className="panel integration-card"><h2>О текущей версии</h2><p>Доступ к задачам и действиям проверяется сервером. Назначения руководителей пока тестовые: реальные роли и филиалы в Excel отсутствуют.</p><p>Проверки и отчёты доступны вручную и по расписанию. Расписание включает администратор в блоке выше. Праздники, отпуска и замещения ещё не учитываются.</p><p>Коды, плановые даты и сроки подзадач сверены с GAS. Исторические KPI нельзя восстановить из одного листа без истории завершений. Звонки и платные сервисы отсутствуют.</p></section></div></div>;
+ return <div className="settings-grid"><form className="panel settings-form" onSubmit={e=>{e.preventDefault();void act('/rules',{rules,expectedVersion:data.rulesVersion},'PUT');}}><div className="panel-heading"><div><h2>Правила контроля</h2><p>Изменения сохраняются отдельной версией</p></div><Badge state="active">v{data.rulesVersion}</Badge></div><label className="toggle-row"><span><strong>Показывать планирование</strong><small>Плановые даты, нагрузка и проверки планирования. Данные сохраняются при выключении.</small></span><input type="checkbox" checked={!!rules.showPlanning} disabled={!admin||busy} onChange={e=>setRules({...rules,showPlanning:e.target.checked})}/></label>{([{key:'overdue',title:'Просроченный крайний срок',desc:'Незавершённые задачи, срок которых уже прошёл.'},{key:'missingDeadline',title:'Отсутствие крайнего срока',desc:'Задачи без даты завершения.'},{key:'plannedOverdue',title:'Нарушение планового срока',desc:'Плановый срок прошёл, крайний ещё не наступил.'},{key:'requiredFields',title:'Обязательные признаки задачи',desc:'Важность и риск потери клиента должны быть заполнены.'},{key:'planning',title:'Качество плана и подзадачи',desc:'Полнота дат, длительность до 6 часов и соответствие срокам родителя.'},{key:'code',title:'Буквенный код · правило GAS',desc:'Формат [РЕ][ЗПОВ][БМ]*; старые коды с # разрешены. Личные задачи исключены.'}] as const).filter(r=>rules.showPlanning||!['plannedOverdue','planning'].includes(r.key)).map(r=><label className="toggle-row" key={r.key}><span><strong>{r.title}</strong><small>{r.desc}</small></span><input type="checkbox" checked={rules[r.key]??false} disabled={!admin||busy} onChange={e=>setRules({...rules,[r.key]:e.target.checked})}/></label>)}<WrittenRules value={rules.writtenRules||[]} disabled={!admin||busy} onChange={writtenRules=>setRules({...rules,writtenRules})}/><div className="numeric-settings">{[{id:'responseMinLength',label:'Минимум символов в поле ответа',min:5,max:200},{id:'reminderMinutes',label:'Интервал напоминаний, мин.',min:1,max:1440},{id:'maxReminders',label:'Напоминаний до эскалации',min:0,max:10}].map(n=><label key={n.id}>{n.label}<input type="number" required min={n.min} max={n.max} value={rules[n.id as 'responseMinLength']} disabled={!admin||busy} onChange={e=>setRules({...rules,[n.id]:Number(e.target.value)})}/></label>)}</div><h3>Маршруты согласования</h3><p className="muted">Перенос и закрытие учитывают буквенный код, важность и дополнительных согласующих.</p>{(['deadline'] as const).map(kind=><div className="route-editor" key={kind}><strong>Перенос срока</strong>{rules.routes[kind].map((s,i)=><label key={i}>Этап {i+1}<select disabled={!admin||busy} value={s} onChange={e=>setRules({...rules,routes:{...rules.routes,[kind]:rules.routes[kind].map((old,j)=>j===i?e.target.value:old)}} as Rules)}>{selectors.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}</div>)}<div className="settings-save">{admin?<button disabled={busy} className="button primary">Сохранить новую версию</button>:<p className="muted">Изменение настроек доступно администратору.</p>}</div></form><div><section className="panel integration-card"><h2>Подключения</h2><div><strong>Битрикс24</strong><Badge state="warning">Отключено</Badge><p>Исходные задачи импортированы из Excel. Изменения применяются к локальной копии. Реальный REST/event-адаптер не реализован.</p></div><div><strong>Telegram</strong><Badge state="warning">Личные чаты</Badge><p>Личный пилот настраивается в разделе «Рабочий бот». Подключение сотрудников и разделение их Telegram-аккаунтов ещё не настроены.</p></div><div><strong>Хранилище</strong><Badge state="completed">PostgreSQL</Badge><p>Задачи, история, версии правил и отчёты сохраняются на сервере.</p></div></section><section className="panel integration-card"><h2>О текущей версии</h2><p>Доступ к задачам и действиям проверяется сервером. Назначения руководителей пока тестовые: реальные роли и филиалы в Excel отсутствуют.</p><p>Проверки и отчёты доступны вручную и по расписанию. Расписание включает администратор в блоке выше. Праздники, отпуска и замещения ещё не учитываются.</p><p>Коды, плановые даты и сроки подзадач сверены с GAS. Исторические KPI нельзя восстановить из одного листа без истории завершений. Звонки и платные сервисы отсутствуют.</p></section></div></div>;
 }

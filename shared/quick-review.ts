@@ -17,7 +17,7 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue):QuickReviewItem
  for(const bucket of workBuckets){
   for(const row of queue[bucket]){
    const task=row.task;
-   if(task.workspace_read_only||!isWorkingUser(data.user,row.ownerId))continue;
+   if(task.workspace_read_only&&!task.approval_access||!isWorkingUser(data.user,row.ownerId))continue;
    const approval=approvals.get(task.id);
    if(approval&&activeTaskApproval(task,approval)){
     const turn=approvalTurn(approval);

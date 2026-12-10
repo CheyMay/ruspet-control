@@ -1,10 +1,13 @@
-import {appendTaskReviewers,reviewerCandidates,taskReviewerSettings,validateAdditionalReviewers} from './task-reviewers.js';
+import {buildTaskReviewerRoute,taskReviewerSettings} from './task-reviewers.js';
+import {completionPolicySteps,policyApprovalSteps} from './approval-policy.js';
+import {hasTaskApprovalAccess,taskApprovalAccessSql} from './approval-access.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {taskChecklist} from './task-checklist.js';
 import {canReadCreatorTask,creatorViews} from './task-creator-views.js';
 import {taskNotifications} from './notifications.js';
 import {validateDeadlinePolicy} from './task-input.js';
 import {branchApprovalLeads,lowBudgetDeadlineRoute,resolveBranchApprovalLead} from './branch-approvals.js';
-import {additionalReviewerLabel,bitrixAllowsDirectCompletion,activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline,completionApprovalRoute} from '../shared/actions.js';
+import {additionalReviewerLabel,bitrixAllowsDirectCompletion,activeTaskApproval,canForwardDeadlineToBranch,canReview,canSetApprovedDeadline} from '../shared/actions.js';
 import {loadDeadlineHistories,queueDeadlineHistories} from './deadline-history.js';
 import {taskPrice} from '../shared/pricing.js';
 import {cancelTaskApproval,keepTaskApprovals} from './approval-updates.js';
@@ -74,13 +77,15 @@ export async function visibleTasksForCompany(user:User,id:string):Promise<Task[]
 }
 export async function visibleTasks(user:User,db:Db=pool,analytics?:AnalyticsScope):Promise<Task[]> {
  return (await db.query<Task>(`SELECT t.*, ${linkedTaskNumber}, ${hasPendingTaskAcceptance} AS assignment_pending,
-  EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) AS approval_observed
+  EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) AS approval_observed,
+  ${taskApprovalAccessSql('t','$2')} AS approval_access
   FROM tasks t WHERE $1 OR assignee_id=$2 OR creator_id=$2
   OR ($3 AND (branch_id=$4 OR starts_with(branch_id,$4 || ' / '))) OR assignee_id=ANY($5::text[])
   OR EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2)
+  OR ${taskApprovalAccessSql('t','$2')}
   ORDER BY deadline ASC NULLS LAST,id`,[globalAccess(user)||user.role==='branch_manager'&&!!user.company_branch_access,user.id,
    user.role==='branch_manager'&&!!user.branch_id&&user.branch_id!==unassignedBranch,user.branch_id,[...(analytics?.salesIds??[])]])).rows
-  .flatMap(t=>canSee(user,t)?[t]:t.approval_observed||analytics?.teamFor(t)?[{...t,workspace_read_only:true}]:[]);
+  .flatMap(t=>canSee(user,t)?[t]:t.approval_access||t.approval_observed||analytics?.teamFor(t)?[{...t,workspace_read_only:true}]:[]);
 }
 export async function workspaceTasks(user:User,db:Db=pool){
  const scope=hasSplitTeams(user)?await loadAnalyticsScope(user,db):undefined;
@@ -92,15 +97,16 @@ export async function workspaceTasks(user:User,db:Db=pool){
  }
  return {tasks,salesTeams};
 }
-async function taskFor(db:Db,id:string,user:User,lock=false):Promise<Task> {
+async function taskFor(db:Db,id:string,user:User,lock=false,approvalAccess=false):Promise<Task> {
  if(lock)await lockDelegationChain(db,id);
  const task=(await db.query(`SELECT * FROM tasks WHERE id=$1${lock?' FOR UPDATE':''}`,[id])).rows[0];
- assert(task && canSee(user,task),404,'Задача не найдена или недоступна.'); return task;
+ assert(task&&(canSee(user,task)||approvalAccess&&await hasTaskApprovalAccess(db,task,user)),404,'Задача не найдена или недоступна.'); return task;
 }
 async function workspaceTaskForRead(db:Db,id:string,user:User):Promise<Task>{
  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
  assert(task,404,'Задача недоступна.');
  if(canSee(user,task))return task;
+ if(await hasTaskApprovalAccess(db,task,user))return {...task,approval_access:true,workspace_read_only:true};
  const observer=(await db.query('SELECT 1 FROM task_approval_observers WHERE task_id=$1 AND user_id=$2',[id,user.id])).rowCount;
  assert(observer||await canReadCreatorTask(user,task,db)||hasSplitTeams(user)&&(await loadAnalyticsScope(user,db)).teamFor(task),404,'Задача недоступна.');
  return {...task,workspace_read_only:true};
@@ -208,7 +214,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
 }
 export async function taskBitrixResults(user:User,id:string,allowQueue=true){
  const task=await workspaceTaskForRead(pool,id,user);
- return loadBitrixResults(id,allowQueue&&!task.workspace_read_only);
+ return loadBitrixResults(id,allowQueue&&(!task.workspace_read_only||!!task.approval_access));
 }
 export async function taskBitrixDiscussion(user:User,id:string,allowQueue=true,focus?:string):Promise<BitrixDiscussion>{
  const task=await workspaceTaskForRead(pool,id,user);
@@ -242,9 +248,11 @@ export async function taskBitrixDiscussion(user:User,id:string,allowQueue=true,f
 }
 async function addCommentCore(user:User,id:string,body:string,approvalId?:string) {
  return transaction(async db=>{
-  const task=await taskFor(db,id,user,true);
+  const task=await taskFor(db,id,user,true,!!approvalId);
   const approval=approvalId?(await db.query('SELECT * FROM approvals WHERE id=$1 AND task_id=$2',[approvalId,id])).rows[0]:null;
   assert(!approvalId||approval,404,'Согласование не найдено для этой задачи.');
+  assert(canSee(user,task)||approval&&activeTaskApproval(task,approval)&&approval.route.some((step:Step)=>isWorkingUser(user,step.userId)),
+   403,'Обсуждение доступно участникам текущего согласования.');
   await db.query('INSERT INTO comments(id,task_id,author_id,body,approval_id) VALUES($1,$2,$3,$4,$5)',[randomUUID(),id,user.id,body,approvalId||null]);
   await event(db,id,user.id,'comment',approval?'Сообщение в обсуждении согласования':'Добавлен комментарий',{body,approvalId:approvalId||null});
   const recipients=approval?[approval.requester_id,approval.route[approval.current_step]?.userId]:[task.assignee_id,task.creator_id];
@@ -310,42 +318,54 @@ async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline']):P
  return route.filter((step,index)=>selectors[index]!=='salesHead'||
   !selectors.some((selector,position)=>selector==='branchManager'&&route[position].userId===step.userId));
 }
-async function deadlineApprovalRoute(db:Db,task:Task,user:User,selectors:Rules['routes']['deadline'],selected?:string,preview=false){
+export async function legacyDeadlineSteps(db:Db,task:Task,requester:string,selectors:Rules['routes']['deadline']):Promise<Step[]>{
  const hierarchy=await approvalHierarchy(db,true);
- const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
  const lowRoute=lowBudgetDeadlineRoute(task,requester);
  const creatorRoute=lowRoute!==undefined?lowRoute:hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
  const direct=creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester);
- const base=direct?[]:creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,selectors));
- const configured=task.deadline_reviewers??[];
- const existing=appendTaskReviewers(base,configured,requester);
- const candidates=preview||selected?(await reviewerCandidates(db,task)).filter(person=>
-  person.id!==task.assignee_id&&!isWorkingUser(user,person.id)&&!existing.some(step=>step.userId===person.id)): [];
- if(selected)assert(candidates.some(person=>person.id===selected),422,'Выберите сотрудника с доступом к задаче вне текущего маршрута.');
- const additional=selected?[...configured,selected]:configured;
- assert(additional.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
- const route=appendTaskReviewers(base,additional,requester);
- assert(direct||route.length>0,422,'Маршрут не настроен.');
- assert(!route.some(step=>isWorkingUser(user,step.userId)),422,'Согласовать собственный запрос нельзя.');
- await validateAdditionalReviewers(db,task,additional,route);
- const reason=direct?'Для этой задачи основной этап согласования не требуется.':
-  lowRoute!==undefined?'Перенос задачи дешевле 5 000 ₽ согласует постановщик.':'Основные этапы определены по участникам задачи и настройкам согласования.';
- return {route,additional,reason,candidates:configured.length<8?candidates.map(({id,name})=>({id,name})):[]};
+ if(direct)return [];
+ const route=creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,selectors));
+ assert(route.length>0,422,'Маршрут не настроен.');
+ return route;
 }
 
-export async function previewDeadlineApproval(user:User,id:string,selected?:string):Promise<DeadlineRoutePreview>{
+async function deadlineApprovalRoute(db:Db,task:Task,user:User,selectors:Rules['routes']['deadline'],selected:string[],preview=false){
+ const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
+ const {letter,sales}=taskApprovalPolicy(task);
+ const base=await policyApprovalSteps(db,task,requester,()=>legacyDeadlineSteps(db,task,requester,selectors));
+ const reason=letter==='В'?'Код «В» отправляет запрос руководителю продаж.':letter==='П'?
+  'Код «П» направляет запрос постановщику.'+(sales?' Важную задачу также согласует руководитель продаж.':''):
+  sales?'Важную задачу согласует руководитель продаж.':letter==='З'?'По коду «З» исполнитель меняет срок сам.':
+  base.length?'Основные этапы определены по участникам задачи и настройкам согласования.':'Для этой задачи основной этап согласования не требуется.';
+ const built=await buildTaskReviewerRoute(db,task,user,base,task.deadline_reviewers??[],selected,preview);
+ assert(!built.route.some(step=>isWorkingUser(user,step.userId)),422,'Согласовать собственный запрос нельзя.');
+ return {...built,reason};
+}
+
+export async function previewDeadlineApproval(user:User,id:string,selected:string|string[]=[]):Promise<DeadlineRoutePreview>{
  return transaction(async db=>{
   const task=await taskFor(db,id,user);
   assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   assert(task.status==='active'||task.status==='review',409,'Задача уже завершена.');
   assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.');
-  const {route,reason,candidates}=await deadlineApprovalRoute(db,task,user,(await config(db)).config.routes.deadline,selected,true);
+  const {route,reason,candidates,remaining}=await deadlineApprovalRoute(db,task,user,(await config(db)).config.routes.deadline,
+   typeof selected==='string'?[selected]:selected,true);
   const people=route.length?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[route.map(step=>step.userId)])).rows:[];
-  return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates};
+  return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates,remaining};
+ });
+}
+export async function previewCompletionApproval(user:User,id:string){
+ return transaction(async db=>{
+  const task=await taskFor(db,id,user);
+  assert(canRequest(user,task)&&task.status==='active',403,'Согласующих можно выбрать при сдаче открытой задачи.');
+  const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
+  const base=await completionPolicySteps(db,task,requester);
+  const {candidates,remaining}=await buildTaskReviewerRoute(db,task,user,base,task.completion_reviewers??[],[],true);
+  return {candidates,remaining};
  });
 }
 
-async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number;additionalReviewerId?:string;expectedRoute?:string[]}) {
+async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number;additionalReviewerId?:string;additionalReviewerIds?:string[];expectedRoute?:string[]}) {
  return transaction(async db=>{
   const task=await taskFor(db,id,user,true); assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   if(input.type==='completion'){
@@ -364,10 +384,11 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   if(input.type==='deadline')await assertDelegationDeadline(db,task,input.proposedDeadline!);
   const planningIntent=input.type==='deadline'&&input.plannedDay?
    await capturePlanningIntent(db,user,task,input.plannedDay,input.proposedDeadline!):null;
-  const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config.routes.deadline,input.additionalReviewerId):null;
-  const additional=deadlineRoute?.additional??task.completion_reviewers??[];
+  const selected=input.additionalReviewerIds??(input.additionalReviewerId?[input.additionalReviewerId]:[]);
+  const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config.routes.deadline,selected):null;
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
-  const route=deadlineRoute?.route??appendTaskReviewers(completionApprovalRoute(task),additional,requester);
+  const {route,additional}=deadlineRoute??await buildTaskReviewerRoute(db,task,user,await completionPolicySteps(db,task,requester),
+   task.completion_reviewers??[],selected);
   if(input.expectedRoute)assert(input.expectedRoute.length===route.length&&route.every((step,i)=>step.userId===input.expectedRoute![i]),
    409,'Маршрут согласования изменился. Проверьте согласующих и отправьте запрос заново.');
   if(deadlineRoute&&!route.length){
@@ -380,7 +401,6 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    await refreshTaskFindings(db,next,user);
    return {id,applied:true};
   }
-  if(!deadlineRoute)await validateAdditionalReviewers(db,task,additional,route);
   assert(route.length>0,422,'Завершите свою задачу напрямую.');
   if(pending)await cancelTaskApproval(db,pending,user.id,'Запрос на перенос снят при сдаче результата');
   const review=input.type==='completion'&&task.status==='active';
@@ -389,7 +409,8 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    await adapters.tasks.applyApprovedChange(db,after,task.version);
    await db.query(`INSERT INTO task_submissions(id,task_id,round,result,author_id,state)
     SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,'review' FROM task_submissions WHERE task_id=$2`,[randomUUID(),id,plan,user.id]);
-   await event(db,id,user.id,'review_submitted','Запрошено закрытие задачи',{before:task,after,comment:plan,waitingForApproval:true});
+   await event(db,id,user.id,'review_submitted','Запрошено закрытие задачи',{before:task,after,comment:plan,waitingForApproval:true,
+    localReview:route.length>1||route[0].userId!==after.creator_id||additional.length>0});
    await refreshTaskFindings(db,after,user);
   }
   const approvalId=randomUUID();
@@ -407,14 +428,15 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
 export async function decideCore(user:User,id:string,input:{decision:'approve'|'reject'|'later'|'clarify';comment:string;expectedStep?:number;expectedRevision?:number;approvedDeadline?:string;remindMinutes?:number;forwardToBranch?:boolean}) {
  return transaction(async db=>{
   const first=(await db.query('SELECT task_id FROM approvals WHERE id=$1',[id])).rows[0]; assert(first,404,'Согласование не найдено.');
-  const task=await taskFor(db,first.task_id,user,true);
+  const task=await taskFor(db,first.task_id,user,true,true);
   const a=(await db.query('SELECT * FROM approvals WHERE id=$1 FOR UPDATE',[id])).rows[0] as Approval;
   assert(input.expectedRevision===undefined?a.action_revision===1:input.expectedRevision===a.action_revision,409,'Версия согласования изменилась. Откройте актуальную задачу, чтобы проверить этап и решение.');
   assert(input.expectedStep===undefined||input.expectedStep===a.current_step,409,'Этот этап уже завершён. Откройте актуальное решение.');
   assert(a.state==='pending',409,a.state==='stale'?'Запрос устарел из-за изменения задачи. В актуальной карточке можно посмотреть текущий статус и срок.':'Этот запрос уже обработан. Откройте актуальную задачу, чтобы посмотреть решение.');
   assert(!a.task_change?.routeIssue,409,'Нужен другой согласующий. Проверьте участников и маршрут задачи.');
   const hierarchy=await approvalHierarchy(db);
-  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel&&!a.route[a.current_step]?.substituteFor)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
+  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel&&!a.route[a.current_step]?.substituteFor&&
+   !a.route[a.current_step]?.requiredByPolicy)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
   else assert(!isWorkingUser(user,a.requester_id),403,'Нельзя согласовать собственный запрос.');
   const approverId=a.route[a.current_step]?.userId;
   assert(approverId&&isWorkingUser(user,approverId),403,'Сейчас решение принимает другой согласующий.');
@@ -593,7 +615,7 @@ export async function simulateExternalChange(user:User,id:string,expectedVersion
  return transaction(async db=>{const before=await taskFor(db,id,user,true);assert(before.version===expectedVersion,409,'Задача изменилась.');const after=(await db.query("UPDATE tasks SET description=description || E'\nУточнение из тестового источника.',version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[id])).rows[0];await adapters.tasks.applyApprovedChange(db,after,before.version);await keepTaskApprovals(db,before,after,['description'],'ruspet',user.id);await event(db,id,user.id,'external_change','Изменение из mock-источника',{before,after});});
 }
 
-export async function addComment(...args:Parameters<typeof addCommentCore>){const taskId=args[1];return recordTaskAction(args[0],taskId,'Комментарий',()=>addCommentCore(...args));}
+export async function addComment(...args:Parameters<typeof addCommentCore>){const taskId=args[1];return recordTaskAction(args[0],taskId,'Комментарий',()=>addCommentCore(...args),!!args[3]);}
 
 export async function answerControl(...args:Parameters<typeof answerControlCore>){const taskId=(await pool.query('SELECT task_id FROM control_requests WHERE id=$1',[args[1]])).rows[0]?.task_id;if(!taskId)return answerControlCore(...args);return recordTaskAction(args[0],taskId,'Ответ на запрос контроля',()=>answerControlCore(...args));}
 
@@ -603,7 +625,7 @@ export async function decide(...args:Parameters<typeof decideCore>){
  return transaction(async db=>{
   const taskId=(await db.query('SELECT task_id FROM approvals WHERE id=$1',[args[1]])).rows[0]?.task_id;
   if(!taskId)return decideCore(...args);
-  return recordTaskAction(args[0],taskId,args[2].decision==='clarify'?'Запрос уточнения':'Решение по согласованию',()=>decideCore(...args));
+  return recordTaskAction(args[0],taskId,args[2].decision==='clarify'?'Запрос уточнения':'Решение по согласованию',()=>decideCore(...args),true);
  });
 }
 

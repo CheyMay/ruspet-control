@@ -4,6 +4,7 @@ import {branchCovers,canApproveBranch,unassignedBranch} from '../shared/branches
 import {lockDelegationChain} from './delegation-lock.js';
 import {event,notify} from './service.js';
 import {taskCode} from '../shared/queues.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {staffWorkIds} from './staff-rollout.js';
 import {isSelfTask} from '../shared/actions.js';
 import {priceBand} from '../shared/pricing.js';
@@ -27,13 +28,16 @@ export function requiresDeadlineApproval(hierarchy:Hierarchy|null,task:Task,requ
  return !!(hierarchy&&configuredApprovalRoute(hierarchy,task,requesterId))||inControlScope(hierarchy,task.assignee_id);
 }
 export const codeRequiresReview=(task:Task)=>taskCode(task.title).code.replace(/[*#]$/u,'').includes('В');
+const legacyTaskApprovalSql="t.important IS DISTINCT FROM true AND regexp_replace(upper(t.title), '(КОПИЯ|[[:space:]])', '', 'g') !~ '^[РЕ]?[ВПЗ][БМ]?[*#]'";
 async function hasWatch(db:Db,taskId:string,directorId:string){
  return !!(await db.query('SELECT 1 FROM task_approval_watch WHERE task_id=$1 AND user_id=$2',[taskId,directorId])).rowCount;
 }
 export async function approvalWatch(actor:User,task:Task,db:Db=pool){
  const hierarchy=await approvalHierarchy(db);
  if(!hierarchy||hierarchy.direct_assignee_ids&&!hierarchy.creator_first)return null;
- return {manual:await hasWatch(db,task.id,hierarchy.sales_head_id),byCode:codeRequiresReview(task),canChange:actor.id===hierarchy.sales_head_id};
+ const {letter,sales}=taskApprovalPolicy(task);
+ return {manual:!letter&&!sales&&await hasWatch(db,task.id,hierarchy.sales_head_id),byCode:letter==='В',
+  canChange:!letter&&!sales&&actor.id===hierarchy.sales_head_id};
 }
 export async function setApprovalWatch(actor:User,id:string,enabled:boolean){
  return transaction(async db=>{
@@ -44,6 +48,8 @@ export async function setApprovalWatch(actor:User,id:string,enabled:boolean){
   assert(!hierarchy?.direct_assignee_ids||hierarchy.creator_first,409,'Контроль сейчас определяется списком сотрудников.');
   assert(hierarchy?.sales_head_id===actor.id,403,'Отметку контроля ставит руководитель продаж.');
   assert((task.status==='active'||task.status==='review'),409,'Задача уже завершена.');
+  const {letter,sales}=taskApprovalPolicy(task);
+  assert(!letter&&!sales,409,'Маршрут определяется по буквенному коду и важности. Дополнительного согласующего можно выбрать в карточке.');
   const was=await hasWatch(db,id,actor.id);
   if(was===enabled)return {enabled};
   if(enabled)await db.query('INSERT INTO task_approval_watch(task_id,user_id) VALUES($1,$2) ON CONFLICT(task_id) DO UPDATE SET user_id=excluded.user_id,created_at=now()',[id,actor.id]);
@@ -95,12 +101,14 @@ export async function setApprovalHierarchy(actor:User,branchId:string,salesId:st
     FROM tasks t WHERE a.task_id=t.id AND a.task_version=t.version AND t.status IN ('active','review')
     AND a.state='pending' AND a.canceled_at IS NULL AND a.requester_id<>$1
     AND a.type='deadline' AND t.creator_id IS DISTINCT FROM $3 AND NOT (t.assignee_id=ANY($4))
+    AND ${legacyTaskApprovalSql}
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.route) step WHERE step->>'userId'=$1)
     RETURNING a.id,a.task_id`,[salesId,JSON.stringify([{userId:salesId,label:'Руководитель продаж'}]),creator,deadlineIds]);
    for(const approval of updated.rows)await event(db,approval.task_id,actor.id,'approval_route_extended',
     'В маршрут добавлено согласование руководителем продаж',{approvalId:approval.id,salesId});
   }
   if(overridesChanged||current?.sales_head_id!==salesId)await alignPolicyRequests(db,actor.id,saved);
+  if(current?.sales_head_id!==salesId)await (await import('./approval-updates.js')).reconcileLetterApprovals(db);
   await event(db,null,actor.id,'approval_hierarchy_changed','Настроен маршрут согласования задач',{
    branchId,salesId,approveAll:all,directAssigneeIds:direct,creatorApproverId:creator,extraDeadlineAssigneeIds:deadlineIds,onlySelfDirect:onlySelf});
   return saved;
@@ -114,6 +122,7 @@ async function applyDirectScope(db:Db,actorId:string,hierarchy:Hierarchy,assigne
    SELECT a.id,a.route AS previous_route,t.assignee_id=ANY($1) AND a.requester_id<>$2 AS eligible
    FROM approvals a JOIN tasks t ON t.id=a.task_id
    WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status IN ('active','review')
+   AND ${legacyTaskApprovalSql}
    AND NOT $4 AND t.creator_id IS DISTINCT FROM $5 AND NOT(t.assignee_id=ANY($6))
    AND (NOT (t.assignee_id=ANY($1)) OR a.route<>$3::jsonb OR a.requester_id=$2)
    FOR UPDATE OF a
@@ -179,6 +188,8 @@ async function alignPolicyRequests(db:Db,actorId:string,hierarchy:Hierarchy,task
    AND (CASE WHEN $5 THEN a.current_step=0 ELSE $1 OR t.creator_id=$2 OR t.assignee_id=ANY($3) END)
   ORDER BY a.id FOR UPDATE OF a`,[hierarchy.only_self_direct,hierarchy.creator_approver_id,hierarchy.extra_deadline_assignee_ids,taskId??null,hierarchy.creator_first]);
  for(const approval of rows){
+  const policy=taskApprovalPolicy(approval.task);
+  if(policy.letter||policy.sales)continue;
   const calculated=hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,approval.task,approval.requester_id,approval.branch_review_user_id):
    await withBranchReview(db,approval.task,approval.requester_id,configuredApprovalRoute(hierarchy,approval.task,approval.requester_id),approval.branch_review_user_id);
   const route=calculated??(priceBand(approval.task)==='low'?[]:null);

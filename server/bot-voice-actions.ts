@@ -2,7 +2,8 @@ import {resolveTaskNumber} from './task-numbers.js';
 import type {Db} from './db.js';
 import {assert,canManage,canRequest,canSee} from './domain.js';
 import {taskEditAccess} from './task-edit-permissions.js';
-import {bitrixAllowsDirectCompletion,canComplete,canReview} from '../shared/actions.js';
+import {bitrixAllowsDirectCompletion,canAcceptCurrentResult,canComplete} from '../shared/actions.js';
+import {hasTaskApprovalAccess} from './approval-access.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import {parsePrice} from '../shared/pricing.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -167,14 +168,15 @@ export async function normalizeActionField(actor:User,payload:Payload,f:Field,in
 export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  if(intent.kind==='create_task')return {payload:{op:'form',kind:intent.kind} as Payload,title:''};
  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[await resolveTaskNumber(intent.id??'',db)])).rows[0];
- assert(task&&canSee(actor,task),404,'Задача не найдена или недоступна. Проверьте номер в «Мои задачи».');
+ const approvalAction=['submit','accept','return','approve','reject','clarify'].includes(intent.kind);
+ assert(task&&(canSee(actor,task)||approvalAction&&await hasTaskApprovalAccess(db,task,actor)),404,'Задача не найдена или недоступна. Проверьте номер в «Мои задачи».');
  let kind:string=intent.kind;
  const scope=approvalScope(await approvalHierarchy(db));
- const reviewer=task.status==='review'&&canReview(actor,task,scope);
+ const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' ORDER BY created_at DESC LIMIT 1",[task.id])).rows[0];
+ const reviewer=canAcceptCurrentResult(actor,task,pending);
  if(kind==='submit'&&reviewer)kind='accept';
  else if(kind==='submit'&&canComplete(actor,task,scope))kind='complete';
  if(kind==='submit'&&bitrixAllowsDirectCompletion(task))assert(false,403,'Завершить эту задачу может её исполнитель или постановщик.');
- const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' ORDER BY created_at DESC LIMIT 1",[task.id])).rows[0];
  if((kind==='accept'||kind==='return')&&pending?.type==='completion'&&pending.route[pending.current_step]?.userId===actor.id)
   kind=kind==='accept'?'approve':'reject';
  const payload:Payload={op:'form',id:task.id,kind,version:task.version};

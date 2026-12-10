@@ -1,3 +1,4 @@
+import {hasTaskApprovalAccess} from './approval-access.js';
 import {z} from 'zod';
 import {pool,transaction,type Db} from './db.js';
 import {assert,canRequest,canSee} from './domain.js';
@@ -45,7 +46,7 @@ export async function attachResultFiles(db:Db,actor:User,taskId:string,submissio
 
 export async function readResultFile(actor:User,taskId:string,id:string){
  const {rows:[task]}=await pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[taskId]);
- assert(task&&(canSee(actor,task)||(await pool.query('SELECT 1 FROM task_approval_observers WHERE task_id=$1 AND user_id=$2',
+ assert(task&&(canSee(actor,task)||await hasTaskApprovalAccess(pool,task,actor)||(await pool.query('SELECT 1 FROM task_approval_observers WHERE task_id=$1 AND user_id=$2',
   [taskId,actor.id])).rowCount),404,'Вложение недоступно.');
  const {rows:[file]}=await pool.query<{name:string;content:Buffer}>(`SELECT f.name,f.content FROM task_result_files f
   JOIN task_submissions s ON s.id=f.submission_id WHERE f.id=$1 AND f.task_id=$2 AND s.withdrawn_at IS NULL`,[id,taskId]);

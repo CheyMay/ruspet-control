@@ -74,6 +74,83 @@ test('deadline preview shows the actual steps and adds a reviewer to one request
  assert.deepEqual(reviewerSettings?.deadline,[]);
 });
 
+test('letter policy governs both deadline and closing routes and gives selected branch leads only approval access',async()=>{
+ const branch=(await db.pool.query<User>(`INSERT INTO users(id,name,role,branch_id,position)
+  VALUES('approver-remote-branch','Другой рукфил','branch_manager','Другой филиал','Руководитель филиала') RETURNING *`)).rows[0];
+ await db.pool.query('INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$1,$2)',[branch.id,'unused test hash']);
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const make=async(letter:string,important:boolean,creator=director)=>(await workflow.createTask(creator,{...input(worker.id),
+  title:`Р${letter}М* Проверка буквенного кода`,important,acceptanceRequired:letter==='З',price:1200})).id;
+ const deadlineRequest=(id:string,additionalReviewerIds?:string[])=>service.requestApproval(worker,id,{type:'deadline',
+  reason:'Проверяем новый график',proposedDeadline:deadline,expectedVersion:1,additionalReviewerIds});
+ const route=async(id:string,type:'deadline'|'completion')=>(await service.detail(worker,id)).approvals.find(a=>a.type===type&&a.state==='pending')!;
+ for(const [letter,important,people] of [['В',false,[head]],['П',false,[director]],['П',true,[director,head]],['З',true,[head]]] as const){
+  const id=await make(letter,important);
+  const expected=people.map(person=>person.id);
+  assert.deepEqual((await service.previewDeadlineApproval(worker,id)).route.map(step=>step.userId),expected);
+  await deadlineRequest(id);
+  assert.deepEqual((await route(id,'deadline')).route.map(step=>step.userId),expected);
+  await plan(worker,id);
+  await assert.rejects(workflow.reviewTask(worker,id,'complete','Готовый результат',1),/Завершите свою задачу/);
+  await workflow.reviewTask(worker,id,'submit','Готовый результат',1);
+  const approval=await route(id,'completion');
+  assert.deepEqual(approval.route.map(step=>step.userId),expected);
+  for(let i=0;i<people.length;i++)await service.decide(people[i],approval.id,{decision:'approve',comment:'',expectedStep:i});
+  assert.equal((await task(id)).status,'completed');
+ }
+ const same=await make('П',true,head);
+ assert.deepEqual((await service.previewDeadlineApproval(worker,same)).route.map(step=>step.userId),[head.id]);
+
+ const direct=await make('З',false);
+ assert.deepEqual((await service.previewDeadlineApproval(worker,direct)).route,[]);
+ assert.equal((await deadlineRequest(direct)).applied,true);
+ await plan(worker,direct);
+ await workflow.reviewTask(worker,direct,'complete','',2);
+ assert.equal((await task(direct)).status,'completed');
+
+ const extra=await make('З',false);
+ const selected=[branch.id,head.id];
+ const preview=await service.previewDeadlineApproval(worker,extra,selected);
+ assert.deepEqual(preview.route.map(step=>step.userId),selected);
+ assert.ok(preview.candidates.some(person=>person.id===branch.id));
+ await deadlineRequest(extra,selected);
+ let approval=await route(extra,'deadline');
+ const scoped=(await service.detail(branch,extra)).task;
+ assert.ok(scoped.approval_access);
+ assert.equal(scoped.workspace_read_only,true);
+ assert.ok((await service.bootstrap(branch,true)).tasks.some(item=>item.id===extra&&item.approval_access));
+ await assert.rejects(service.requestApproval(branch,extra,{type:'deadline',reason:'Новый срок',proposedDeadline:deadline,expectedVersion:1}),/недоступна/);
+ await service.decide(branch,approval.id,{decision:'approve',comment:'',expectedStep:0});
+ await service.decide(head,approval.id,{decision:'approve',comment:'',expectedStep:1});
+ await plan(worker,extra);
+ await workflow.reviewTask(worker,extra,'complete','Готовый результат',2,[],selected);
+ approval=await route(extra,'completion');
+ assert.deepEqual(approval.route.map(step=>step.userId),selected);
+ await workflow.reviewTask(branch,extra,'accept','',3);
+ await workflow.reviewTask(head,extra,'accept','',3);
+ assert.equal((await task(extra)).status,'completed');
+ await assert.rejects(service.detail(branch,extra),/недоступна/);
+});
+
+test('reconciliation protects existing letter requests without applying a transfer that has become direct',async()=>{
+ const {id}=await workflow.createTask(director,input(worker.id));
+ const proposedDeadline=new Date(Date.now()+3*86400000).toISOString();
+ const request=await service.requestApproval(worker,id,{type:'deadline',reason:'Проверка старой заявки',proposedDeadline,expectedVersion:1});
+ const {reconcileLetterApprovals}=await import('../server/approval-updates.js');
+ await db.pool.query("UPDATE tasks SET title='РВМ* Проверка существующей заявки' WHERE id=$1",[id]);
+ await db.transaction(reconcileLetterApprovals);
+ let approval=(await service.detail(worker,id)).approvals.find(value=>value.id===request.id)!;
+ assert.deepEqual(approval.route.map(step=>[step.userId,step.requiredByPolicy]),[[head.id,'sales']]);
+ const {replaceCurrentReviewer}=await import('../server/task-reviewers.js');
+ await assert.rejects(replaceCurrentReviewer(director,approval.id,{userId:admin.id,reason:'Проверка замены этапа',revision:approval.action_revision,
+  step:0}),/этап определяется/);
+ await db.pool.query("UPDATE tasks SET title='РЗМ* Проверка существующей заявки' WHERE id=$1",[id]);
+ await db.transaction(reconcileLetterApprovals);
+ approval=(await service.detail(worker,id)).approvals.find(value=>value.id===request.id)!;
+ assert.equal(approval.state,'stale');
+ assert.equal((await task(id)).deadline,null);
+});
+
 test('checklist items retain revisions, follow the deadline day and keep their own progress',async()=>{
  const checklist=await import('../server/task-checklist.js');
  const deadline=new Date(Date.now()+4*86400000).toISOString();

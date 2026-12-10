@@ -28,7 +28,10 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
  const [team,setTeam]=useState<'all'|TeamScope>('all');
  const taskIds=team!=='all'&&data.salesTeams?new Set(data.salesTeams[team]):null;
  const visibleApprovals=taskIds?data.approvals.filter(a=>taskIds.has(a.task_id)):data.approvals;
- const myDecision=(a:Approval)=>!taskIndex.get(a.task_id)?.workspace_read_only&&active(a)&&isWorkingUser(data.user,current(a));
+ const myDecision=(a:Approval)=>{
+  const task=taskIndex.get(a.task_id);
+  return (!task?.workspace_read_only||task.approval_access)&&active(a)&&isWorkingUser(data.user,current(a));
+ };
  const mine=visibleApprovals.filter(myDecision).length;
  const [tab,setTab]=useSectionParam('approval-tab');
  const [quickSession,setQuickSession]=useState<{ids:string[];type:Approval['type']}|null>(null);

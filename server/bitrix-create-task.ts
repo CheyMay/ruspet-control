@@ -1,3 +1,4 @@
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {pool,transaction,type Db} from './db.js';
 import {assert,AppError} from './domain.js';
 import {lockDelegationChain} from './delegation-lock.js';
@@ -18,8 +19,10 @@ async function createFields(task:Task,cfg:Configuration){
  const ids=await bitrixUserIds([task.creator_id,task.assignee_id]);
  const creator=ids.get(task.creator_id),assignee=ids.get(task.assignee_id);
  assert(creator&&assignee,409,'Для создания в Битрикс24 свяжите профили постановщика и исполнителя.');
+ const {letter,sales}=taskApprovalPolicy(task);
+ const control=sales||letter==='П'||(letter!=='З'&&(task.acceptance_required??(creator!==assignee)));
  const fields:Record<string,unknown>={TITLE:task.title,DESCRIPTION:withRuspetTaskReference(task.description,task.id),
-  CREATED_BY:creator,RESPONSIBLE_ID:assignee,TASK_CONTROL:(task.acceptance_required??(creator!==assignee))?'Y':'N'};
+  CREATED_BY:creator,RESPONSIBLE_ID:assignee,TASK_CONTROL:control?'Y':'N'};
  if(task.result_required!=null)fields.SE_PARAMETER=[{CODE:3,VALUE:(task.result_requirement_override??(creator!==assignee&&task.result_required))?'Y':'N'}];
  if(task.deadline)fields.DEADLINE=task.deadline;
  if(task.planned_start&&task.planned_end){fields.START_DATE_PLAN=task.planned_start;fields.END_DATE_PLAN=task.planned_end;}

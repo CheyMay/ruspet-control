@@ -1,6 +1,6 @@
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
-import {replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
+import {reviewers,replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
 import {addChecklistItem,checklistItemUpdate,checklistRevision,newChecklistItem,removeChecklistItem,updateChecklistItem} from './task-checklist.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {pilotMonitoring} from './pilot-monitoring.js';
@@ -577,8 +577,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/review',async(req,res)=>{
   const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),
-   expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional()}).parse(req.body);
-  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds));
+   expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional(),additionalReviewerIds:reviewers.optional()}).parse(req.body);
+  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds,input.additionalReviewerIds));
  });
  app.put('/api/tasks/:id/result-files/:file',express.raw({type:'application/octet-stream',limit:'5mb',inflate:false}),async(req,res)=>{
   assert(Buffer.isBuffer(req.body),400,'Выберите файл.');
@@ -630,11 +630,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const input=z.object({body:text,approvalId:z.uuid().optional()}).parse(req.body);
   await taskWrite(req,res,200,async()=>{await service.addComment(req.actor,String(req.params.id),input.body,input.approvalId);return {ok:true};});
  });
- app.get('/api/tasks/:id/deadline-route',async(req,res)=>res.json(await service.previewDeadlineApproval(req.actor,String(req.params.id),z.string().min(1).max(100).optional().parse(req.query.reviewer))));
+ app.get('/api/tasks/:id/deadline-route',async(req,res)=>res.json(await service.previewDeadlineApproval(req.actor,String(req.params.id),
+  reviewers.parse(req.query.reviewer===undefined?[]:Array.isArray(req.query.reviewer)?req.query.reviewer:[req.query.reviewer]))));
+ app.get('/api/tasks/:id/completion-route',async(req,res)=>res.json(await service.previewCompletionApproval(req.actor,String(req.params.id))));
  app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({
   type:z.enum(['deadline','completion']),reason:text,plan:z.string().trim().max(4000).optional(),plannedDay:z.iso.date().optional(),
   proposedDeadline:date.optional(),expectedVersion:z.number().int().positive(),additionalReviewerId:z.string().min(1).max(100).optional(),
-  expectedRoute:z.array(z.string().min(1).max(100)).max(32).optional(),
+  additionalReviewerIds:reviewers.optional(),expectedRoute:z.array(z.string().min(1).max(100)).max(32).optional(),
  }).parse(req.body))));
  app.post('/api/approvals/history-refresh',async(req,res)=>res.json(await service.queueApprovalHistories(req.actor)));
  app.put('/api/approvals/:id/reviewer',async(req,res)=>{

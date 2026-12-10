@@ -20,8 +20,10 @@ export function quickWorkActions(data:Bootstrap,item:WorkTask){
  const proposed=approval?.approved_deadline??approval?.proposed_deadline;
  const validDeadline=approval?.type!=='deadline'||!!proposed&&
   (Date.parse(proposed)>Date.parse(data.serverTime)||proposed===task.deadline);
- const decide=!blocked&&!!approval&&!!turn?.userId&&isWorkingUser(user,turn.userId)&&!turn.clarification&&
-  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'&&approval.route[approval.current_step]?.label!==additionalReviewerLabel?canReview(user,task):!isWorkingUser(user,approval.requester_id));
+ const step=approval?.route[approval.current_step];
+ const decide=(!blocked||task.approval_access)&&!!approval&&!!turn?.userId&&isWorkingUser(user,turn.userId)&&!turn.clarification&&
+  !approval.task_change?.routeIssue&&validDeadline&&(approval.type==='completion'&&step?.label!==additionalReviewerLabel&&
+   !step?.requiredByPolicy&&!step?.substituteFor?canReview(user,task):!isWorkingUser(user,approval.requester_id));
  const forward=decide&&canForwardDeadlineToBranch(turn.userId,approval,task);
  const branchLead=forward?branchApprovalLead(task.branch_id,data.users,data.branchApprovalLeads):null;
  return {finish,deadline:!blocked&&!task.fixed_start&&task.status==='active'&&request&&!approval,

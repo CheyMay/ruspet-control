@@ -1,4 +1,4 @@
-import {carryApprovalBatch} from './approval-updates.js';
+import {carryApprovalBatch,savedPolicyRoute} from './approval-updates.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {undoDelegatedSource} from './delegation-review.js';
 import {isDeepStrictEqual} from 'node:util';
@@ -11,6 +11,7 @@ import {event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.j
 import {MockTaskProvider} from './providers.js';
 import {canRestoreLinkedFields} from './bitrix-live.js';
 import {completionApprovalRoute} from '../shared/actions.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import type {User,Task} from '../shared/types.js';
 import {businessDay} from '../shared/queues.js';
 
@@ -136,7 +137,9 @@ async function undoAction(u:User,id:string,reason?:string){return transaction(as
   const active=entry.state==='pending'&&entry.task_version===before.task.version;
   let a=entry;
   if(active&&entry.type==='completion'){
-   const route=completionApprovalRoute({...before.task,creator_id:current.creator_id});
+   const restored={...before.task,creator_id:current.creator_id};
+   const policy=taskApprovalPolicy(restored);
+   const route=policy.letter||policy.sales?await savedPolicyRoute(db,restored,entry):completionApprovalRoute(restored);
    if(!route.length)a={...entry,state:'stale',canceled_at:new Date(now).toISOString(),deferred_until:null};
    else if(entry.current_step!==0||!isDeepStrictEqual(entry.route,route))a={...entry,route,current_step:0,deferred_until:null,
     task_change:entry.task_change?{...entry.task_change,routeIssue:false}:null};

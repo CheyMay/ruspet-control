@@ -1,4 +1,5 @@
-import {taskAcceptanceSetting} from '../shared/actions.js';
+import {requiresTaskReview,taskAcceptanceSetting} from '../shared/actions.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import type {Approval,Task} from '../shared/types.js';
 import type {Db} from './db.js';
 import {event,notify} from './service.js';
@@ -7,12 +8,16 @@ const pendingCompletion=(db:Db,id:string)=>db.query<Approval>(`SELECT * FROM app
  WHERE task_id=$1 AND type='completion' AND state='pending' AND canceled_at IS NULL`,[id]);
 
 export function canSendReviewToBitrix(task:Task){
- return task.creator_id!==task.assignee_id&&!task.completion_reviewers?.length&&!task.completion_reviewer_id&&taskAcceptanceSetting(task)!==false;
+ const {letter,sales}=taskApprovalPolicy(task);
+ return !sales&&letter!=='З'&&task.creator_id!==task.assignee_id&&!task.completion_reviewers?.length&&
+  (letter==='П'||!task.completion_reviewer_id)&&taskAcceptanceSetting(task)!==false;
 }
 
 export async function blocksExternalCompletion(db:Db,task:Task,status:Task['status']){
  if(status===task.status||status==='active'&&task.status!=='review')return false;
- if(task.completion_reviewers?.length||task.completion_reviewer_id)return true;
+ const {letter,sales}=taskApprovalPolicy(task);
+ if(task.completion_reviewers?.length||!letter&&task.completion_reviewer_id)return true;
+ if(sales||letter&&status==='completed'&&task.status==='active'&&requiresTaskReview(task))return true;
  const {rows:[approval]}=await pendingCompletion(db,task.id);
  if(!approval)return false;
  const step=approval.route[approval.current_step];

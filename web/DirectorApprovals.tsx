@@ -24,7 +24,7 @@ export function DirectorBatchPanel({refreshKey}:{refreshKey:string}){
  </section>;
 }
 
-type WeeklyTask={id:string;number:string;title:string;assignee:string;watched:boolean;required:boolean};
+type WeeklyTask={id:string;number:string;title:string;assignee:string;watched:boolean;required:boolean;fixed?:boolean};
 export function DirectorWeeklyTasks({week,open}:{week:string;open:(id:string)=>void}){
  const [rows,setRows]=useState<WeeklyTask[]|null>(null),[busy,setBusy]=useState<string|null>(null),[error,setError]=useState('');
  useEffect(()=>{
@@ -43,15 +43,15 @@ export function DirectorWeeklyTasks({week,open}:{week:string;open:(id:string)=>v
  }
  return <section className="panel director-approval-panel">
   <h2>Задачи с прошлой недели в работе</h2>
-  <p>Отметьте задачи, переносы по которым хотите согласовывать. Перед вашим решением запрос увидит постановщик.</p>
+  <p>Отметьте задачи, для которых можно добавить ручной контроль переноса.</p>
   <a className="text-button" href="/?view=approvals">Открыть согласования</a>
   {error&&<p role="alert">{error}</p>}
   {!rows&&!error&&<p>Загружаем задачи…</p>}
   {rows?.length===0&&<p>Нет задач в работе за этот период.</p>}
   {rows?.map(task=><article key={task.id} className="incident-row">
    <div><TaskId number={task.number}/> · <button className="text-button" type="button" onClick={()=>open(task.id)}>{task.title}</button><p>Исполнитель · {task.assignee}</p></div>
-   <label><input type="checkbox" checked={task.watched||task.required} disabled={task.required||busy!==null}
-    onChange={e=>void select(task.id,e.target.checked)}/> {task.required?'Уже в маршруте':'Согласовывать переносы'}</label>
+   <label><input type="checkbox" checked={task.watched||task.required} disabled={task.required||task.fixed||busy!==null}
+    onChange={e=>void select(task.id,e.target.checked)}/> {task.required?'Уже в маршруте':task.fixed?'Маршрут по буквенному коду':'Согласовывать переносы'}</label>
   </article>)}
  </section>;
 }

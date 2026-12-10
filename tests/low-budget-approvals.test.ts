@@ -46,7 +46,7 @@ after(async()=>{
 });
 async function make(price:number|null=4999.99,branch='Крым',by=creator){
  const assignee=branch==='Краснодар'?krasWorker:worker;
- const task=await workflow.createTask(owner,{title:'РВМ* Проверить тестовый результат',description:'Фикстура бюджета',price:price??0,assigneeId:assignee.id,
+ const task=await workflow.createTask(owner,{title:'РОМ* Проверить тестовый результат',description:'Фикстура бюджета',price:price??0,assigneeId:assignee.id,
   deadline:future(1),plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
  return (await db.pool.query<Task>('UPDATE tasks SET creator_id=$2,branch_id=$3,price=$4,source_fields=\'{}\' WHERE id=$1 RETURNING *',[task.id,by.id,branch,price])).rows[0];
 }
@@ -58,7 +58,7 @@ async function request(task:Task){
 }
 const decision=(a:Approval,extra:object={})=>({decision:'approve',expectedStep:a.current_step,expectedRevision:a.action_revision,...extra});
 
-test('all low budgets use only the creator, including sales staff, code В, control marks and zero price',async()=>{
+test('low budgets without a letter approval rule use only the creator, including watched sales tasks and zero price',async()=>{
  for(const price of [0,4999.99]){
   const task=await make(price);await (await import('../server/approval-hierarchy.js')).setApprovalWatch(sales,task.id,true);
   const a=await request(task);assert.deepEqual(a.route.map(step=>step.userId),[creator.id]);
@@ -70,6 +70,32 @@ test('all low budgets use only the creator, including sales staff, code В, cont
  const ownRequest=await make(1000);
  const direct=await api(creator,'/tasks/'+ownRequest.id+'/approvals',{type:'deadline',reason:'Постановщик изменяет тестовый срок',proposedDeadline:future(),expectedVersion:1});
  assert.equal(direct.status,201);assert.equal(direct.data.applied,true);
+});
+
+test('code В overrides the low-budget route and goes to Vladimir despite zero price',async()=>{
+ const task=await make(0);
+ await db.pool.query("UPDATE tasks SET title='РВМ* Проверить срок без бюджета' WHERE id=$1",[task.id]);
+ const a=await request(task);
+ assert.deepEqual(a.route.map(step=>step.userId),[sales.id]);
+ assert.equal((await api(creator,'/approvals/'+a.id+'/decision',decision(a))).status,403);
+ assert.equal((await api(sales,'/approvals/'+a.id+'/decision',decision(a))).status,200);
+});
+
+test('deadline preview and submit accept multiple active managers, including a different branch',async()=>{
+ for(const manager of [kras,sales])await db.pool.query(
+  'INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$1,$2)',[manager.id,'fixture']);
+ const task=await make(1000);
+ await db.pool.query("UPDATE tasks SET title='РЗМ* Перенос с дополнительными руководителями' WHERE id=$1",[task.id]);
+ const ids=[kras.id,sales.id],params=new URLSearchParams(ids.map(id=>['reviewer',id]));
+ const preview=await api(worker,'/tasks/'+task.id+'/deadline-route?'+params);
+ assert.equal(preview.status,200,JSON.stringify(preview.data));
+ assert.deepEqual(preview.data.route.map((step:Approval['route'][number])=>step.userId),ids);
+ const response=await api(worker,'/tasks/'+task.id+'/approvals',{type:'deadline',proposedDeadline:future(),
+  reason:'Проверяем нескольких руководителей',expectedVersion:task.version,additionalReviewerIds:ids,expectedRoute:ids});
+ assert.equal(response.status,201,JSON.stringify(response.data));
+ const a=(await db.pool.query<Approval>('SELECT * FROM approvals WHERE id=$1',[response.data.id])).rows[0];
+ assert.deepEqual(a.additional_reviewers,ids);
+ assert.equal((await api(kras,'/approvals/'+a.id+'/decision',decision(a))).status,200);
 });
 
 test('a creator can explicitly approve and forward to the correct branch head without changing the deadline early',async()=>{
@@ -160,7 +186,7 @@ test('a Krasnodar sales deadline requested by its creator goes to the sales head
   const submit=async(price:number)=>{
    const task=await make(price,'Краснодар');
    // No code В or manual watch. The salesperson rule must decide the route.
-   await db.pool.query("UPDATE tasks SET title='РЗМ* Причина маршрута' WHERE id=$1",[task.id]);
+   await db.pool.query("UPDATE tasks SET title='РОМ* Причина маршрута' WHERE id=$1",[task.id]);
    const response=await api(creator,'/tasks/'+task.id+'/approvals',{
     type:'deadline',proposedDeadline:future(),reason:'Постановщик меняет срок по просьбе клиента',expectedVersion:task.version
    });

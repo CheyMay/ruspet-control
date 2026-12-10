@@ -6,7 +6,9 @@ import {AppError,assert} from './domain.js';
 import {cancelTaskApproval} from './approval-updates.js';
 import {appendTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
 import {queueResultApproval} from './workflow.js';
-import {completionApprovalRoute,requiresTaskReview} from '../shared/actions.js';
+import {requiresTaskReview} from '../shared/actions.js';
+import {completionPolicySteps} from './approval-policy.js';
+import type {Step} from '../shared/types.js';
 import {event,notify,refreshTaskFindings} from './service.js';
 import {MockTaskProvider} from './providers.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -25,9 +27,12 @@ async function completeDelegatedSource(db:Db,id:string){
  const children=(await db.query<Task>("SELECT * FROM tasks WHERE delegated_from_id=$1 AND status<>'canceled' ORDER BY id",[id])).rows;
  if(!children.length){await db.query('DELETE FROM delegation_review_checks WHERE source_id=$1',[id]);return false;}
  if(children.some(c=>c.status!=='completed'))return false;
- const route=requiresTaskReview(source)?appendTaskReviewers(completionApprovalRoute(source),source.completion_reviewers??[],source.assignee_id):[];
- if(route.length){
-  try{await validateAdditionalReviewers(db,source,source.completion_reviewers??[],route);}
+ let route:Step[]=[];
+ if(requiresTaskReview(source)){
+  try{
+   route=appendTaskReviewers(await completionPolicySteps(db,source,source.assignee_id),source.completion_reviewers??[],source.assignee_id);
+   await validateAdditionalReviewers(db,source,source.completion_reviewers??[],route);
+  }
   catch(error){
    if(!(error instanceof AppError)||error.status!==422)throw error;
    await db.query('UPDATE delegation_review_checks SET requested_at=now() WHERE source_id=$1',[id]);
@@ -52,7 +57,8 @@ async function completeDelegatedSource(db:Db,id:string){
  await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
  const description=route.length?'Все поручения приняты. Основная задача передана на приёмку.':'Все поручения приняты. Основная задача автоматически закрыта.';
  const eventId=await event(db,id,null,route.length?'review_submitted':'task_completed',description,
-  {before:source,after,automaticDelegation:true,children:childIds,comment:result,waitingForApproval:!!route.length});
+  {before:source,after,automaticDelegation:true,children:childIds,comment:result,waitingForApproval:!!route.length,
+   localReview:route.length>1||!!route[0]&&route[0].userId!==source.creator_id});
  if(route.length)await queueResultApproval(db,after,source.assignee_id,result,route);
  const actor=(await db.query<User>('SELECT * FROM users WHERE id=$1',[source.creator_id])).rows[0];
  await refreshTaskFindings(db,after,actor);

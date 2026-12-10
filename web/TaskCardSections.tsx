@@ -4,6 +4,7 @@ import {ArrowRight,ClipboardCheck,GitPullRequest} from 'lucide-react';
 import {TaskIntegration} from './TaskIntegration.js';
 import {ResultFileLinks} from './TaskWorkflow.js';
 import {activeTaskApproval} from '../shared/actions.js';
+import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import type {Approval,Submission,Task,TaskDetail,User} from '../shared/types.js';
 import type {TaskEditAccess} from '../shared/task-edit.js';
 import {unassignedBranch} from '../shared/branches.js';
@@ -147,11 +148,14 @@ export function TaskEditPanel({task,access,users,busy,act}:{task:Task;access:Tas
 const flag=(value:boolean|null)=>value===null?'Не указано':value?'Да':'Нет';
 export function TaskCardFields({task,showPlanning,date}:{task:Task;showPlanning:boolean;date:(value:string|null,full?:boolean)=>string}){
  const source=Object.entries(task.source_fields??{}).filter(([key])=>showPlanning||!/план/iu.test(key));
+ const {letter,sales}=taskApprovalPolicy(task);
  return <>
   <section className="task-card-section">
    <h3>Параметры</h3>
    <dl className="task-card-fields">
     <div><dt>Важная задача</dt><dd>{flag(task.important)}</dd></div>
+    {(letter||sales)&&<div><dt>Перенос срока и закрытие</dt><dd>{letter==='П'?
+     sales?'Постановщик → руководитель продаж':'Постановщик':sales?'Руководитель продаж':'Исполнитель'}{!letter&&' участвует в согласовании'}</dd></div>}
     {task.bitrix_id&&<div><dt>Приёмка результата постановщиком</dt><dd>{task.bitrix_task_control==null?'Флаг пока не получен':
      <label><input type="checkbox" aria-label="Приёмка результата постановщиком" checked={task.bitrix_task_control} disabled/> {task.bitrix_task_control?'Требуется по Битрикс24':'Выключена в Битрикс24'}</label>}
      {task.delegated_from_id&&task.bitrix_task_control===false&&<small>Поручение принимает руководитель.</small>}</dd></div>}

@@ -3,7 +3,7 @@ import type {Db} from './db.js';
 import {canManage,canRequest} from './domain.js';
 import {okbConfigured,okbPool} from './okb.js';
 import {visibleTasks} from './service.js';
-import {canComplete,canReview} from '../shared/actions.js';
+import {canAcceptCurrentResult,canComplete} from '../shared/actions.js';
 import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
 import type {Approval,ApprovalScope,Task,User} from '../shared/types.js';
 import type {VoiceKind} from './voice-intent.js';
@@ -42,9 +42,7 @@ function companyScore(name:string,query:string[]){
  return joined.length>=4&&tokens.join('').includes(joined)?65:0;
 }
 function applicable(actor:User,task:Task,kind:VoiceKind,scope:ApprovalScope|null,pending?:Approval){
- const canAccept=task.status==='review'&&canReview(actor,task,scope)&&(!pending||
-  pending.type==='completion'&&!pending.task_change?.routeIssue&&pending.route[pending.current_step]?.userId===actor.id&&
-  (!pending.clarification_requested_at||!!pending.clarification_answered_at));
+ const canAccept=canAcceptCurrentResult(actor,task,pending);
  if(kind==='deadline')return !pending&&task.status==='active'&&canRequest(actor,task);
  if(kind==='submit')return canAccept||pending?.type!=='completion'&&
   (task.status==='active'&&canRequest(actor,task)||task.status==='review'&&canComplete(actor,task,scope));

@@ -16,6 +16,7 @@ import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {unassignedBranch} from '../shared/branches.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
+import {AdditionalReviewerPicker} from './TaskExecutionSettings.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const deadlineWithdrawalNote='Запрос на перенос снимется. Крайний срок останется прежним.';
 export function TaskPriceEditor({task,busy,act}:{task:Task;busy:boolean;act:Act}){
@@ -70,7 +71,7 @@ export function ResultFileLinks({taskId,files}:{taskId:string;files?:{id:string;
 }
 
 export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles,inline=false,returnResult,onUploading}:{
- task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[])=>Promise<boolean>;close?:()=>void;
+ task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[],reviewers:string[])=>Promise<boolean>;close?:()=>void;
  withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;resultFiles?:{id:string;name:string}[];
  inline?:boolean;returnResult?:(comment:string)=>Promise<boolean>;onUploading?:(value:boolean)=>void;
 }){
@@ -78,17 +79,24 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const [files,setFiles]=useState<{id:string;file:File}[]>([]);
  const [uploading,setUploading]=useState(false),[fileError,setFileError]=useState('');
  const [voice,setVoice]=useState(false);
+ const [reviewers,setReviewers]=useState<string[]>([]);
+ const [reviewerOptions,setReviewerOptions]=useState<{candidates:{id:string;name:string}[];remaining:number}>();
  const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
  useEffect(()=>{
   let live=true;
   if(action==='accept'){
    if(!inline)void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
     .then(detail=>{if(live)setLatest(detail.submissions.find(item=>item.state==='review'));}).catch(()=>{});
-  }else void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
+  }else{
+   void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
+   if(task.status==='active')void api<typeof reviewerOptions>('/tasks/'+encodeURIComponent(task.id)+'/completion-route')
+    .then(value=>{if(live)setReviewerOptions(value);}).catch(()=>{});
+  }
   return()=>{live=false;};
- },[task.id,action,inline]);
+ },[task.id,task.status,task.reviewer_revision,action,inline]);
  const requiresResult=action!=='accept'&&taskRequiresResult(task);
- const title=action==='accept'?'Принять результат':action==='submit'?'Сдать результат':'Завершить задачу';
+ const submits=action==='submit'||reviewers.length>0;
+ const title=action==='accept'?'Принять результат':submits?'Сдать результат':'Завершить задачу';
  const filePath='/tasks/'+encodeURIComponent(task.id)+'/result-files/';
  async function submit(){
   if(busy||uploading)return;
@@ -99,7 +107,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
      method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)});
     if(!response.ok)throw new Error((await response.json().catch(()=>null))?.error??'Не удалось загрузить файл.');
    }
-   if(await save(comment.trim(),files.map(file=>file.id)))close?.();
+   if(await save(comment.trim(),files.map(file=>file.id),reviewers))close?.();
   }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
   finally{setUploading(false);onUploading?.(false);}
  }
@@ -112,7 +120,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    <TaskPeople task={task} users={users}/>
    {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
    {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}</>}
-  {action==='submit'&&<p className="muted">Результат будет передан постановщику на приёмку.</p>}
+  {submits&&<p className="muted">Результат будет передан по маршруту приёмки.</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
   <label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
    action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
@@ -130,6 +138,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    {!!files.length&&<ul className="result-files">{files.map(({id,file})=><li key={id}>{file.name} <button type="button"
     disabled={busy||uploading} className="text-button" onClick={()=>{setFiles(items=>items.filter(item=>item.id!==id));void api(filePath+id,'DELETE').catch(()=>{});}}>Убрать</button></li>)}</ul>}
   </>}
+  {action!=='accept'&&reviewerOptions&&<AdditionalReviewerPicker people={reviewerOptions.candidates} ids={reviewers}
+   change={setReviewers} limit={reviewerOptions.remaining} disabled={busy||uploading}/>}
   {(fileError||error)&&<p className="alert error" role="alert">{fileError||error}</p>}
   <div className="drawer-actions">
    {!inline&&<button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>}

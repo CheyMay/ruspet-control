@@ -9,6 +9,7 @@ export async function migrate() {
   for(const name of (await readdir(folder)).filter(n=>n.endsWith('.sql')).sort()) {
    if((await db.query('SELECT 1 FROM schema_migrations WHERE name=$1',[name])).rowCount) continue;
    await db.query(await readFile(`${folder}/${name}`,'utf8'));
+   if(name==='081_approval_route_access.sql')await (await import('../server/approval-updates.js')).reconcileLetterApprovals(db);
    await db.query('INSERT INTO schema_migrations(name) VALUES ($1)',[name]);
    console.log(`Migration: ${name}`);
   }
