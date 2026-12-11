@@ -32,7 +32,7 @@ type RecordStatus={at:string;ok:boolean|null;copies:number|null;tasks:number|nul
 type Status={
  telegram:{enabled:boolean;deliveryEnabled:boolean;bindings:number;lastPoll:string|null;error:string|null;pending:number;delivery:{state:string;count:number}[];timings:{kind:string;samples:number;errors:number;median:number|null;p95:number|null}[]};
  reports:{enabled:boolean;alive:boolean;heartbeat:string|null;runs:{state:string;finished_at:string|null}[]};
- bitrix:{linked:number;conflicts:number;lastSuccess:string|null;eventsEnabled:boolean;lastEvent:string|null;lastInbound:string|null;oldestTaskRefresh:string|null;inboundWaiting:number;inboundErrors:number;writesEnabled:boolean;outboundWaiting:number;outboundErrors:number;lastWrite:string|null};
+ bitrix:{linked:number;conflicts:number;lastSuccess:string|null;eventsEnabled:boolean;lastEvent:string|null;lastInbound:string|null;oldestTaskRefresh:string|null;inboundWaiting:number;inboundErrors:number;writesEnabled:boolean;outboundWaiting:number;outboundErrors:number;outboundUncertain:number;lastWrite:string|null};
  okbBackups:Status['backups'];
  offsiteBackup?:{backup:RecordStatus;attempt:RecordStatus};
  backups:{backup:RecordStatus;restore:RecordStatus;backupAttempt:RecordStatus;restoreAttempt:RecordStatus};
@@ -66,9 +66,9 @@ export function SystemHealth(){
      <small>Последнее принятое событие · {moscowTimestamp(value.bitrix.lastEvent)}</small><small>Последняя обработка · {moscowTimestamp(value.bitrix.lastInbound)}</small>
      {value.bitrix.oldestTaskRefresh&&<small>Старейшее обновление задачи в очереди · {moscowTimestamp(value.bitrix.oldestTaskRefresh)}</small>}
      <small>В очереди · {value.bitrix.inboundWaiting} · С ошибкой · {value.bitrix.inboundErrors}</small></div>
-    <div><span>РУСПЭТ → Битрикс24</span><strong>{!value.bitrix.writesEnabled?'Отправка на паузе':bitrixStalled?'Ожидаем связи с Битрикс24':value.bitrix.outboundErrors?'Есть операции для проверки':'Отправка включена'}</strong>
+    <div><span>РУСПЭТ → Битрикс24</span><strong>{!value.bitrix.writesEnabled?'Отправка на паузе':bitrixStalled?'Ожидаем связи с Битрикс24':(value.bitrix.outboundErrors||value.bitrix.outboundUncertain)?'Есть операции для проверки':'Отправка включена'}</strong>
      <small>Последняя запись · {moscowTimestamp(value.bitrix.lastWrite)}</small>
-     {value.bitrix.outboundErrors>0&&<small className="red-text">Записи одной задачи идут по порядку. Ошибка может задержать следующие изменения по ней.</small>}<small>В очереди · {value.bitrix.outboundWaiting} · Требуют проверки · {value.bitrix.outboundErrors}</small>
+     {(value.bitrix.outboundErrors>0||value.bitrix.outboundUncertain>0)&&<small className="red-text">Записи одной задачи идут по порядку. Ошибка может задержать следующие изменения по ней.</small>}<small>В очереди · {value.bitrix.outboundWaiting} · Требуют проверки · {value.bitrix.outboundErrors+value.bitrix.outboundUncertain}</small>
      <small>Связано задач · {value.bitrix.linked} · Конфликты · {value.bitrix.conflicts}</small><small>Последний ответ REST · {moscowTimestamp(value.bitrix.lastSuccess)}</small></div>
    </div>
    <p className="muted">При неподтверждённой доставке Telegram мог принять сообщение. Для таких отправок автоповтор отключён.</p>

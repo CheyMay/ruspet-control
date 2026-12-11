@@ -8,7 +8,7 @@ import {deadlinePolicy} from '../shared/deadline-policy.js';
 import {CompanyPicker,ParentTaskPicker,TaskHints,TaskTemplates,deadlineShortcut,type TemplateContent} from './TaskComposeTools.js';
 import {taskPrice} from '../shared/pricing.js';
 import {api} from './api.js';
-import {useEffect,useState} from 'react';
+import {useEffect,useId,useState} from 'react';
 import type {ApprovalScope,Task,User} from '../shared/types.js';
 import {bitrixAllowsDirectCompletion,canComplete,canReview} from '../shared/actions.js';
 import {TaskPeople} from './TaskPeople.js';
@@ -97,6 +97,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const requiresResult=action!=='accept'&&taskRequiresResult(task);
  const submits=action==='submit'||reviewers.length>0;
  const title=action==='accept'?'Принять результат':submits?'Сдать результат':'Завершить задачу';
+ const headingId=useId();
  const filePath='/tasks/'+encodeURIComponent(task.id)+'/result-files/';
  async function submit(){
   if(busy||uploading)return;
@@ -112,9 +113,9 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
   finally{setUploading(false);onUploading?.(false);}
  }
  const form=<form className={inline?'quick-review-form':'modal task-editor task-action-dialog'} role={inline?undefined:'dialog'}
-  aria-modal={inline?undefined:true} aria-labelledby="complete-task-heading"
+  aria-modal={inline?undefined:true} aria-labelledby={headingId}
   onSubmit={event=>{event.preventDefault();void submit();}}>
-  <div className="panel-heading"><h2 id="complete-task-heading">{title}</h2>
+  <div className="panel-heading"><h2 id={headingId}>{title}</h2>
    {!inline&&<button className="icon-button" type="button" disabled={busy||uploading} onClick={close} aria-label="Закрыть">✕</button>}</div>
   {!inline&&<><p className="eyebrow"><TaskId number={taskNumber(task)}/></p><h3>{task.title}</h3>
    <TaskPeople task={task} users={users}/>

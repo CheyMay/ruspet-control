@@ -329,6 +329,19 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
    retry_at=CASE WHEN payload->>'kind'='created' OR $1 AND (phase=ANY($2)
     OR phase='reading' AND payload->>'kind' IN ('approval_requested','review_submitted','task_completed')) THEN now() ELSE NULL END,
   error='Обработчик прерван. Требуется сверка с Битрикс24.' WHERE state='processing'`,[cfg.sync_linked_tasks,verifyPhases]);
+  const verification=(await pool.query<{event_id:string}>(`SELECT event_id FROM bitrix_operations
+   WHERE state='uncertain' AND verification_requested_at IS NOT NULL AND ($1::text[] IS NULL OR task_id=ANY($1))
+   ORDER BY verification_requested_at,event_id LIMIT 1`,[options.taskIds??null])).rows[0];
+  if(verification){
+   try{await recoverOperation(request,verification.event_id,'verify');}
+   catch(error){
+    const reason=error instanceof Error&&'status' in error&&error.status===409?error.message:
+     'Не удалось подтвердить результат в Битрикс24. Можно запросить сверку повторно.';
+    await pool.query("UPDATE bitrix_operations SET error=$2 WHERE event_id=$1 AND state='uncertain'",[verification.event_id,reason]);
+   }finally{
+    await pool.query('UPDATE bitrix_operations SET verification_requested_at=NULL WHERE event_id=$1',[verification.event_id]);
+   }
+  }
   let sent=cfg.sync_linked_tasks?await tickBitrixCreations(request,cfg,options.taskIds):0;
   const capture=(await pool.query('SELECT enabled,verified_at FROM bitrix_event_capture WHERE id=1')).rows[0];
   const poll=!cfg.sync_linked_tasks&&(options.poll??!(capture?.enabled&&capture.verified_at));
@@ -486,13 +499,21 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
  }finally{if(acquired)await lock.query('SELECT pg_advisory_unlock(431025)');lock.release();}
 }
 
+export async function retryBitrixOperation(id:string){
+ const result=await pool.query(`UPDATE bitrix_operations SET state='pending',retry_at=NULL,error=NULL,verification_requested_at=NULL
+  WHERE event_id=$1 AND state IN ('failed','blocked')`,[id]);
+ if(!result.rowCount){
+  const exists=await pool.query('SELECT 1 FROM bitrix_operations WHERE event_id=$1',[id]);
+  assert(exists.rowCount,404,'Операция не найдена.');
+  assert(false,409,'Операция уже изменилась или её исход неизвестен. Для неизвестного исхода запустите сверку.');
+ }
+ return {state:'pending'};
+}
+
 /** Retrying an uncertain comment is forbidden without positive portal evidence. */
 export async function recoverOperation(request:BitrixRequest,id:string,mode:'retry'|'verify'){
+ if(mode==='retry')return retryBitrixOperation(id);
  const op=(await pool.query('SELECT o.*,l.external_id FROM bitrix_operations o LEFT JOIN bitrix_task_links l USING(task_id) WHERE event_id=$1',[id])).rows[0];assert(op,404,'Операция не найдена.');
- if(mode==='retry'){
-  assert(['failed','blocked'].includes(op.state),409,'Повтор неизвестного результата запрещён: используйте verify после сверки.');
-  const result=await pool.query("UPDATE bitrix_operations SET state='pending',retry_at=NULL,error=NULL WHERE event_id=$1 AND state IN ('failed','blocked')",[id]);assert(result.rowCount,409,'Операция уже изменилась.');return {state:'pending'};
- }
  assert(op.state==='uncertain',409,'Сверка требуется операции с неизвестным результатом.');
  const cfg=await config();
  if(op.payload.kind==='created')return verifyBitrixCreation(request,op,cfg);

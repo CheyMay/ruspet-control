@@ -79,25 +79,35 @@ function Checklist({items,state}:{items:BitrixChecklistItem[];state:BitrixTaskDe
 }
 
 export function BitrixTaskData({id,version,openTask}:{id:string;version:number;openTask:(id:string)=>void}){
- const [value,setValue]=useState<BitrixTaskDetails|null>(null),[expanded,setExpanded]=useState(false),[error,setError]=useState('');
+ const [value,setValue]=useState<BitrixTaskDetails|null>(null),[expanded,setExpanded]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[loading,setLoading]=useState(false);
  useEffect(()=>{
   let active=true,timer:ReturnType<typeof setTimeout>;
+  const until=Date.now()+60000;
   async function load(){
    try{
     const data=await api<BitrixTaskDetails|null>('/tasks/'+encodeURIComponent(id)+'/bitrix-details'+(expanded?'?expanded=1':''),'GET',undefined,{timeout:8000});
-    if(active){setValue(data);setError('');}
+    if(active){
+     setValue(data);setError('');
+     if(expanded&&data?.pending&&Date.now()<until)timer=setTimeout(load,5000);
+    }
    }catch(e){if(active)setError(e instanceof Error?e.message:'Не получилось загрузить данные.');}
-   if(active&&expanded)timer=setTimeout(load,5000);
+   finally{if(active)setLoading(false);}
   }
+  setLoading(true);
   void load();
   return()=>{active=false;clearTimeout(timer);};
- },[id,version,expanded]);
+ },[id,version,expanded,reload]);
  const people=(role:'auditor'|'accomplice')=>value?.people.filter(person=>person.role===role).map(person=>person.name).join(', ');
- return <details className="task-card-disclosure bitrix-task-details" onToggle={e=>setExpanded(e.currentTarget.open)}>
+ return <>
+  {!!value?.files.length&&<section className="task-card-section" aria-label="Файлы задачи"><h3>Файлы задачи</h3>
+   <BitrixFileList taskId={id} source="task" owner={value.externalId} files={value.files}/>
+  </section>}
+  <details className="card-disclosure bitrix-task-details" onToggle={e=>setExpanded(e.currentTarget.open)}>
   <summary>Данные из Битрикс24</summary>
-  {expanded&&<div className="task-card-section">
+  {expanded&&<div className="card-disclosure-content">
+   <button type="button" className="text-button" disabled={loading} onClick={()=>setReload(n=>n+1)}>Обновить данные</button>
    {error&&<p className="red-text" role="status">{error}</p>}
-   {!value&&!error&&<p className="muted">Загружаем данные…</p>}
+   {!value&&!error&&<p className="muted">{loading?'Загружаем данные…':'Данные задачи из Битрикс24 недоступны.'}</p>}
    {value&&<>
     <dl className="task-card-fields">
      {people('auditor')&&<div><dt>Наблюдатели</dt><dd>{people('auditor')}</dd></div>}
@@ -108,11 +118,8 @@ export function BitrixTaskData({id,version,openTask}:{id:string;version:number;o
      {[...value.settings,...value.customFields].map((item,i)=><div key={item.label+i}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>
     <Checklist items={value.checklist.items} state={value.checklist.state}/>
-    {value.files.length>0&&<section aria-label="Файлы задачи"><h4>Файлы задачи</h4>
-     <BitrixFileList taskId={id} source="task" owner={value.externalId} files={value.files}/>
-    </section>}
     {value.checkedAt&&<small className="muted">Последнее чтение · {date.format(new Date(value.checkedAt))} МСК</small>}
    </>}
   </div>}
- </details>;
+ </details></>;
 }

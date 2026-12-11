@@ -88,7 +88,7 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
    const task=taskIndex.get(approval.task_id);
    return task&&selectedIds.has(approval.id)?[{key:approval.id,kind:approval.type==='deadline'?'decision':'review',approvalId:approval.id,task}]:[];
   });
-  return <QuickTaskReview items={cards} refreshKey={data.serverTime} busy={busy} render={renderQuick} clearError={clearQuickError}
+  return <QuickTaskReview key={data.user.id+':'+selectedType} storageKey={'approvals:'+data.user.id+':'+selectedType} items={cards} refreshKey={data.serverTime} busy={busy} render={renderQuick} clearError={clearQuickError}
    close={()=>{clearQuickError();setQuickSession(null);}}/>;
  }
  const filtered=!!(query||owner!=='all'||actor!=='all'||from||to||status!=='all');

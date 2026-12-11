@@ -1,3 +1,4 @@
+import type {PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
 import {quickReviewItems,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
@@ -9,7 +10,7 @@ import {branchApprovalLead} from '../shared/branches.js';
 import {StaffOnboarding} from './StaffOnboarding.js';
 import {BitrixArchiveStatus} from './BitrixArchiveStatus.js';
 import {PilotReadiness} from './PilotReadiness.js';
-import {approvalResult,submissionState,TaskBranchReview,TaskCardDisclosure,TaskCardFields,TaskEditPanel,TaskSubmissionRecord,TaskWorkflowSummary} from './TaskCardSections.js';
+import {approvalResult,submissionState,TaskBranchReview,TaskCardDisclosure,TaskCardFields,TaskEditPanel,TaskSubmissionRecord} from './TaskCardSections.js';
 import {roleLabels as roles} from './employee-roles.js';
 import {DelegationInbox,OrgWorkspace} from './OrgWorkspace.js';
 import {TaskDelegation} from './TaskDelegation.js';
@@ -84,7 +85,7 @@ import { Dashboard } from './Dashboard.js';
 import {Appearance} from './Appearance.js';
 import {canEditTaskPrice} from '../shared/task-edit.js';
 import {approvalChangeLines} from '../shared/approval-changes.js';
-import { CompleteTaskDialog,ReviewActions,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
+import { CompleteTaskDialog,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
 import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
 import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canAcceptCurrentResult,canReview,canComplete,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
@@ -227,8 +228,9 @@ export function App(){
  function revealTaskSection(section:string){
   const body=taskCardBody.current;
   if(!body)return;
+  if(section==='info'){body.scrollTop=0;return;}
   const target=[...body.querySelectorAll<HTMLElement>('[data-task-section]')].find(item=>item.dataset.taskSection===section);
-  if(!target){if(section==='info')body.scrollTop=0;return;}
+  if(!target)return;
   if(target instanceof HTMLDetailsElement)target.open=true;
   body.scrollTop+=target.getBoundingClientRect().top-body.getBoundingClientRect().top-12;
   const focus=section==='result-review'?target.querySelector<HTMLElement>('textarea'):
@@ -302,8 +304,6 @@ export function App(){
     }
     if(!live)return;
     snapshot.current=next;setData(next.data);
-    const task=new URLSearchParams(location.hash.slice(1)).get('task');
-    if(task)void openTask(task);
    }catch(error){if(live)setError((error as Error).message);}
    finally{if(live)setLoading(false);}
   }
@@ -546,6 +546,17 @@ export function App(){
    </tr>;})}</tbody>
   </table></div></>:<Empty>Задач с выбранными условиями нет. Попробуйте изменить фильтры.</Empty>;
  }
+ const quickPlanningUser=!viewingEmployee&&page==='actions'&&new URLSearchParams(location.search).get('quick')==='1'?data?.user.id:undefined;
+ const [quickPlanning,setQuickPlanning]=useState<{user:string;queues?:PlanningQueues;error?:string}>();
+ const [quickPlanningRetry,setQuickPlanningRetry]=useState(0);
+ useEffect(()=>{
+  if(!quickPlanningUser){setQuickPlanning(undefined);return;}
+  let active=true;
+  void api<PlanningQueues>('/personal-calendar/queues','GET',undefined,{timeout:8000})
+   .then(queues=>{if(active)setQuickPlanning({user:quickPlanningUser,queues});})
+   .catch(e=>{if(active)setQuickPlanning(previous=>({user:quickPlanningUser,queues:previous?.user===quickPlanningUser?previous.queues:undefined,error:e.message}));});
+  return()=>{active=false;};
+ },[quickPlanningUser,data?.serverTime,quickPlanningRetry]);
  if(loading)return <WorkspaceLoading/>;
  if(!data&&viewingEmployee)return <div className="boot"><h2>Просмотр недоступен</h2><p role="alert">{error}</p><a className="button secondary" href="/">Перейти в панель</a></div>;
  if(!data&&!demo&&!error)return <Login mobile={compact} onLogin={value=>{snapshot.current=undefined;pendingWrites.current.clear();setConnectionIssue(null);setData(value);}}/>;
@@ -638,7 +649,7 @@ export function App(){
  const unaccepted=data.tasks.filter(task=>task.assignee_id===data.user.id&&task.assignment_pending).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
  const visible=filterTasks(matchingTasks).sort((a,b)=>(showPersonalAssignments?Number(b.assignee_id===data.user.id&&!!b.assignment_pending)-Number(a.assignee_id===data.user.id&&!!a.assignment_pending):0)||(sort==='price_desc'?(taskPrice(b)??-1)-(taskPrice(a)??-1):sort==='urgency'?Number(!!b.critical)-Number(!!a.critical)||Number(b.priority==='high')-Number(a.priority==='high')||(a.deadline||'9999').localeCompare(b.deadline||'9999'):sort==='work_priority'?compareWorkPlan(a,b,workDay||businessDay(now)):sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='transfers'?b.transfer_count-a.transfer_count:(a.deadline||'9999').localeCompare(b.deadline||'9999')));
  const myWork=workQueue(data),myActionCount=workCount(myWork);
- const reviewItems=!viewingEmployee&&(page==='overview'||page==='actions')?quickReviewItems(data,myWork):[];
+ const reviewItems=!viewingEmployee&&(page==='overview'||page==='actions')?quickReviewItems(data,myWork,quickPlanning?.user===data.user.id?quickPlanning.queues:undefined):[];
  const showingQuickReview=!viewingEmployee&&page==='actions'&&new URLSearchParams(location.search).get('quick')==='1';
  const showQuickReview=()=>{setError('');go('actions',undefined,undefined,'all',true,{quick:'1'});};
  const renderQuickReview=(item:QuickReviewItem,taskDetail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=><QuickReviewCard
@@ -652,23 +663,22 @@ export function App(){
  const cardCanComplete=!!detail&&!cardReadOnly&&cardApproval?.type!=='completion'&&!cardBlockedByAcceptance&&canComplete(data.user,detail.task,detail.approvalScope);
  const cardCanSubmit=!!detail&&!cardReadOnly&&!cardCanComplete&&!cardBlockedByAcceptance&&!bitrixAllowsDirectCompletion(detail.task)&&
   cardApproval?.type!=='completion'&&detail.task.status==='active'&&allowedRequest(data.user,detail.task);
- const cardTab=drawerTab==='result-review'?'result':drawerTab==='edit-approval'?'approvals':
-  ['result','approvals','discussion','history'].includes(drawerTab)?drawerTab:'info';
  const cardApprovalTurn=cardApproval?approvalTurn(cardApproval):null;
  const cardCanDecide=!!cardApprovalTurn&&!viewingEmployee&&(!cardReadOnly||detail?.task.approval_access)&&isWorkingUser(data.user,cardApprovalTurn.userId)&&
   (cardApprovalTurn.clarification||!cardApproval?.task_change?.routeIssue);
  const cardCanReview=!!detail&&!cardReadOnly&&!cardApproval&&detail.task.status==='review'&&canReview(data.user,detail.task,detail.approvalScope);
+ const currentReviewer=detail?.task.completion_reviewer_id??detail?.task.creator_id;
+ const currentReviewerName=currentReviewer&&(userById(currentReviewer)?.name??detail?.participants?.find(person=>person.id===currentReviewer)?.name);
  const cardCanMove=!!detail&&!cardReadOnly&&!cardApproval&&!detail.task.fixed_start&&(detail.task.status==='active'||detail.task.status==='review')&&allowedRequest(data.user,detail.task);
  const cardCommentCount=detail?detail.comments.length+detail.bitrixCommentCount:0;
  const resultFromApproval=detail?approvalResult(detail):undefined;
  const latestSubmission=resultFromApproval?undefined:detail?.submissions[0];
  const earlierSubmissions=detail?.submissions.slice(latestSubmission?1:0)??[];
- const displayedApproval=cardApproval??detail?.approvals[0];
- const earlierApprovals=detail?.approvals.filter(approval=>approval.id!==displayedApproval?.id)??[];
+ const earlierApprovals=detail?.approvals.filter(approval=>approval.id!==cardApproval?.id)??[];
  let cardAction:{label:string;run:()=>void}|undefined;
  if(detail&&(!cardReadOnly||cardCanDecide)){
-  if(cardCanDecide)cardAction={label:cardTab==='approvals'?'К текущему запросу':cardApprovalTurn?.clarification?'Ответить на уточнение':'Рассмотреть запрос',run:()=>showTaskSection('approvals')};
-  else if(detail.editAccess.canDecide)cardAction={label:cardTab==='approvals'?'К запросу на правку':'Рассмотреть правку',run:()=>showTaskSection('edit-approval')};
+  if(cardCanDecide)cardAction={label:cardApprovalTurn?.clarification?'Ответить на уточнение':'Рассмотреть запрос',run:()=>showTaskSection('approvals')};
+  else if(detail.editAccess.canDecide)cardAction={label:'Рассмотреть правку',run:()=>showTaskSection('edit-approval')};
   else if(cardBlockedByAcceptance)cardAction={label:'Ознакомиться',run:()=>showTaskSection('plan')};
   else if(cardCanReview)cardAction={label:'Принять результат',run:()=>beginCompletion(detail.task,'accept')};
   else if(cardCanComplete)cardAction={label:'Завершить задачу',run:()=>beginCompletion(detail.task,'complete')};
@@ -711,7 +721,12 @@ export function App(){
    open={area=>go(area)}/>}
   {error&&<div className="alert error" role="alert"><AlertCircle size={18}/><span>{error}</span><button className="icon-button" aria-label="Скрыть ошибку" onClick={()=>setError('')}><X size={16}/></button></div>}
   {!viewingEmployee&&!showingQuickReview&&!selected&&page!=='analytics'&&page!=='guide'&&<UndoAction refreshKey={data.user.id+data.serverTime} busy={busy} act={act}/>}
-  {showingQuickReview&&<QuickTaskReview key={'quick-review:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
+  {showingQuickReview&&quickPlanning?.error&&<div className="alert error" role="alert">
+   <span>Очередь планирования не загрузилась. {quickPlanning.error}</span>
+   <button className="button secondary" onClick={()=>setQuickPlanningRetry(n=>n+1)}>Повторить</button>
+  </div>}
+  {showingQuickReview&&!quickPlanning&&<p role="status">Загружаем очереди разбора…</p>}
+  {showingQuickReview&&quickPlanning?.user===data.user.id&&<QuickTaskReview key={'quick-review:'+data.user.id} storageKey={'work:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
    render={renderQuickReview} clearError={()=>setError('')} close={()=>{setError('');go('actions',undefined,undefined,workEntry.bucket,true,{});}}/>}
   {page==='actions'&&!showingQuickReview&&<ActionWorkspace key={data.user.id+':'+workEntry.visit} data={data} initial={workEntry.bucket} queue={myWork} open={openTask}
    complete={viewingEmployee?undefined:task=>beginCompletion(task)} deadline={viewingEmployee?undefined:task=>{setError('');setBoardMove({id:task.id});}}
@@ -789,7 +804,7 @@ export function App(){
   {page==='checks'&&<QualityWorkspace key={data.user.id} data={data} open={(id,tab)=>void openTask(id,tab)} settings={viewingEmployee?undefined:()=>openSettings('rules')}/>}
   {page==='reports'&&<WorkspaceSection label="Загружаем отчёты…"><Reports key={data.user.id+':'+(trainingStep?.scope??reportView??'default')} initialView={trainingStep?.scope??reportView??undefined} initialReport={reportOpen} downloadPdf={reportPdf} readOnly={viewingEmployee} data={data} refresh={refresh} openAutomation={company&&!viewingEmployee?()=>openSettings('automation'):undefined}/></WorkspaceSection>}
   {page==='people'&&managed(data.user)&&<Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>}
-  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring open={openTask} refreshKey={data.lastTaskChange}/>}
+  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring open={openTask} canManageExchange={data.user.role==='admin'} refreshKey={data.lastTaskChange}/>}
   {page==='journal'&&<Journal data={data} open={openTask}/>}
   {page==='notifications'&&<>
    <Tabs value={noticeTab} onChange={setNoticeTab} items={[{id:'feed',label:'Лента'},{id:'reminders',label:'Напоминания'}]}/>
@@ -798,7 +813,7 @@ export function App(){
   {page==='catalog'&&<ProductCatalog key={data.user.id} manage={canManageCatalog(data.user)}/>}
   {page==='okb'&&canUseOkb(data.user)&&<WorkspaceSection label="Загружаем клиентов…"><Okb key={data.user.id} initialId={okbCompany} users={data.users} user={data.user} openTask={id=>{setOkbCompany(null);void openTask(id);}} createTask={companyId=>{setOkbCompany(null);setEditor({task:null,companyId});}}/></WorkspaceSection>}
   {page==='org'&&['admin','director'].includes(data.user.role)&&<OrgWorkspace currentUser={data.user}/>}
-  {page==='delegations'&&managed(data.user)&&<DelegationInbox open={openTask}/>}
+  {page==='delegations'&&managed(data.user)&&<DelegationInbox open={openTask} delegate={id=>void openTask(id,'delegate')} refreshKey={data.lastTaskChange}/>}
   {page==='processes'&&<WorkspaceSection label="Загружаем бизнес-процессы…"><WorkDesign key={data.user.id} user={data.user} users={data.users} draft={processDraft} open={openTask} tasks={data.tasks} approvals={data.approvals} serverTime={data.serverTime}/></WorkspaceSection>}
   {page==='settings'&&<SettingsSections key={data.user.id+':'+(settingsTarget??'')} userId={data.user.id} initial={data.user.role==='admin'?'staff':'notices'} initialSelection={settingsTarget} items={[
    ...(!viewingEmployee?[{id:'account',label:'Вход и пароль',content:<AccountSettings key={accountUserId(data.user)} user={data.user}/>}]:[]),
@@ -826,6 +841,11 @@ export function App(){
     <div className="drawer-top">
      <div className="task-card-identity"><TaskId number={detail?taskNumber(detail.task):selected}/>
       {detail&&<Badge state={taskState(detail.task)}>{taskState(detail.task)==='overdue'?'Просрочена':undefined}</Badge>}
+      {detail?.bitrixTaskUrl&&<a href={detail.bitrixTaskUrl} target="_blank" rel="noopener noreferrer" className="text-button task-open-bitrix">
+       Битрикс24 <ArrowUpRight size={14}/></a>}
+      {detail?.bitrixExchangeState&&<button type="button" className="text-button" onClick={()=>showTaskSection('fields')}>
+       {['blocked','uncertain','failed'].includes(detail.bitrixExchangeState)?'Нужна сверка':'В очереди обмена'}
+      </button>}
      </div>
      <div className="task-card-toolbar">
       {detail?.editAccess.canEdit&&!cardReadOnly&&<button type="button" className="button secondary" aria-label="Редактировать задачу" disabled={busy}
@@ -865,29 +885,66 @@ export function App(){
      <h2>{detail.task.title}</h2>
      <p>{[detail.task.branch_id,taskCode(detail.task.title).valid?detail.task.code:''].filter(Boolean).join(' · ')}</p>
      {detail.task.workspace_read_only&&<p className="muted">Просмотр задачи</p>}
-     {detail.bitrixExchangeState&&<p className="muted task-exchange-state">{['blocked','uncertain'].includes(detail.bitrixExchangeState)?'Изменение в РУСПЭТ сохранено. Передача в Битрикс24 требует проверки.':detail.bitrixExchangeState==='failed'?'Изменение в РУСПЭТ сохранено. Битрикс24 пока не подтвердил передачу.':'Изменение в РУСПЭТ сохранено и ожидает передачи в Битрикс24.'}</p>}
      {(detail.task.priority==='high'||detail.task.critical)&&<div className="task-flags">{detail.task.priority==='high'&&<Badge state="pending">Высокий приоритет</Badge>}{detail.task.critical&&<Badge state="overdue">Критичная</Badge>}</div>}
     </div>
-    <Tabs value={cardTab} onChange={showTaskSection} items={[
-     {id:'info',label:'Задача'},
-     {id:'result',label:'Результат',count:detail.submissions.length+Number(!!resultFromApproval)||undefined},
-     {id:'approvals',label:'Согласования',count:detail.approvals.length+(detail.editAccess.request?.state==='pending'?1:0)||undefined},
-     {id:'discussion',label:'Комментарии',count:cardCommentCount||undefined},
-     {id:'history',label:'История'}
-    ]}/>
-    <div className="drawer-body" ref={taskCardBody} key={cardTab} data-tab={cardTab} role="tabpanel">
-    {error&&<div className="alert error" role="alert">{error}</div>}
-    {cardTab==='info'&&<>
+    <nav className="task-card-jumps" aria-label="Разделы карточки">
+     <button type="button" onClick={()=>showTaskSection('info')}>Задача</button>
+     <button type="button" onClick={()=>showTaskSection('approvals')}>Решения</button>
+     <button type="button" onClick={()=>showTaskSection('discussion')}>Обсуждение{cardCommentCount>0&&' · '+cardCommentCount}</button>
+     <button type="button" onClick={()=>showTaskSection('history')}>История</button>
+    </nav>
+    <div className="drawer-body" ref={taskCardBody} key={selected}>
+     {error&&<div className="alert error" role="alert">{error}</div>}
      <dl className="task-card-summary">
       <div><dt>Крайний срок</dt><dd className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</dd></div>
+      <div><dt>День работы</dt><dd>{detail.workDay?.split('-').reverse().join('.')||'Не выбран'}</dd></div>
+      {detail.task.fixed_start&&<div><dt>Фиксированное время</dt><dd>{date(detail.task.fixed_start,true)}{detail.task.fixed_end&&' — '+date(detail.task.fixed_end,true)} МСК</dd></div>}
       <div><dt>Исполнитель</dt><dd>{userById(detail.task.assignee_id)?.name??detail.participants?.find(person=>person.id===detail.task.assignee_id)?.name??'—'}</dd></div>
       <div><dt>Постановщик</dt><dd>{userById(detail.task.creator_id)?.name??detail.participants?.find(person=>person.id===detail.task.creator_id)?.name??'—'}</dd></div>
       {!!detail.approvalObservers?.length&&<div><dt>Наблюдатели</dt><dd>{detail.approvalObservers.map(person=>person.name).join(', ')}</dd></div>}
       <div><dt>Цена</dt><dd>{formatPrice(detail.task)}</dd><small>{priceLabels[priceBand(detail.task)]}</small></div>
      </dl>
      <div className="task-card-overview">
-      <TaskWorkflowSummary detail={detail} activeApproval={cardApproval} result={resultFromApproval??detail.submissions[0]} readOnly={cardReadOnly} name={id=>userById(id)?.name}
-       date={date} now={now} open={showTaskSection}/>
+      <aside className="task-card-decisions" data-result-first={detail.task.status==='review'&&!cardApproval||!cardApproval&&(latestSubmission?.state==='returned'||resultFromApproval?.state==='returned')} aria-label="Результат и решения">
+       <section className="task-card-panel task-card-section" data-task-section="approvals" tabIndex={-1} aria-label="Согласования задачи">
+        <h3 className="task-card-panel-heading">{cardApproval?'Текущее согласование':'Согласования'}</h3>
+        {cardApproval?<TaskApprovalEntry a={cardApproval} detail={detail} data={data} busy={busy} act={act} openTask={openTask} current/>:
+         detail.editAccess.request?.state!=='pending'&&<p className="muted">Открытых запросов нет.</p>}
+        {!cardReadOnly&&<div data-task-section="edit-approval" tabIndex={-1}>
+         <TaskEditPanel key={selected} task={detail.task} access={detail.editAccess} users={data.users} busy={busy} act={act}/>
+        </div>}
+        {!cardReadOnly&&detail.reviewerSettings&&<TaskCardDisclosure label="Согласующие">
+         <TaskReviewers key={detail.task.id+':'+detail.reviewerSettings.revision} task={detail.task}
+          settings={detail.reviewerSettings} busy={busy} act={act}/>
+        </TaskCardDisclosure>}
+       </section>
+       <section className="task-card-panel task-card-section" data-task-section="result" tabIndex={-1} aria-label="Результат и приёмка">
+        <h3 className="task-card-panel-heading">Результат и приёмка</h3>
+        {detail.task.status==='review'&&!cardApproval&&!cardCanReview&&<p role="status">Приёмку ждём от <strong>
+         {currentReviewerName||(detail.task.completion_reviewer_id?'назначенного принимающего':'постановщика')}
+        </strong></p>}
+        {resultFromApproval&&!(cardApproval?.type==='completion'&&resultFromApproval.state==='review')&&<section className="submission-history"><article>
+         <strong>Результат из запроса на закрытие · {submissionState[resultFromApproval.state]}</strong>
+         <small>{userById(resultFromApproval.author_id)?.name} · {date(resultFromApproval.submitted_at,true)}</small>
+         {resultFromApproval.remark&&<blockquote>{resultFromApproval.remark}</blockquote>}
+         <p>{resultFromApproval.result}</p>
+        </article></section>}
+        {latestSubmission&&<section className="submission-history" aria-label="Последняя сдача">
+         <TaskSubmissionRecord submission={latestSubmission} name={id=>userById(id)?.name} date={date} remarkFirst/>
+        </section>}
+        {(detail.task.status==='review'||!detail.bitrixLinked)&&<TaskResults key={selected} id={selected} linked={detail.bitrixLinked} hasLocal={!!resultFromApproval||!!detail.submissions.length}/>}
+        {detail.bitrixLinked&&detail.task.status!=='review'&&<TaskCardDisclosure label="Результаты из Битрикс24">
+         <TaskResults key={selected} id={selected} linked hasLocal={!!resultFromApproval||!!detail.submissions.length}/>
+        </TaskCardDisclosure>}
+        {cardCanReview&&<div data-task-section="result-review" tabIndex={-1}>
+         <CompleteTaskDialog key={detail.task.version} inline action="accept" task={detail.task} users={data.users} busy={busy} error=""
+          save={comment=>act('/tasks/'+selected+'/review',{action:'accept',comment,expectedVersion:detail.task.version},'POST','Результат принят')}
+          returnResult={comment=>act('/tasks/'+selected+'/review',{action:'return',comment,expectedVersion:detail.task.version},'POST','Задача возвращена в работу')}/>
+        </div>}
+        {(latestSubmission?.state==='returned'||resultFromApproval?.state==='returned')&&(cardCanComplete||cardCanSubmit)&&
+         <button type="button" className="button primary" disabled={busy} onClick={()=>beginCompletion(detail.task)}>Сдать доработку</button>}
+       </section>
+      </aside>
       <div className="task-overview-main">
       <TaskMeta task={detail.task}/>
       {!cardReadOnly&&<TaskLifecycle key={detail.task.id} detail={detail} user={data.user} busy={busy} act={act}/>}
@@ -914,8 +971,8 @@ export function App(){
       checklist={detail.checklist} busy={busy} act={act}
       createSubtask={!cardReadOnly&&detail.task.status==='active'?()=>setEditor({task:null,parent:detail.task}):undefined}/>}
      {detail.bitrixLinked&&!cardReadOnly&&<BitrixTaskData key={detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
-     <TaskCardDisclosure section="links" label="Связи, поручения и напоминания">
-       <div className="task-card-links">
+     <section data-task-section="links" tabIndex={-1} className="task-card-section task-card-links" aria-label="Связи, поручения и напоминания">
+      <h3>Связи и поручения</h3>
      {!cardReadOnly&&detail.task.company_id&&canUseOkb(data.user)&&<CompanyReference key={detail.task.company_id} id={detail.task.company_id} open={id=>{go('okb');setOkbCompany(id);}}/>}
      {!cardReadOnly&&detail.task.client_refs?.map(client=><ClientNotes key={detail.task.id+client.id} id={client.id} name={client.name} taskId={detail.task.id}/>)}
      {!cardReadOnly&&(data.user.role==='admin'||detail.task.creator_id===data.user.id)&&<TaskGroupPicker company canCreate={data.user.role==='admin'}
@@ -928,13 +985,16 @@ export function App(){
       }}/>}
      {detail.task.parent_id&&taskIndex.has(detail.task.parent_id)&&<span><button type="button" className="text-button" onClick={()=>void openTask(detail.task.parent_id!)}>Родительская задача</button> · <TaskId number={taskNumber(taskIndex.get(detail.task.parent_id)!)}/></span>}
      {data.tasks.some(item=>item.parent_id===detail.task.id)&&<div className="task-subtask-list">
-      <h3>Подзадачи</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
+      <h3>Подзадачи · {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status==='completed').length} из {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status!=='canceled').length}</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
      </div>}
-     {!detail.task.workspace_read_only&&<><TaskDelegation readOnly={cardReadOnly} waitingClarification={!!detail.delegationClarification} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
+     {!detail.task.workspace_read_only&&<><div data-task-section="delegate" tabIndex={-1}>
+      <TaskDelegation openInitially={drawerTab==='delegate'} readOnly={cardReadOnly} waitingClarification={!!detail.delegationClarification} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
       onCreated={()=>{void refreshDetail(detail.task.id).catch(e=>setError(e.message));void refresh().catch(()=>{});}}/>
-     <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/></>}
-      </div>
-     </TaskCardDisclosure>
+     </div>
+     <TaskCardDisclosure label="Напоминания">
+      <TaskReminders readOnly={cardReadOnly} key={detail.task.id+data.user.id} task={detail.task} user={data.user} users={data.users}/>
+     </TaskCardDisclosure></>}
+     </section>
      <TaskCardDisclosure section="fields" label="Дополнительные данные">
        <section className="task-card-section">
         <dl className="task-card-fields">
@@ -964,26 +1024,7 @@ export function App(){
       </TaskCardDisclosure>}
       </div>
      </div>
-    </>}
-    {cardTab==='result'&&<section className="task-card-panel" data-task-section="result" tabIndex={-1} aria-label="Результат и приёмка">
-     <h3 className="task-card-panel-heading">Результат и приёмка</h3>
-     {resultFromApproval&&<section className="submission-history"><article>
-      <strong>Результат из запроса на закрытие · {submissionState[resultFromApproval.state]}</strong>
-      <small>{userById(resultFromApproval.author_id)?.name} · {date(resultFromApproval.submitted_at,true)}</small>
-      <p>{resultFromApproval.result}</p>
-      {resultFromApproval.remark&&<blockquote>{resultFromApproval.remark}</blockquote>}
-      <button type="button" className="text-button" onClick={()=>showTaskSection('approvals')}>К согласованию</button>
-     </article></section>}
-     {latestSubmission&&<section className="submission-history" aria-label="Последняя сдача">
-      <TaskSubmissionRecord submission={latestSubmission} name={id=>userById(id)?.name} date={date}/>
-     </section>}
-     <TaskResults key={selected} id={selected} linked={detail.bitrixLinked} hasLocal={!!resultFromApproval||!!detail.submissions.length}/>
-     {!cardReadOnly&&(!cardApproval||detail.task.status==='active'&&cardApproval.type==='deadline')&&(cardBlockedByAcceptance?
-      <div className="task-card-section"><p>Перед сдачей результата подтвердите ознакомление.</p><button type="button" className="button secondary" onClick={()=>showTaskSection('plan')}>К ознакомлению</button></div>:
-      (detail.task.status==='active'||drawerTab==='result-review')&&<div data-task-section="result-review" tabIndex={-1}>
-       <ReviewActions key={detail.task.id+detail.task.version} task={detail.task} user={data.user} scope={detail.approvalScope}
-        withdrawsDeadline={cardApproval?.type==='deadline'} busy={busy} act={act} onCancelReturn={()=>showTaskSection('result')}/>
-      </div>)}
+    <section className="task-card-bottom">
      {!!earlierSubmissions.length&&<section className="task-record-history" aria-label="Предыдущие сдачи">
       <h4>Предыдущие сдачи <small>{earlierSubmissions.length}</small></h4>
       {earlierSubmissions.map(submission=><TaskCardDisclosure key={submission.id} label={<>
@@ -993,15 +1034,6 @@ export function App(){
        <TaskSubmissionRecord submission={submission} name={id=>userById(id)?.name} date={date}/>
       </TaskCardDisclosure>)}
      </section>}
-    </section>}
-    {cardTab==='approvals'&&<section className="task-card-panel" data-task-section="approvals" tabIndex={-1} aria-label="Согласования задачи">
-     <h3 className="task-card-panel-heading">Согласования</h3>
-     {!cardReadOnly&&detail.reviewerSettings&&<TaskReviewers key={detail.task.id+':'+detail.reviewerSettings.revision} task={detail.task}
-      settings={detail.reviewerSettings} busy={busy} act={act}/>}
-     {displayedApproval&&<TaskApprovalEntry a={displayedApproval} detail={detail} data={data} busy={busy} act={act} openTask={openTask}/>}
-     {!cardReadOnly&&<div data-task-section="edit-approval" tabIndex={-1}>
-      <TaskEditPanel key={selected} task={detail.task} access={detail.editAccess} users={data.users} busy={busy} act={act}/>
-     </div>}
      {!!earlierApprovals.length&&<section className="task-record-history" aria-label="Прошлые запросы">
       <h4>Прошлые запросы <small>{earlierApprovals.length}</small></h4>
       {earlierApprovals.map(approval=><TaskCardDisclosure key={approval.id} label={<>
@@ -1014,12 +1046,11 @@ export function App(){
       </TaskCardDisclosure>)}
      </section>}
      {!!detail.deadlineHistory?.length&&<DeadlineHistory items={detail.deadlineHistory} openDiscussion={()=>showTaskSection('discussion')}/>}
-     {!detail.approvals.length&&(cardReadOnly||!detail.editAccess.request&&!detail.editAccess.canRequest)&&<p className="muted">Запросов на согласование пока нет.</p>}
-    </section>}
-  {drawerTab==='discussion'&&<><TaskDiscussion key={selected} id={selected} comments={detail.comments} users={data.users} focus={discussionFocus}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<form className="comment-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form),body=String(f.get('body')),approvalId=String(f.get('approvalId')||'')||undefined;if(await act(`/tasks/${selected}/comments`,{body,approvalId}))form.reset();}}>{detail.approvals.some(a=>!a.canceled_at)&&<label>К чему относится сообщение<select name="approvalId"><option value="">К задаче в целом</option>{detail.approvals.filter(a=>!a.canceled_at).map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}</select></label>}<label>Комментарий<textarea name="body" required maxLength={4000} placeholder="Добавьте уточнение или результат работы…"/></label><button className="button primary" disabled={busy}><Send size={15}/>Отправить</button></form>}</>}
-  {drawerTab==='history'&&<>{!cardReadOnly&&<UndoAction taskId={selected} refreshKey={data.user.id+data.serverTime} busy={busy} act={act}/>}
+  <TaskCardDisclosure section="discussion" label={cardCommentCount?'Обсуждение · '+cardCommentCount:'Обсуждение'}><TaskDiscussion key={selected} id={selected} comments={detail.comments} users={data.users} focus={discussionFocus}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<form className="comment-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form),body=String(f.get('body')),approvalId=String(f.get('approvalId')||'')||undefined;if(await act(`/tasks/${selected}/comments`,{body,approvalId}))form.reset();}}>{detail.approvals.some(a=>!a.canceled_at)&&<label>К чему относится сообщение<select name="approvalId"><option value="">К задаче в целом</option>{detail.approvals.filter(a=>!a.canceled_at).map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}</select></label>}<label>Комментарий<textarea name="body" required maxLength={4000} placeholder="Добавьте уточнение или результат работы…"/></label><button className="button primary" disabled={busy}><Send size={15}/>Отправить</button></form>}</TaskCardDisclosure>
+  <TaskCardDisclosure section="history" label="История задачи">{!cardReadOnly&&<UndoAction taskId={selected} refreshKey={data.user.id+data.serverTime} busy={busy} act={act}/>}
    {!cardReadOnly&&data.user.role==='admin'&&data.user.staff_undo_access&&<StaffUndo key={selected} taskId={selected} refreshKey={data.serverTime} busy={busy} error={error} act={act}/>}
-   <TaskHistory showPlanning={!!data.rules.showPlanning} events={detail.events} users={data.users}/>{!cardReadOnly&&data.user.role==='admin'&&<BitrixActivity key={selected} id={selected} kind="history"/>}{demo&&!cardReadOnly&&data.user.role==='admin'&&<div className="demo-action"><p>Проверка сохранения согласования при изменении задачи</p><button className="text-button" disabled={busy} onClick={()=>void act('/tasks/'+selected+'/mock-change',{expectedVersion:detail.task.version})}>Изменить описание в mock-источнике <ArrowUpRight size={14}/></button></div>}</>}
+   <TaskHistory showPlanning={!!data.rules.showPlanning} events={detail.events} users={data.users}/>{!cardReadOnly&&data.user.role==='admin'&&<BitrixActivity key={selected} id={selected} kind="history"/>}{demo&&!cardReadOnly&&data.user.role==='admin'&&<div className="demo-action"><p>Проверка сохранения согласования при изменении задачи</p><button className="text-button" disabled={busy} onClick={()=>void act('/tasks/'+selected+'/mock-change',{expectedVersion:detail.task.version})}>Изменить описание в mock-источнике <ArrowUpRight size={14}/></button></div>}</TaskCardDisclosure>
+    </section>
     </div>
     {(cardAction||cardCanMove||cardCanReview)&&<div className="task-card-actions" aria-label="Действия по задаче">
      {cardAction&&<button type="button" className="button primary" disabled={busy} onClick={cardAction.run}>{cardAction.label}</button>}
@@ -1060,7 +1091,11 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  const clientNames=task.client_refs?.length?task.client_refs.map(client=>client.name):task.client_names;
  const quick=item.row?quickWorkActions({...data,approvals:detail.approvals,approvalScope:detail.approvalScope},
   {...item.row,task,needsAcceptance:!!personalPlan?.needsAcceptance}):null;
- const mayMove=quick?.deadline&&!approval;
+ const planning=item.kind==='unplanned'||item.kind==='replan';
+ const mayPlan=planning&&personalPlan&&!personalPlan.needsAcceptance&&task.status==='active'&&!task.fixed_start;
+ const needsNewDeadline=planning&&task.deadline&&Date.parse(task.deadline)<=Date.parse(data.serverTime);
+ const waitingForDeadline=!!(needsNewDeadline&&approval);
+ const mayMove=!approval&&(quick?.deadline||planning&&allowedRequest(data.user,task));
  const mayAccept=!!personalPlan?.needsAcceptance&&!approval&&!task.workspace_read_only&&task.status==='active';
  const resultAction=quick?.accept?'accept':quick?.finish;
  const disabled=busy||uploading;
@@ -1068,7 +1103,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  const status=detail.approvalProgress?'pending':personalPlan?.needsAcceptance?'unaccepted':overdue?'overdue':task.status;
  const save:Act=async(path,body,method,message)=>{
   const saved=await act(path,body,method,message);
-  if(saved&&(!approval||path.startsWith('/approvals/')))done();
+  if(saved&&(planning||!approval||path.startsWith('/approvals/')))done();
   return saved;
  };
  const review=(action:'complete'|'submit'|'accept'|'return',comment:string,fileIds:string[]=[],additionalReviewerIds:string[]=[])=>save(
@@ -1105,18 +1140,18 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
    </div>
    <div className="quick-review-choices">
     {approval&&error&&<p className="alert error" role="alert">{error}</p>}
-    {approval?<ApprovalCard a={approval} data={data} busy={disabled} act={save} inDrawer quick taskDetail={detail}/>:
+    {approval&&(!planning||waitingForDeadline)?<ApprovalCard a={approval} data={data} busy={disabled} act={save} inDrawer quick taskDetail={detail}/>:
      item.approvalId?<p role="status">Запрос уже обработан.</p>:<>
-      {mayAccept&&personalPlan&&<PersonalTaskPlan key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
+      {(mayAccept||mayPlan)&&personalPlan&&!transfer&&<PersonalTaskPlan immediate={!!mayPlan} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
        act={save} deadlineAction={mayMove?{label:'Перенести срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>}
-      {resultAction&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
+      {resultAction&&!planning&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
        save={(comment,fileIds,reviewers)=>review(resultAction,comment,fileIds,reviewers)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
       {mayMove&&(transfer?<RequestModal inline type="deadline" task={task}
        plannedDay={transfer.plannedDay} initialDeadline={transfer.plannedDay?transfer.plannedDay+'T18:00':undefined}
        min={data.rules.responseMinLength} busy={disabled} error={error} close={()=>setTransfer(null)}
        submit={async body=>{await save('/tasks/'+encodeURIComponent(task.id)+'/approvals',body,'POST','Запрос на перенос обработан');}}/>:
-       <button type="button" className="button secondary" disabled={disabled} onClick={()=>setTransfer({})}>
+       !planning&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>setTransfer({})}>
         <CalendarDays size={17}/>Перенести срок
        </button>)}
      </>}
@@ -1149,11 +1184,11 @@ function DeadlineHistory({items,openDiscussion}:{items:DeadlineTransfer[];openDi
   {items.length>0&&openDiscussion&&<button type="button" className="text-button approval-history-discussion" onClick={openDiscussion}>Открыть обсуждение</button>}
  </aside>;
 }
-function TaskApprovalEntry({a,detail,data,busy,act,openTask}:{
- a:Approval;detail:TaskDetail;data:Bootstrap;busy:boolean;act:Act;openTask:(id:string,tab?:string)=>Promise<void>;
+function TaskApprovalEntry({a,detail,data,busy,act,openTask,current=false}:{
+ a:Approval;detail:TaskDetail;data:Bootstrap;busy:boolean;act:Act;current?:boolean;openTask:(id:string,tab?:string)=>Promise<void>;
 }){
  return <div className="task-approval-entry">
-  <ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask} taskDetail={detail} inDrawer/>
+  <ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask} taskDetail={detail} inDrawer quick={current}/>
   {detail.events.filter(item=>(item.kind==='task_completed'||item.kind==='review_returned')&&item.data.source==='bitrix'&&item.data.approvalId===a.id).map(item=><div className="decision-record" key={item.id}>
    {item.kind==='task_completed'?<Check size={14}/>:<X size={14}/>}
    <div>{item.message}<small>{date(item.created_at,true)} МСК</small></div>

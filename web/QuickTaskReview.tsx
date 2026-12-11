@@ -7,6 +7,7 @@ import './quick-review.css';
 
 type Props={
  items:QuickReviewItem[];
+ storageKey:string;
  refreshKey:string;
  busy:boolean;
  close:()=>void;
@@ -14,13 +15,27 @@ type Props={
  render:(item:QuickReviewItem,detail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=>ReactNode;
 };
 
-export function QuickTaskReview({items,refreshKey,busy,close,clearError,render}:Props){
- const [initialKeys]=useState(()=>new Set(items.map(item=>item.key)));
- const [filter,setFilter]=useState<QuickReviewKind|'all'>('all');
- const [currentKey,setCurrentKey]=useState<string>();
- const [deferred,setDeferred]=useState<string[]>([]),[finished,setFinished]=useState<string[]>([]);
+type ReviewPosition={filter:QuickReviewKind|'all';currentKey?:string;deferred:string[]};
+function savedPosition(key:string):ReviewPosition{
+ try{
+  const saved=JSON.parse(sessionStorage.getItem(key)??'null');
+  if(saved&&Array.isArray(saved.deferred))return {
+   filter:Object.hasOwn(quickReviewLabels,saved.filter)?saved.filter:'all',
+   currentKey:typeof saved.currentKey==='string'?saved.currentKey:undefined,
+   deferred:saved.deferred.filter((id:unknown):id is string=>typeof id==='string'),
+  };
+ }catch{/* Storage can be disabled. */}
+ return {filter:'all',deferred:[]};
+}
+
+export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearError,render}:Props){
+ const key='ruspet:quick-review:'+storageKey;
+ const [saved]=useState(()=>savedPosition(key));
+ const [filter,setFilter]=useState(saved.filter);
+ const [currentKey,setCurrentKey]=useState(saved.currentKey);
+ const [deferred,setDeferred]=useState(saved.deferred),[finished,setFinished]=useState<string[]>([]);
  const [locked,setLocked]=useState(false);
- const available=items.filter(item=>initialKeys.has(item.key)&&!finished.includes(item.key));
+ const available=items.filter(item=>!finished.includes(item.key));
  const remaining=available.filter(item=>!deferred.includes(item.key));
  const filtered=filter==='all'?remaining:remaining.filter(item=>item.kind===filter);
  const current=filtered.find(item=>item.key===currentKey)??filtered[0];
@@ -29,6 +44,9 @@ export function QuickTaskReview({items,refreshKey,busy,close,clearError,render}:
  const disabled=busy||locked;
  const cardStart=useRef<HTMLDivElement>(null);
  useEffect(()=>{setCurrentKey(current?.key);},[current?.key]);
+ useEffect(()=>{
+  try{sessionStorage.setItem(key,JSON.stringify({filter,currentKey:current?.key,deferred:deferred.filter(id=>available.some(item=>item.key===id))}));}catch{/* Storage can be disabled. */}
+ },[key,filter,current?.key,deferred]);
  useLayoutEffect(()=>{
   const el=cardStart.current;
   el?.focus({preventScroll:true});

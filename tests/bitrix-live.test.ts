@@ -590,7 +590,16 @@ test('remote changes pull in with history; conflicts and unknown comment sends b
  await service.addComment(director,other.id,'Следующий комментарий ждёт сверки предыдущего');await live.tickLiveSync(transport);assert.equal(calls.filter(c=>c.method==='tasks.task.chat.message.send').length,writes);
  const uncertain=(await db.pool.query("SELECT event_id FROM bitrix_operations WHERE task_id=$1 AND state='uncertain'",[other.id])).rows[0].event_id;
  await assert.rejects(()=>live.recoverOperation(transport,uncertain,'retry'),/неизвестного/);
- assert.equal((await live.recoverOperation(transport,uncertain,'verify')).state,'sent');await live.tickLiveSync(transport);assert.equal(calls.filter(c=>c.method==='tasks.task.chat.message.send').length,writes+1);
+ const {exchangeOperations,manageExchangeOperation}=await import('../server/bitrix-monitoring.js');
+ const admin={...director,role:'admin'} as User;
+ assert.ok((await exchangeOperations(admin,'outboundUncertain',0)).rows.some(row=>row.key===uncertain));
+ await assert.rejects(manageExchangeOperation(anna,{action:'verify',operationId:uncertain}),/администратору/);
+ await assert.rejects(manageExchangeOperation(admin,{action:'retry',operationId:uncertain}),/неизвестного/);
+ assert.deepEqual(await manageExchangeOperation(admin,{action:'verify',operationId:uncertain}),{state:'queued'});
+ await live.tickLiveSync(transport,{taskIds:[other.id]});
+ await live.tickLiveSync(transport,{taskIds:[other.id]});
+ assert.equal((await db.pool.query('SELECT state FROM bitrix_operations WHERE event_id=$1',[uncertain])).rows[0].state,'sent');
+ assert.equal(calls.filter(c=>c.method==='tasks.task.chat.message.send').length,writes+1);
  const pending=await makeLinked('904');await service.addComment(director,pending.id,'Комментарий ещё не ушёл и может быть отменён');
  const {lastUndo,undoLastAction}=await import('../server/undo.js');const undo=await lastUndo(director,pending.id);assert(undo);await undoLastAction(director,undo.id);
  assert.equal((await db.pool.query("SELECT count(*)::int n FROM bitrix_operations WHERE task_id=$1 AND state='canceled'",[pending.id])).rows[0].n,1);

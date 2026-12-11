@@ -16,7 +16,7 @@ const dateOf=(day:string)=>new Date(day+'T12:00:00+03:00');
 const weekdays=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 
-export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task:Task;plan:TaskPersonalPlan;busy:boolean;error:string;act:Act;deadlineAction?:{label:string;run:(plannedDay?:string)=>void}}){
+export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immediate=false}:{task:Task;plan:TaskPersonalPlan;busy:boolean;error:string;act:Act;immediate?:boolean;deadlineAction?:{label:string;run:(plannedDay?:string)=>void}}){
  const today=businessDay(new Date());
  const lastDay=task.deadline?businessDay(task.deadline):undefined;
  const fixedDay=task.fixed_start?businessDay(task.fixed_start):undefined;
@@ -26,32 +26,33 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction}:{task
  const [value,setValue]=useState(initialDay),[defer,setDefer]=useState(false);
  const [reason,setReason]=useState(''),[reviewOn,setReviewOn]=useState(today);
  const path='/tasks/'+encodeURIComponent(task.id)+'/personal-plan';
- const showForm=task.status==='active'&&(plan.needsAcceptance||editing);
+ const chooseAfterExpiry=immediate&&!!deadlineAction&&!fixedDay;
+ const showForm=task.status==='active'&&(plan.needsAcceptance||editing||immediate);
  return <section className={'task-card-section personal-task-plan'+(plan.needsAcceptance?' awaiting-acceptance':'')} aria-label="Мой план задачи">
   <h3><CalendarDays size={16}/> {plan.needsAcceptance?'Ознакомление с задачей':'Мой план'}</h3>
   {plan.plannedDay&&!fixedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
   {task.status==='active'&&!fixedDay&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
    <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
   {plan.planReason&&<p className="calendar-warning">{plan.planReason}{plan.reviewOn&&' Проверка '+dayTitle.format(dateOf(plan.reviewOn))+'.'}</p>}
-  {plan.suggestedDay&&!plan.plannedDay&&!expired&&!fixedDay&&
+  {plan.suggestedDay&&(!plan.plannedDay||immediate)&&!expired&&!fixedDay&&
    <p className="muted">{plan.suggestedByManager?'Предложенный день':'Рекомендуемый день'} · {dayTitle.format(dateOf(plan.suggestedDay))}</p>}
   {showForm&&<form onSubmit={async e=>{
    e.preventDefault();setSubmitted(true);
-   if(!defer&&!fixedDay&&lastDay&&value>lastDay&&deadlineAction){deadlineAction.run(value);return;}
+   if(!defer&&!fixedDay&&deadlineAction&&(lastDay&&value>lastDay||chooseAfterExpiry&&expired)){deadlineAction.run(value);return;}
    const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(defer?{deferral:{reason,reviewOn}}:!expired?{plannedDay:fixedDay??value}:{})};
    const message=defer?'Причина и дата проверки сохранены.':plan.needsAcceptance?(expired?'Ознакомление подтверждено.':'Ознакомление подтверждено, день добавлен в календарь.'):'День работы сохранён.';
    if(await act(path,body,'PUT',message))setEditing(false);
   }}>
    {defer?<><label>Почему пока нельзя выбрать день<textarea minLength={5} maxLength={500} required value={reason} onChange={e=>setReason(e.target.value)}/></label>
-    <label>День повторной проверки<input type="date" min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
+    <label>День повторной проверки<input type="date" min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired&&!chooseAfterExpiry?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
     <label>День работы · МСК<input type="date" required min={today} max={deadlineAction?undefined:lastDay} value={value}
      onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
-    {(defer||!expired||plan.needsAcceptance)&&<button type="submit" className="button primary" disabled={busy}>
-     {defer?(plan.needsAcceptance?'Ознакомиться и сохранить причину':'Сохранить проверку'):plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):'Сохранить день'}</button>}
-    {!fixedDay&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
-    {deadlineAction&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>deadlineAction.run()}>{deadlineAction.label}</button>}
-    {!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
+    {(defer||!expired||plan.needsAcceptance||chooseAfterExpiry)&&<button type="submit" className="button primary" disabled={busy}>
+     {defer?(plan.needsAcceptance?'Ознакомиться и сохранить причину':'Сохранить проверку'):plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):expired||lastDay&&value>lastDay?'Запросить перенос':'Сохранить день'}</button>}
+    {!fixedDay&&!immediate&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
+    {deadlineAction&&!chooseAfterExpiry&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>deadlineAction.run()}>{deadlineAction.label}</button>}
+    {!immediate&&!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>
   </form>}
   {task.status==='active'&&!showForm&&!fixedDay&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{

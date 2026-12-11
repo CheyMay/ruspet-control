@@ -88,10 +88,11 @@ export async function taskPersonalPlan(user:User,task:Task,db:Db=pool,withSugges
  }
  return task.status==='active'&&(!user.root_access||task.assignee_id!==accountUserId(user))?plan:{...plan,needsAcceptance:false};
 }
-export async function taskAssignmentReceipt(task:Task,plan:TaskPersonalPlan|null,db:Db){
+export async function taskAssignmentSummary(task:Task,plan:TaskPersonalPlan|null,db:Db){
  const row=plan??await assignmentPlanRow(task,db).then(value=>value?ownPlan(value):null);
- if(!row||!row.acceptedAt&&(!row.needsAcceptance||task.status!=='active'))return null;
- return {state:row.needsAcceptance?'pending' as const:'accepted' as const,acceptedAt:row.acceptedAt};
+ const receipt=row&&(row.acceptedAt||row.needsAcceptance&&task.status==='active')?
+  {state:row.needsAcceptance?'pending' as const:'accepted' as const,acceptedAt:row.acceptedAt}:null;
+ return {assignmentReceipt:receipt,workDay:row?.plannedDay??null};
 }
 
 export async function requireTaskAcceptance(user:User,task:Task,db:Db){

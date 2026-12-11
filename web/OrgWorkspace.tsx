@@ -1,3 +1,4 @@
+import type {DelegationIntake} from '../server/pilot-monitoring.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.js';
@@ -68,14 +69,17 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
  </>;
 }
 const filters={all:'Все',overdue:'Просрочены',today:'Срок сегодня',review:'Ждёт приёмки',completed:'Завершены'} as const;
-export function DelegationInbox({open}:{open:(id:string)=>void}){
+export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>void;delegate:(id:string)=>void;refreshKey?:string|null}){
+ const [intake,setIntake]=useState<DelegationIntake|null>(null),[intakeView,setIntakeView]=useState(false);
  const [entries,setEntries]=useState<Entry[]|null>(null),[error,setError]=useState(''),[filter,setFilter]=useState<keyof typeof filters>('all'),[query,setQuery]=useState(''),[reload,setReload]=useState(0);
  useEffect(()=>{
   let active=true;
-  const load=()=>void api<Entry[]>('/delegations').then(rows=>{if(active){setEntries(rows);setError('');}}).catch(e=>{if(active)setError(errorText(e));});
+  const load=()=>void Promise.all([api<Entry[]>('/delegations'),api<DelegationIntake>('/delegations/intake')])
+   .then(([issued,waiting])=>{if(active){setEntries(issued);setIntake(waiting);setError('');}})
+   .catch(e=>{if(active)setError(errorText(e));});
   load();const timer=setInterval(load,30000);
   return()=>{active=false;clearInterval(timer);};
- },[reload]);
+ },[reload,refreshKey]);
  const today=businessDay(new Date());
  const matches=(entry:Entry,key:keyof typeof filters)=>{
   if(key==='all')return true;
@@ -83,14 +87,21 @@ export function DelegationInbox({open}:{open:(id:string)=>void}){
   if(key==='today')return entry.status==='active'&&!!entry.deadline&&businessDay(entry.deadline)===today;
   return entry.status===key;
  };
+ const waiting=intake?.filter(row=>[row.title,row.number,row.reason].some(text=>text.toLowerCase().includes(query.trim().toLowerCase())));
  const visible=entries?.filter(row=>matches(row,filter)&&[row.title,row.assignee,row.id,row.sourceTitle].some(text=>text?.toLowerCase().includes(query.trim().toLowerCase())));
  return <section className="panel automation-settings"><h2>Мои поручения</h2><p className="muted">Ваши поручения и поручения руководителей, которых вы сейчас замещаете.</p>
-  <div className="tabs">{Object.entries(filters).map(([id,label])=><button className={id===filter?'selected':''} key={id} onClick={()=>setFilter(id as keyof typeof filters)}>{label}<span>{entries?.filter(row=>matches(row,id as keyof typeof filters)).length??'—'}</span></button>)}</div>
+  <div className="tabs"><button className={intakeView?'selected':''} type="button" onClick={()=>setIntakeView(true)}>На разборе<span>{intake?.length??'—'}</span></button>{Object.entries(filters).map(([id,label])=><button className={!intakeView&&id===filter?'selected':''} key={id} onClick={()=>{setFilter(id as keyof typeof filters);setIntakeView(false);}}>{label}<span>{entries?.filter(row=>matches(row,id as keyof typeof filters)).length??'—'}</span></button>)}</div>
   <div className="filters"><input aria-label="Поиск поручения" placeholder="Задача, номер или исполнитель" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
   {!entries&&!error&&<p>Загружаем поручения…</p>}
-  {visible?.length===0&&<p>В этой выборке пока нет поручений.</p>}
-  {!!visible?.length&&<div className="table-scroll"><table><thead><tr><th>Поручение</th><th>Исполнитель</th><th>Крайний срок</th><th>Состояние</th><th>Исходная задача</th></tr></thead><tbody>
+  {intakeView&&waiting?.length===0&&<p>Задач для делегирования в этой выборке нет.</p>}
+  {intakeView&&!!waiting?.length&&<div className="table-scroll"><table><thead><tr><th>Задача аналитика</th><th>Крайний срок</th><th>Состояние</th><th>Действие</th></tr></thead><tbody>
+   {waiting.map(row=><tr key={row.id}><td><TaskId number={row.number}/> · <button className="text-button" onClick={()=>open(row.id)}>{row.title}</button></td>
+    <td>{moscowTimestamp(row.deadline)}</td><td>{row.reason}{row.clarification&&<p>{row.clarification}</p>}</td>
+    <td>{row.canDelegate&&<button className="button secondary" onClick={()=>delegate(row.id)}>Делегировать</button>}</td></tr>)}
+  </tbody></table></div>}
+  {!intakeView&&visible?.length===0&&<p>В этой выборке пока нет поручений.</p>}
+  {!intakeView&&!!visible?.length&&<div className="table-scroll"><table><thead><tr><th>Поручение</th><th>Исполнитель</th><th>Крайний срок</th><th>Состояние</th><th>Исходная задача</th></tr></thead><tbody>
    {visible.map(row=><tr key={row.id}><td><TaskId number={row.id}/> · <button className="text-button" onClick={()=>open(row.id)}>{row.title}</button>{row.substitution&&<small>Замещение · {row.manager}</small>}</td>
     <td>{row.assignee}</td><td className={matches(row,'overdue')?'red-text':undefined}>{moscowTimestamp(row.deadline)}</td>
     <td>{row.status==='active'?'В работе':filters[row.status]}</td><td>{row.sourceId?<><TaskId number={row.sourceId}/> · <button className="text-button" onClick={()=>open(row.sourceId!)}>{row.sourceTitle}</button></>:'—'}</td></tr>)}

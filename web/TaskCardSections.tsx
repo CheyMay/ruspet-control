@@ -1,11 +1,10 @@
 import {TaskId} from './TaskId.js';
 import {useState,type ReactNode} from 'react';
-import {ArrowRight,ClipboardCheck,GitPullRequest} from 'lucide-react';
 import {TaskIntegration} from './TaskIntegration.js';
 import {ResultFileLinks} from './TaskWorkflow.js';
 import {activeTaskApproval} from '../shared/actions.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
-import type {Approval,Submission,Task,TaskDetail,User} from '../shared/types.js';
+import type {Submission,Task,TaskDetail,User} from '../shared/types.js';
 import type {TaskEditAccess} from '../shared/task-edit.js';
 import {unassignedBranch} from '../shared/branches.js';
 
@@ -20,23 +19,24 @@ export function TaskCardDisclosure({section,label,children}:{section?:string;lab
 }
 
 export const submissionState={review:'Ожидает приёмки',returned:'Возвращена на доработку',accepted:'Принята',withdrawn:'Отозвана'} as const;
-export function TaskSubmissionRecord({submission,name,date}:{
- submission:Submission;name:(id:string)=>string|undefined;date:(value:string|null,full?:boolean)=>string;
+export function TaskSubmissionRecord({submission,name,date,remarkFirst=false}:{
+ submission:Submission;remarkFirst?:boolean;name:(id:string)=>string|undefined;date:(value:string|null,full?:boolean)=>string;
 }){
  const title=submission.restored_from?'Приёмка восстановлена после отмены':
   submission.automatic?'Сдача после приёмки поручений':'Сдача №'+submission.round;
+ const remark=submission.remark&&<blockquote>
+  <strong>{submission.reviewer_id?name(submission.reviewer_id)??'Замечание':'Замечание'}</strong>
+  {submission.remark}
+ </blockquote>;
  return <article className="task-submission" data-state={submission.state}>
   <strong>{title} · {submissionState[submission.state]}</strong>
   <small>{[name(submission.author_id),date(submission.submitted_at,true)+' МСК'].filter(Boolean).join(' · ')}</small>
+  {remarkFirst&&remark}
   {submission.result&&<p>{submission.result}</p>}
   <ResultFileLinks taskId={submission.task_id} files={submission.files}/>
-  {submission.remark&&<blockquote>
-   <strong>{submission.reviewer_id?name(submission.reviewer_id)??'Замечание':'Замечание'}</strong>
-   {submission.remark}
-  </blockquote>}
+  {!remarkFirst&&remark}
  </article>;
 }
-const approvalState={pending:'Запрос неактуален',approved:'Согласован',rejected:'Отклонён',stale:'Запрос неактуален'} as const;
 const completionResultState={pending:'review',approved:'accepted',rejected:'returned',stale:null} as const;
 type ResultPreview=Pick<Submission,'author_id'|'submitted_at'|'state'|'result'|'remark'>;
 
@@ -53,47 +53,6 @@ export function approvalResult(detail:TaskDetail):ResultPreview|undefined{
  return {author_id:request.requester_id,submitted_at:request.created_at,state,result:request.plan,remark:remark??null};
 }
 
-export function TaskWorkflowSummary({detail,activeApproval,result,readOnly,name,date,now,open}:{
- detail:TaskDetail;activeApproval?:Approval;result?:ResultPreview;readOnly:boolean;name:(id:string)=>string|undefined;
- date:(value:string|null,full?:boolean)=>string;now:Date;open:(tab:'approvals'|'result')=>void;
-}){
- const progress=detail.approvalProgress;
- const edit=readOnly?undefined:detail.editAccess.request;
- const request=activeApproval??detail.approvals[0];
- const deadline=request?.approved_deadline??request?.proposed_deadline;
- const showApproval=!!request||edit?.state==='pending';
- const showResult=!!result||detail.bitrixLinked||detail.task.status==='review';
- if(!showApproval&&!showResult)return null;
- return <aside className="task-workflow-summary" aria-label="Результат и согласования задачи">
-  {showApproval&&<section className="task-workflow-card" data-active={!!progress||edit?.state==='pending'}>
-   <div className="task-workflow-heading"><GitPullRequest size={16} aria-hidden="true"/><h3>Согласования</h3>
-    <button className="text-button" type="button" aria-label="Открыть согласования" onClick={()=>open('approvals')}>Открыть <ArrowRight size={14}/></button>
-   </div>
-   {progress?<>
-    <strong>{progress.type==='deadline'?'Перенос крайнего срока':'Закрытие задачи'} · этап {progress.step} из {progress.total}</strong>
-    {progress.clarificationBy?<p>Ответ на уточнение от <b>{progress.clarificationBy}</b></p>:
-     <p>Согласует <b>{progress.approver??progress.label}</b></p>}
-    {deadline&&<p>Предложенный срок <b>{date(deadline,true)} МСК</b></p>}
-    {progress.deferredUntil&&Date.parse(progress.deferredUntil)>now.getTime()&&<p>Отложено до {date(progress.deferredUntil,true)} МСК</p>}
-   </>:request&&<>
-    <strong>{request.type==='deadline'?'Перенос срока':'Закрытие задачи'} · {request.canceled_at?'Отменён':approvalState[request.state]}</strong>
-    {deadline&&!request.canceled_at&&<p>{request.state==='approved'?'Согласованный срок':'Запрошенный срок'} <b>{date(deadline,true)} МСК</b></p>}
-   </>}
-   {edit?.state==='pending'&&<p><b>Запрос на правку</b> · {name(edit.requesterId)??'Исполнитель'}</p>}
-  </section>}
-  {showResult&&<section className="task-workflow-card" data-active={result?.state==='review'}>
-   <div className="task-workflow-heading"><ClipboardCheck size={16} aria-hidden="true"/><h3>Результат</h3>
-    <button className="text-button" type="button" aria-label="Открыть результат" onClick={()=>open('result')}>Открыть <ArrowRight size={14}/></button>
-   </div>
-   {result?<>
-    <strong>{submissionState[result.state]}</strong>
-    <p className="task-workflow-date">{[name(result.author_id),date(result.submitted_at,true)+' МСК'].filter(Boolean).join(' · ')}</p>
-    {result.result&&<p className="task-workflow-excerpt">{result.result}</p>}
-    {result.remark&&<p className="task-workflow-excerpt"><b>Замечание</b> · {result.remark}</p>}
-   </>:<p>{detail.bitrixLinked?'Результаты из Битрикс24':'Задача ожидает приёмки.'}</p>}
-  </section>}
- </aside>;
-}
 
 export function TaskBranchReview({task,users,busy,act}:{task:Task;users:User[];busy:boolean;act:Act}){
  const [branch,setBranch]=useState('');

@@ -109,8 +109,10 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
  if(!row.external_id)return null;
  const portal=row.portal&&/^[a-z0-9.-]+$/.test(row.portal)?row.portal:null;
  const raw=row.raw??{};
+ const isPending=(state:string|null)=>['pending','failed','processing'].includes(state??'');
  let checklistState:BitrixTaskDetails['checklist']['state']=row.checklist_state==='blocked'?'unavailable':
-  ['pending','failed','processing'].includes(row.checklist_state??'')?'pending':row.items?'ready':'unavailable';
+  isPending(row.checklist_state)?'pending':row.items?'ready':'unavailable';
+ let pending=expanded&&(checklistState==='pending'||isPending(row.result_state)||isPending(row.preferences_state));
  if(portal&&allowQueue&&row.can_queue){
   const resources=[
    ...(expanded&&(!row.checklist_state||row.checklist_state==='done'&&row.checklist_due)?[checklistResource]:[]),
@@ -123,6 +125,7 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
     DO UPDATE SET generation=bitrix_refresh_queue.generation+1,state='pending',retry_at=NULL,error=NULL,updated_at=now()
     WHERE bitrix_refresh_queue.state='done' AND bitrix_refresh_queue.updated_at<now()-interval '5 minutes'`,[portal,resources,row.external_id]);
    if(resources.includes(checklistResource))checklistState='pending';
+   if(expanded)pending=true;
   }
  }
  const value=(key:string)=>fieldValue(raw,key);
@@ -184,7 +187,7 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
   return typeof rawValue==='string'&&rawValue.trim()||typeof rawValue==='number'?
    [{label:description.title,value:String(rawValue)}]:[];
  });
- return {externalId:row.external_id,portal,expanded,checkedAt:row.fetched_at,
+ return {externalId:row.external_id,portal,expanded,pending,checkedAt:row.fetched_at,
   people:[...audience.map(id=>({role:'auditor' as const,id})),...helpers.map(id=>({role:'accomplice' as const,id}))].map(person=>{
    const names=object(value(person.role==='auditor'?'AUDITORS_DATA':'ACCOMPLICES_DATA'));
    const record=object(names[person.id]);

@@ -10,3 +10,9 @@
 .pilot-monitor-table td small,.pilot-monitor-table th small{display:block;margin-top:.25rem;font-weight:normal}
 .pilot-monitor-heading{margin-top:.8rem}
 .pilot-monitor-heading label{display:flex;align-items:center;gap:.4rem}
+.bitrix-exchange-queue{margin-top:1rem;padding:1rem;border:1px solid var(--line);border-radius:.75rem}
+.bitrix-exchange-queue h4{margin:0 0 .55rem}
+.bitrix-exchange-queue .table-scroll{margin-block:.65rem}
+.bitrix-exchange-queue td{max-width:38ch;white-space:normal;overflow-wrap:anywhere}
+.bitrix-exchange-queue td>.text-button,.bitrix-exchange-queue td>small{display:block;margin-top:.25rem}
+.exchange-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}

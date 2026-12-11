@@ -12,10 +12,10 @@ type Targets=import('../shared/company-responsibility.js').DelegationTargets;
 const status:Record<Task['status'],string>={active:'В работе',review:'Ждёт приёмки',completed:'Завершено',canceled:'Отменено'};
 const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000).toISOString().slice(0,16):'';
 
-export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false}:{readOnly?:boolean;waitingClarification?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
+export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false,openInitially=false}:{openInitially?:boolean;readOnly?:boolean;waitingClarification?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void}){
 
  const [clarification,setClarification]=useState(''),[clarificationBusy,setClarificationBusy]=useState(false);
- const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(false),[targets,setTargets]=useState<Targets|null>(null);
+ const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(openInitially),[targets,setTargets]=useState<Targets|null>(null);
  const available=!readOnly&&!waitingClarification&&(links?.canDelegate??(user.role!=='employee'&&task.assignee_id===user.id&&task.status==='active'));
  const [manual,setManual]=useState(false),[assignee,setAssignee]=useState('');
  const [proposedDay,setProposedDay]=useState('');
@@ -32,7 +32,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   return()=>{active=false;};
  },[task.id,task.version,newId]);
  useEffect(()=>{
-  if(!show)return;
+  if(!show||!available)return;
   let active=true;
   const query=client?'?companyId='+encodeURIComponent(client.id):'';
   void api<Targets>('/tasks/'+encodeURIComponent(task.id)+'/delegation-targets'+query).then(result=>{
@@ -41,7 +41,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
    setTargets(result);
   }).catch(e=>{if(active)setError(e.message);});
   return()=>{active=false;};
- },[show,task.id,task.version,client?.id]);
+ },[show,available,task.id,task.version,client?.id]);
  useEffect(()=>{
   const query=clientQuery.trim();
   if(!show||client||query.length<2)return;
@@ -90,11 +90,14 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   {task.delegated_from_id&&!links?.source&&<p className="muted">Поручение от руководителя</p>}
   {linkError&&<p className="red-text" role="alert">{linkError}</p>}
   {newId&&<p role="status">Поручение создано · <TaskId number={newId}/> · <button className="text-button" onClick={()=>open(newId)}>Открыть поручение</button></p>}
+  {!!links?.copies.some(copy=>copy.status!=='canceled')&&<p>
+   Завершено поручений · {links.copies.filter(copy=>copy.status==='completed').length} из {links.copies.filter(copy=>copy.status!=='canceled').length}
+  </p>}
   {links?.copies.map(copy=><div className="automation-run" key={copy.id}><div>
    <TaskId number={copy.id}/> · <button className="text-button" onClick={()=>open(copy.id)}>{copy.title}</button>
    <p>{users.find(person=>person.id===copy.assignee_id)?.name||'Исполнитель'} · {status[copy.status]}</p>
   </div></div>)}
-  {show&&<div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}>
+  {show&&available&&<div className="modal-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}>
    <div className="panel-heading"><div><h2>Делегировать задачу</h2><p><TaskId number={task.id}/> · {task.title}</p></div><button type="button" className="text-button" disabled={busy} onClick={()=>setShow(false)}>Закрыть</button></div>
    <p className="muted">Руководитель принимает результаты поручений. После этого основная задача переходит к своей приёмке или закрывается.</p>
    {error&&<p className="alert error" role="alert">{error}</p>}

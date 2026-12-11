@@ -1,4 +1,5 @@
 import {activeTaskApproval,approvalTurn} from './actions.js';
+import type {PlanningQueues} from './personal-calendar.js';
 import type {Bootstrap,Task} from './types.js';
 import {quickWorkActions} from './work-actions.js';
 import {isWorkingUser} from './work-user.js';
@@ -6,12 +7,12 @@ import {workBuckets,type WorkQueue,type WorkTask} from './work-queue.js';
 
 export const quickReviewLabels={
  assignment:'Ознакомление',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
- decision:'Переносы',rework:'Доработка',
+ decision:'Переносы',rework:'Доработка',unplanned:'Без плана',replan:'План просрочен',
 } as const;
 export type QuickReviewKind=keyof typeof quickReviewLabels;
 export type QuickReviewItem={key:string;kind:QuickReviewKind;task:Task;approvalId?:string;row?:WorkTask};
 
-export function quickReviewItems(data:Bootstrap,queue:WorkQueue):QuickReviewItem[]{
+export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:PlanningQueues):QuickReviewItem[]{
  const items:QuickReviewItem[]=[];
  const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
  for(const bucket of workBuckets){
@@ -31,6 +32,17 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue):QuickReviewItem
    const kind:QuickReviewKind|null=row.needsAcceptance?'assignment':action.accept?'review':
     row.action?.kind==='rework'&&action.finish?'rework':(bucket==='today'||bucket==='overdue')&&(action.finish||action.deadline)?'deadlines':null;
    if(kind)items.push({key:kind+':'+task.id,kind,task,row});
+  }
+ }
+ if(planning){
+  const tasks=new Map(data.tasks.map(task=>[task.id,task]));
+  for(const [kind,rows] of [['unplanned',planning.unplanned],['replan',planning.overdue]] as const){
+   for(const {id,plan} of rows){
+    const task=tasks.get(id);
+    if(!task||task.workspace_read_only||task.status!=='active'||task.fixed_start||
+       !isWorkingUser(data.user,task.assignee_id)||plan.needsAcceptance)continue;
+    items.push({key:kind+':'+id,kind,task});
+   }
   }
  }
  return items;

@@ -39,12 +39,16 @@ after(async()=>{
 test('clarification stays in the queue and the original returns if its only delegation is canceled',async()=>{
  await db.pool.query("UPDATE users SET position='Аналитик' WHERE id=$1",[director.id]);
  const {id}=await workflow.createTask(director,input(lead.id));
- const monitoring=(await import('../server/pilot-monitoring.js')).pilotMonitoring;
+ const {pilotMonitoring:monitoring,delegationIntake}=await import('../server/pilot-monitoring.js');
+ const intake=async()=>(await delegationIntake(lead)).find(row=>row.id===id);
+ assert.equal((await intake())?.canDelegate,true);
+ assert.equal((await delegationIntake(head)).find(row=>row.id===id),undefined);
  const queued=async()=>(await monitoring(admin)).delegation.flatMap(row=>row.items).find(row=>row.id===id);
  assert.ok(await queued());
  assert.equal((await workflow.requestDelegationClarification(lead,id,1,'Уточните критерий результата')).sent,true);
  assert.equal((await workflow.requestDelegationClarification(lead,id,1,'Уточните критерий результата')).sent,false);
  assert.equal((await queued())?.reason,'На уточнении у постановщика');
+ assert.equal((await intake())?.canDelegate,false);
  assert.ok((await service.bootstrap(director,true)).delegationClarifications.some(item=>item.task_id===id));
  await assert.rejects(workflow.delegateTask(lead,id,{assigneeId:worker.id,expectedVersion:1}),/дождитесь уточнения/);
  await workflow.editTask(director,id,{...input(lead.id),title:'ТЕСТ* Подготовить проверяемый результат'},1,'Уточнено по запросу');
@@ -55,8 +59,25 @@ test('clarification stays in the queue and the original returns if its only dele
  const {changeTaskLifecycle}=await import('../server/task-lifecycle.js');
  await changeTaskLifecycle(lead,child.id,{action:'cancel',version:(await task(child.id)).version,reason:'Изменился состав поручения'});
  assert.match((await queued())?.reason||'',/Изменился состав поручения/);
+ assert.match((await intake())?.reason||'',/Изменился состав поручения/);
  await workflow.delegateTask(lead,id,{assigneeId:worker.id,expectedVersion:(await task(id)).version});
  assert.equal(await queued(),undefined);
+ assert.equal(await intake(),undefined);
+});
+
+test('each monitoring total counts the task rows shown for that manager',async()=>{
+ const {pilotMonitoring,managerMetrics}=await import('../server/pilot-monitoring.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline:new Date(Date.now()+86_400_000).toISOString()});
+ const before=(await pilotMonitoring(admin)).managers.find(row=>row.id===worker.id)!;
+ assert.ok(before.tasks.find(task=>task.id===id)?.metrics.includes('unplanned'));
+ const calendar=await import('../server/personal-calendar.js');
+ const current=(await calendar.taskPersonalPlan(worker,await task(id)))!;
+ await calendar.saveTaskPlan(worker,id,{accept:current.needsAcceptance,epoch:current.epoch,revision:current.revision,plannedDay:businessDay(new Date())});
+ const after=(await pilotMonitoring(admin)).managers.find(row=>row.id===worker.id)!;
+ assert.deepEqual(after.tasks.find(task=>task.id===id)?.metrics,['active','today']);
+ for(const row of [before,after])for(const metric of managerMetrics)
+  assert.equal(row[metric],row.tasks.filter(task=>task.metrics.includes(metric)).length);
+ assert.equal((await service.detail(director,id)).workDay,businessDay(new Date()));
 });
 
 test('deadline preview shows the actual steps and adds a reviewer to one request only',async()=>{

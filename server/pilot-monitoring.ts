@@ -7,6 +7,7 @@ import {assert,canSee} from './domain.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {taskNumber} from '../shared/task-number.js';
 import {businessDay} from '../shared/queues.js';
+import {actingManager} from './org.js';
 import {taskSyncStatus} from './task-sync.js';
 
 const activity={
@@ -21,8 +22,42 @@ const activity={
  task_delegated:'Делегирование',
 } as const;
 type Activity=keyof typeof activity;
-type ManagerRow={id:string;name:string;branch:string;active:number;awaiting:number;unplanned:number;today:number;overdue:number;
- pastDeadline:number;done:number;selfCreated:number;lastAt:string|null;lastKind:Activity|null};
+export const managerMetrics=['active','awaiting','unplanned','today','done','selfCreated','overdue','pastDeadline'] as const;
+type ManagerMetric=typeof managerMetrics[number];
+type ManagerRow={id:string;name:string;branch:string;lastAt:string|null;lastKind:Activity|null};
+type DelegationSource=Task&{analyst:boolean;hasChild:boolean;hasCanceledChild:boolean;cancellationReason:string|null;clarification:string|null};
+const delegationFields=`creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL AS analyst,
+ EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status<>'canceled') AS "hasChild",
+ EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status='canceled') AS "hasCanceledChild",
+ canceled.reason AS "cancellationReason",cl.reason AS clarification`;
+const delegationJoins=`LEFT JOIN task_delegation_clarifications cl ON cl.task_id=t.id AND cl.resolved_at IS NULL
+ LEFT JOIN LATERAL (SELECT e.data->>'reason' AS reason FROM tasks c JOIN task_events e ON e.task_id=c.id AND e.kind='task_canceled'
+  WHERE c.delegated_from_id=t.id AND c.status='canceled' AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
+  ORDER BY e.created_at DESC,e.id DESC LIMIT 1) canceled ON true`;
+const compact=(task:Task)=>({id:task.id,number:taskNumber(task),title:task.title,branch:task.branch_id,deadline:task.deadline,createdAt:task.created_at});
+function delegationReason(task:DelegationSource,defaultReason='Ждёт делегирования'){
+ if(task.clarification)return 'На уточнении у постановщика';
+ if(!task.hasCanceledChild)return defaultReason;
+ return 'Поручение отменено'+(task.cancellationReason?' · '+task.cancellationReason:'')+' · нужно делегировать заново';
+}
+
+export async function delegationIntake(actor:User){
+ assert(actor.role!=='employee',403,'Разбор поручений доступен руководителям.');
+ const {rows}=await pool.query<DelegationSource>(`SELECT t.*, ${linkedTaskNumber}, ${delegationFields}
+  FROM tasks t JOIN users creator ON creator.id=t.creator_id ${delegationJoins}
+  WHERE t.status='active' AND creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL
+  AND (t.assignee_id=$1 OR EXISTS(SELECT 1 FROM org_substitutions s WHERE s.manager_id=t.assignee_id
+   AND s.deputy_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now()))
+  AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status<>'canceled')
+  ORDER BY t.created_at,t.id`,[actor.id]);
+ const entries=[];
+ for(const task of rows){
+  if(!await actingManager(actor,task))continue;
+  entries.push({...compact(task),reason:delegationReason(task),clarification:task.clarification,canDelegate:!task.clarification});
+ }
+ return entries;
+}
+
 type DelegationRow={branch:string;leadId:string;pending:number;oldestAt:string|null;lastAt:string|null};
 
 export async function pilotMonitoring(actor:User,checkDay?:string){
@@ -30,44 +65,15 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
  const now=new Date(),day=businessDay(now);
  const answerDay=checkDay??day;
  assert(answerDay<=day,400,'Ответы за будущий день недоступны.');
- const [sync,managers,delegation,users,bindings,archive,work,clientChecks,automation]=await Promise.all([
+ const [sync,managers,delegation,users,bindings,archive,work,clientChecks,automation,daily]=await Promise.all([
   taskSyncStatus(),
-  pool.query<ManagerRow>(`WITH today AS (
-   SELECT (now() AT TIME ZONE 'Europe/Moscow')::date AS day,
-    date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' AS start
-  ), plans AS (
-   SELECT t.*,COALESCE(t.fixed_start,p.planned_at) AS planned_at,p.requires_acceptance,p.accepted_at,
-    (COALESCE(t.fixed_start,p.planned_at) AT TIME ZONE 'Europe/Moscow')::date AS planned_day,today.day
-   FROM tasks t CROSS JOIN today
-   LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.user_id=t.assignee_id AND p.assignment_epoch=t.assignment_epoch
-   WHERE t.status='active'
-  ), task_counts AS (
-   SELECT assignee_id,count(*)::int AS active,
-    count(*) FILTER(WHERE requires_acceptance AND accepted_at IS NULL)::int AS awaiting,
-    count(*) FILTER(WHERE planned_at IS NULL)::int AS unplanned,
-    count(*) FILTER(WHERE planned_day=day)::int AS today,
-    count(*) FILTER(WHERE deadline<=now())::int AS overdue,
-    count(*) FILTER(WHERE planned_day>(deadline AT TIME ZONE 'Europe/Moscow')::date)::int AS "pastDeadline"
-    FROM plans GROUP BY assignee_id
-  ), actions AS (
+  pool.query<ManagerRow>(`WITH actions AS (
    SELECT DISTINCT ON (e.actor_id) e.actor_id,e.kind,e.created_at
     FROM task_events e WHERE e.actor_id IS NOT NULL AND e.kind=ANY($1)
     AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
     ORDER BY e.actor_id,e.created_at DESC,e.id DESC
-  ), daily AS (
-   SELECT t.assignee_id,count(DISTINCT t.id) FILTER(WHERE e.kind='task_completed' AND t.status='completed')::int AS done,
-    count(DISTINCT t.id) FILTER(WHERE e.kind='created' AND t.creator_id=t.assignee_id AND t.delegated_from_id IS NULL)::int AS "selfCreated"
-    FROM task_events e JOIN tasks t ON t.id=e.task_id CROSS JOIN today
-    WHERE e.created_at>=today.start AND e.kind IN ('created','task_completed')
-    AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
-    GROUP BY t.assignee_id
-  )
-  SELECT u.id,u.name,u.branch_id AS branch,COALESCE(c.active,0) AS active,COALESCE(c.awaiting,0) AS awaiting,
-   COALESCE(c.unplanned,0) AS unplanned,COALESCE(c.today,0) AS today,COALESCE(c.overdue,0) AS overdue,
-   COALESCE(c."pastDeadline",0) AS "pastDeadline",COALESCE(d.done,0) AS done,COALESCE(d."selfCreated",0) AS "selfCreated",
-   a.created_at AS "lastAt",a.kind AS "lastKind"
-  FROM users u LEFT JOIN task_counts c ON c.assignee_id=u.id LEFT JOIN actions a ON a.actor_id=u.id LEFT JOIN daily d ON d.assignee_id=u.id
-  WHERE u.role='employee' AND (u.position ILIKE '%енеджер%' OR c.assignee_id IS NOT NULL OR d.assignee_id IS NOT NULL)
+  ) SELECT u.id,u.name,u.branch_id AS branch,a.created_at AS "lastAt",a.kind AS "lastKind"
+  FROM users u LEFT JOIN actions a ON a.actor_id=u.id WHERE u.role='employee'
   ORDER BY u.branch_id,u.name,u.id`,[Object.keys(activity)]),
   pool.query<DelegationRow>(`WITH sources AS (
    SELECT t.id,t.branch_id,t.assignee_id,t.created_at,t.status FROM tasks t JOIN users u ON u.id=t.creator_id
@@ -91,18 +97,12 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
     (SELECT count(*)::int FROM bitrix_task_snapshots s WHERE NOT EXISTS(SELECT 1 FROM bitrix_task_links l WHERE l.external_id=s.external_id)) AS unlinked,
     (SELECT max(fetched_at) FROM bitrix_task_snapshots) AS "lastSnapshot"
    FROM (SELECT 1) a LEFT JOIN LATERAL (SELECT file_name,imported_at,row_count FROM import_batches ORDER BY imported_at DESC LIMIT 1) b ON true`),
-  pool.query<Task&{analyst:boolean;hasChild:boolean;hasCanceledChild:boolean;cancellationReason:string|null;clarification:string|null;assignmentAt:string|null;awaiting:boolean;plan_reason:string|null;review_on:string|null}>(`SELECT t.*,${linkedTaskNumber},
-   p.plan_reason,p.review_on,
-   creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL AS analyst,
-   EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status<>'canceled') AS "hasChild",
-   EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status='canceled') AS "hasCanceledChild",
-   canceled.reason AS "cancellationReason",
-   cl.reason AS clarification,o.created_at AS "assignmentAt",COALESCE(p.requires_acceptance AND p.accepted_at IS NULL,false) AS awaiting
+  pool.query<DelegationSource&{assignmentAt:string|null;awaiting:boolean;plan_reason:string|null;review_on:string|null;effectivePlan:string|null}>(`SELECT t.*,${linkedTaskNumber},
+   p.plan_reason,p.review_on,COALESCE(t.fixed_start,p.planned_at) AS "effectivePlan",${delegationFields},
+   o.created_at AS "assignmentAt",COALESCE(p.requires_acceptance AND p.accepted_at IS NULL,false) AS awaiting
    FROM tasks t JOIN users creator ON creator.id=t.creator_id
-   LEFT JOIN task_delegation_clarifications cl ON cl.task_id=t.id AND cl.resolved_at IS NULL
    LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
-   LEFT JOIN LATERAL (SELECT e.data->>'reason' AS reason FROM tasks c JOIN task_events e ON e.task_id=c.id AND e.kind='task_canceled'
-    WHERE c.delegated_from_id=t.id AND c.status='canceled' ORDER BY e.created_at DESC,e.id DESC LIMIT 1) canceled ON true
+   ${delegationJoins}
    LEFT JOIN LATERAL (SELECT created_at FROM outbox WHERE task_id=t.id AND recipient_id=t.assignee_id AND task_assignment
     AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT 1) o ON true
    WHERE t.status='active' ORDER BY t.created_at,t.id`),
@@ -110,14 +110,45 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
    c.requested_at AS "requestedAt",c.answered_at AS "answeredAt",c.has_requests AS "hasRequests",c.task_ids AS "taskIds"
    FROM client_request_checks c JOIN users u ON u.id=c.user_id WHERE c.day=$1 ORDER BY u.branch_id,u.name`,[answerDay]),
   pool.query<{morning:string;evening:string}>('SELECT morning,evening FROM automation_config WHERE id=1'),
+  pool.query<Task&{done:boolean;selfCreated:boolean}>(`SELECT t.*,${linkedTaskNumber},
+   bool_or(e.kind='task_completed') AND t.status='completed' AS done,
+   bool_or(e.kind='created') AND t.creator_id=t.assignee_id AND t.delegated_from_id IS NULL AS "selfCreated"
+   FROM task_events e JOIN tasks t ON t.id=e.task_id
+   WHERE e.created_at>=$1 AND e.kind IN ('created','task_completed')
+   AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
+   GROUP BY t.id ORDER BY t.created_at,t.id`,[day+'T00:00:00+03:00']),
  ]);
  const visible=work.rows.filter(task=>canSee(actor,task));
- const compact=(task:Task)=>({id:task.id,number:taskNumber(task),title:task.title,branch:task.branch_id,deadline:task.deadline,createdAt:task.created_at});
+ const people=new Map(users.rows.map(person=>[person.id,person]));
+ const employeeIds=new Set(managers.rows.map(person=>person.id));
+ const byManager=new Map<string,Map<string,ReturnType<typeof compact>&{metrics:ManagerMetric[]}>>();
+ function addMetrics(task:Task,metrics:ManagerMetric[]){
+  if(!metrics.length||!employeeIds.has(task.assignee_id))return;
+  const list=byManager.get(task.assignee_id)??new Map();
+  const entry=list.get(task.id);
+  if(entry)entry.metrics.push(...metrics);
+  else list.set(task.id,{...compact(task),metrics});
+  byManager.set(task.assignee_id,list);
+ }
+ for(const task of visible){
+  const plannedDay=task.effectivePlan?businessDay(task.effectivePlan):null;
+  const metrics:ManagerMetric[]=['active'];
+  if(task.awaiting)metrics.push('awaiting');
+  if(!plannedDay)metrics.push('unplanned');
+  if(plannedDay===day)metrics.push('today');
+  if(task.deadline&&Date.parse(task.deadline)<=+now)metrics.push('overdue');
+  if(plannedDay&&task.deadline&&plannedDay>businessDay(task.deadline))metrics.push('pastDeadline');
+  addMetrics(task,metrics);
+ }
+ for(const task of daily.rows.filter(task=>canSee(actor,task))){
+  const metrics:ManagerMetric[]=[];
+  if(task.done)metrics.push('done');
+  if(task.selfCreated)metrics.push('selfCreated');
+  addMetrics(task,metrics);
+ }
  const delegationItems=visible.filter(task=>task.analyst&&!task.hasChild).map(task=>{
   const lead=branchApprovalLead(task.branch_id,users.rows,bindings);
-  const reason=task.clarification?'На уточнении у постановщика':task.hasCanceledChild?
-   'Поручение отменено'+(task.cancellationReason?' · '+task.cancellationReason:'')+' · нужно делегировать заново':
-   !lead?'Рукфил не назначен':lead.id!==task.assignee_id?'Назначена не рукфилу':'Ждёт делегирования';
+  const reason=delegationReason(task,!lead?'Рукфил не назначен':lead.id!==task.assignee_id?'Назначена не рукфилу':'Ждёт делегирования');
   return {...compact(task),reason,clarification:task.clarification};
  });
  const morning=automation.rows[0]?.morning??'09:00';
@@ -143,7 +174,13 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
   return {branch,lead:lead?.name??null,pending:items.length,oldestAt:items[0]?.createdAt??null,lastAt:row?.lastAt??null,items};
  });
  return {checkedAt:now.toISOString(),sync,archive:archive.rows[0],delegation:byBranch,answerDay,controls,checks,
-  managers:managers.rows.map(person=>({...person,lastAction:person.lastKind?activity[person.lastKind]:null}))};
+  managers:managers.rows.filter(person=>byManager.has(person.id)||/менеджер/iu.test(people.get(person.id)?.position??'')).map(person=>{
+   const tasks=[...(byManager.get(person.id)?.values()??[])];
+   const counts=Object.fromEntries(managerMetrics.map(metric=>[metric,0])) as Record<ManagerMetric,number>;
+   for(const task of tasks)for(const metric of task.metrics)counts[metric]++;
+   return {...person,...counts,tasks,lastAction:person.lastKind?activity[person.lastKind]:null};
+  })};
 }
 
+export type DelegationIntake=Awaited<ReturnType<typeof delegationIntake>>;
 export type PilotMonitoringData=Awaited<ReturnType<typeof pilotMonitoring>>;

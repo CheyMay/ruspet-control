@@ -3,7 +3,8 @@ import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
 import {reviewers,replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
 import {addChecklistItem,checklistItemUpdate,checklistRevision,newChecklistItem,removeChecklistItem,updateChecklistItem} from './task-checklist.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
-import {pilotMonitoring} from './pilot-monitoring.js';
+import {exchangeComparison,exchangeOperations,exchangeQueues,manageExchangeOperation} from './bitrix-monitoring.js';
+import {delegationIntake,pilotMonitoring} from './pilot-monitoring.js';
 import {notifyTaskBranchLead} from './notifications.js';
 import {branchApprovalLeads,saveBranchApprovalLeads} from './branch-approvals.js';
 import {importStaff,staffSummary} from './staff-import.js';
@@ -291,6 +292,20 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.status(202).json(await requestTaskReconciliation(req.actor,String(req.params.id)));
  });
  app.get('/api/pilot/monitoring',async(req,res)=>res.json(await pilotMonitoring(req.actor,z.iso.date().optional().parse(req.query.day))));
+ app.get('/api/pilot/monitoring/exchange',async(req,res)=>{
+  const {queue,page}=z.object({queue:z.enum(exchangeQueues),page:z.coerce.number().int().min(0).max(10000).default(0)}).parse(req.query);
+  res.json(await exchangeOperations(req.actor,queue,page));
+ });
+ app.get('/api/pilot/monitoring/exchange/tasks/:id',async(req,res)=>res.json(await exchangeComparison(req.actor,String(req.params.id))));
+ app.post('/api/pilot/monitoring/exchange',async(req,res)=>{
+  const input=z.discriminatedUnion('action',[
+   z.object({action:z.literal('retry'),operationId:z.uuid()}),
+   z.object({action:z.literal('verify'),operationId:z.uuid()}),
+   z.object({action:z.literal('refresh'),taskId:z.string().min(1).max(100)}),
+   z.object({action:z.literal('retryInbound'),key:z.tuple([z.string().max(253),z.string().max(80),z.string().max(100)])}),
+  ]).parse(req.body);
+  res.status(202).json(await manageExchangeOperation(req.actor,input));
+ });
  app.get('/api/task-sync',async(req,res)=>{assert(req.actor.role==='admin',403,'Состояние интеграции доступно администратору.');res.json(await taskSyncStatus());});
  app.get('/api/alerts',async(req,res)=>res.json(await userAlerts(req.actor,req.get(viewAsHeader)===undefined)));
  app.get('/api/notifications',async(req,res)=>res.json(await personalNotifications(req.actor,req.query.unread==='true')));
@@ -316,6 +331,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.put('/api/org/reporting/:id',async(req,res)=>{await setManager(req.actor,String(req.params.id),req.body);res.json({ok:true});});
  app.post('/api/org/substitutions',async(req,res)=>res.status(201).json(await saveSubstitution(req.actor,req.body)));
  app.delete('/api/org/substitutions/:id',async(req,res)=>{await revokeSubstitution(req.actor,z.uuid().parse(req.params.id));res.json({ok:true});});
+ app.get('/api/delegations/intake',async(req,res)=>res.json(await delegationIntake(req.actor)));
  app.get('/api/delegations',async(req,res)=>res.json(await myDelegations(req.actor)));
  app.get('/api/tasks/:id/delegation',async(req,res)=>res.json(await delegationLinks(req.actor,String(req.params.id))));
  app.get('/api/tasks/:id/delegation-targets',async(req,res)=>res.json(await delegationTargets(req.actor,String(req.params.id),z.uuid().optional().parse(req.query.companyId))));
