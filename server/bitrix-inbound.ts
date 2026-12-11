@@ -1,5 +1,4 @@
-import {acceptsBitrixReviewDecision,blocksExternalCompletion,recordBitrixReviewDecision} from './bitrix-acceptance.js';
-import {delegatedTaskAccepted} from './delegation-review.js';
+import {acceptsBitrixReviewDecision,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {deadlineCommentsResource,deadlineHistoryResource,refreshDeadlineHistory,refreshPastDeadlineComments} from './deadline-history.js';
 import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
 import {writeFields} from './bitrix-live.js';
@@ -142,14 +141,18 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   const linkedExchange=!!exchange?.sync_linked_tasks;
   const previousRaw=link?(await db.query('SELECT raw FROM bitrix_task_snapshots WHERE external_id=$1',[remote.id])).rows[0]?.raw:null;
   const held=new Set<Property>();
+  let reopening=false;
   if(linkedExchange){
    const last=previousRaw&&readDate(previousRaw,'CHANGED_DATE'),current=readDate(raw,'CHANGED_DATE');
    if(last&&current&&current<last)return {changed:false,conflict:false};
    const queued=(await db.query<{before:Task;after:Task}>(`SELECT payload#>'{data,before}' AS before,payload#>'{data,after}' AS after
     FROM bitrix_operations WHERE task_id=$1 AND state NOT IN ('sent','canceled') AND payload#>'{data,before}' IS NOT NULL
     AND payload#>'{data,after}' IS NOT NULL`,[id])).rows;
-   for(const operation of queued)for(const key of writeFields(operation.before,operation.after,exchange))
-    if(key!=='result_required')held.add(key);
+   for(const operation of queued){
+    if(operation.before.status==='completed'&&operation.after.status==='active')reopening=true;
+    for(const key of writeFields(operation.before,operation.after,exchange))
+     if(key!=='result_required')held.add(key);
+   }
    if(held.has('status'))held.add('completed_at');
   }
   const authoritative=!linkedExchange&&process.env.BITRIX_INBOUND_AUTHORITATIVE==='true';
@@ -169,12 +172,13 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   if(task.status==='canceled'){protectedFields.add('status');protectedFields.add('completed_at');}
   if(task.acceptance_required!=null&&task.acceptance_required!==next.bitrix_task_control)protectedFields.add('bitrix_task_control');
   if(task.fixed_start||task.deadline_reviewers?.length)protectedFields.add('deadline');
-  if(await blocksExternalCompletion(db,task,next.status)){protectedFields.add('status');protectedFields.add('completed_at');}
+  const portalCompleted=!reopening&&next.status==='completed'&&(local.status==='active'||local.status==='review');
   if(acceptsBitrixReviewDecision(task,next)&&(local.assignee_id!==next.assignee_id||local.creator_id!==next.creator_id))
    for(const key of workflowFields)protectedFields.add(key);
-  const changed=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&!protectedFields.has(key)&&
-   (linkedExchange?key!=='status'||!localReview:authoritative||equal(local[key],base[key])&&
-    !(permissionConflict&&workflowFields.includes(key))));
+  const changed=properties.filter(key=>!equal(next[key],local[key])&&!protectedFields.has(key)&&
+   (portalCompleted&&(key==='status'||key==='completed_at')||!held.has(key)&&
+    (linkedExchange?key!=='status'||!localReview:authoritative||equal(local[key],base[key])&&
+     !(permissionConflict&&workflowFields.includes(key)))));
   const conflicts=properties.filter(key=>!equal(next[key],local[key])&&!held.has(key)&&
    (protectedFields.has(key)&&!(key==='status'&&localReview)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
   if(link&&fieldValue(raw,'DEADLINE')!==undefined){
@@ -184,7 +188,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   const merged={...local,...Object.fromEntries(changed.map(key=>[key,next[key]]))};
   const owner=(await db.query<User>('SELECT * FROM users WHERE id=$1',[merged.assignee_id])).rows[0];
   if(changed.length){
-   if(changed.includes('status')&&merged.status!=='active')await requireAcceptedDelegations(db,id);
+   if(changed.includes('status')&&merged.status==='review')await requireAcceptedDelegations(db,id);
    const updated=(await db.query<Task>(`UPDATE tasks SET title=$2,description=$3,deadline=$4,status=$5,assignee_id=$6,
     creator_id=$7,planned_start=$8,planned_end=$9,completed_at=$10,price=$11,code=$12,branch_id=$13,
     source_status=$14,bitrix_task_control=$17,version=version+1,updated_at=now(),
@@ -195,9 +199,9 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     task.branch_id,changed.includes('status')?remote.status:task.source_status,
     changed.includes('price')&&merged.price===null,!!link,merged.bitrix_task_control])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
-   await recordBitrixReviewDecision(db,task,updated);
+   if(updated.status!=='review')await recordBitrixReviewDecision(db,task,updated);
    await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
-   if(task.status!=='review'&&changed.includes('status')&&updated.status==='completed')await delegatedTaskAccepted(db,id);
+   if(updated.status==='review')await recordBitrixReviewDecision(db,task,updated);
    if(updated.status==='completed'||changed.includes('assignee_id'))await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
    await event(db,id,null,'bitrix_change','Обновлено из Битрикс24',{before:task,after:updated,fields:changed});
    if(updated.status==='active'&&changed.includes('assignee_id'))await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');

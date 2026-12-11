@@ -15,6 +15,7 @@ type StoredFile=BitrixFile&{downloadUrl?:string;size?:number};
 type Key={externalId:string;source:BitrixFileSource;owner:string;fileId:string};
 const cacheDirectory=()=>resolve(process.env.BITRIX_TASK_DOWNLOAD_DIR||'.local/bitrix-task-downloads');
 const idOf=({externalId,source,owner,fileId}:Key)=>[externalId,source,owner,fileId].join(':');
+const cachePath=(id:string)=>resolve(cacheDirectory(),process.platform==='win32'?id.replaceAll(':','_'):id);
 
 export function identifyFileJob(value:string):Key|null{
  const [externalId,source,owner,fileId,extra]=value.split(':');
@@ -66,7 +67,7 @@ export async function taskBitrixFile(actor:User,taskId:string,key:Omit<Key,'exte
  const {rows:[saved]}=await pool.query<{sha256:string;name:string}>(
   'SELECT sha256,name FROM bitrix_task_downloads WHERE id=$1 AND task_id=$2 AND expires_at>now()',[jobId,taskId]);
  if(saved){
-  const path=resolve(cacheDirectory(),jobId,saved.sha256);
+  const path=resolve(cachePath(jobId),saved.sha256);
   if((await stat(path).catch(()=>null))?.isFile())return {state:'ready' as const,path,name:saved.name};
  }
  assert(!download,404,'Срок ссылки истёк. Запросите файл ещё раз.');
@@ -88,9 +89,9 @@ export async function refreshTaskBitrixFile(request:BitrixRequest,id:string){
  const file=await fileForTask(link.task_id,key);
  const expired=await pool.query<{id:string}>('DELETE FROM bitrix_task_downloads WHERE expires_at<=now() RETURNING id');
  for(const row of expired.rows){
-  if(identifyFileJob(row.id))await rm(resolve(cacheDirectory(),row.id),{force:true,recursive:true});
+  if(identifyFileJob(row.id))await rm(cachePath(row.id),{force:true,recursive:true});
  }
- const root=resolve(cacheDirectory(),id);
+ const root=cachePath(id);
  const {rows:[existing]}=await pool.query<{sha256:string}>('SELECT sha256 FROM bitrix_task_downloads WHERE id=$1 AND expires_at>now()',[id]);
  if(existing&&(await stat(resolve(root,existing.sha256)).catch(()=>null))?.isFile())return {downloaded:true};
  await rm(root,{force:true,recursive:true});

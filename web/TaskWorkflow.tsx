@@ -15,7 +15,7 @@ import {TaskPeople} from './TaskPeople.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {unassignedBranch} from '../shared/branches.js';
-import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
+import {taskRequiresResult} from '../shared/queues.js';
 import {AdditionalReviewerPicker} from './TaskExecutionSettings.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const deadlineWithdrawalNote='Запрос на перенос снимется. Крайний срок останется прежним.';
@@ -224,8 +224,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const assignedToCreator=mode!=='conditional'&&owner===(task?.creator_id??user.id);
  const acceptanceChoice=extra.acceptanceRequired??(initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
  const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
- const codeRequiresResult=resultRequiredByCode(title);
- const currentResultRequirement=initial?.result_requirement_override??(assignedToCreator?false:codeRequiresResult??initial?.result_required??true);
+ const currentResultRequirement=taskRequiresResult({...initial,title,assignee_id:owner,
+  creator_id:assignedToCreator?owner:task?.creator_id??user.id});
  const resultRequired=(extra.resultRequired??String(currentResultRequirement))==='true';
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
  const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';

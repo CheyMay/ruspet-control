@@ -29,6 +29,7 @@ import {bootstrap,detail,addComment,answerControl,requestApproval,decide,answerC
 import {canEditTaskPrice} from '../shared/task-edit.js';
 import {canDelegateTask,createTask,delegateTask,delegationClients,delegationTargets,editTask,editTaskPrice,reviewTask,taskAssignees,type TaskInput} from './workflow.js';
 import {businessDay,elapsedToday,taskQueue,taskRequiresResult} from '../shared/queues.js';
+import {requiresDeadlineReason} from '../shared/approval-policy.js';
 import {activeTaskApproval} from '../shared/actions.js';
 import {summarize} from '../shared/analytics.js';
 import {defaultReportView,reportViews,reportViewLabel,type ReportView} from '../shared/report-parameters.js';
@@ -239,9 +240,12 @@ async function voiceActionDraft(u:User,ch:string,intent:VoiceIntent,db:Db,at:Dat
  const kind=payload.kind as typeof intent.kind|'complete';
  if(intent.values.dueDay)payload.values={dueDay:intent.values.dueDay};
  const submitting=kind==='submit'||kind==='complete';
- const optionalResult=submitting&&payload.id&&!taskRequiresResult((await detail(u,payload.id,db)).task);
+ const task=payload.id&&(submitting||kind==='deadline')?(await detail(u,payload.id,db)).task:null;
+ const optionalResult=submitting&&task&&!taskRequiresResult(task);
  const fields:Field[]=optionalResult&&!intent.values.comment||!intent.values.comment&&(kind==='accept'||kind==='approve')?[]:
-  taskActionFields(kind,(await config(db)).config.responseMinLength);
+  taskActionFields(kind,(await config(db)).config.responseMinLength).flatMap(f=>
+   kind==='deadline'&&f.key==='reason'&&task&&!requiresDeadlineReason(task)?
+    intent.values.reason?[{...f,min:0}]:[]:[f]);
  const values:Record<string,string>={};
  if(kind==='create_task'){
   if(!intent.values.deadline&&!intent.values.dueDay)values.deadline='none';
@@ -429,9 +433,13 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   if(p.op==='form'){
    const min=(await config(db)).config.responseMinLength;
    if(p.kind?.startsWith('edit_')){const d=await detail(u,p.id!,db);assert(d.editAccess.canEdit||p.kind==='edit_price'&&canEditTaskPrice(u,d.task),403,'Нет права редактировать задачу.');}
-   const optionalResult=(p.kind==='complete'||p.kind==='submit')&&p.id&&!taskRequiresResult((await detail(u,p.id,db)).task);
+   const submitting=p.kind==='complete'||p.kind==='submit';
+   const task=p.id&&(submitting||p.kind==='deadline')?(await detail(u,p.id,db)).task:null;
+   const optionalResult=submitting&&task&&!taskRequiresResult(task);
    const skipResult=!!optionalResult&&!p.withResult;
-   const fields=skipResult?[]:taskActionFields(p.kind,min,!p.target);
+   const fields=skipResult?[]:taskActionFields(p.kind,min,!p.target).map(f=>
+    p.kind==='deadline'&&f.key==='reason'&&task&&!requiresDeadlineReason(task)?
+     {...f,min:0,label:'Причина переноса (необязательно). Напишите «пропустить», чтобы продолжить.'}:f);
    const values={...p.values};
    if(p.kind==='deadline')delete values.plan;
    const d:Dialog={payload:p,fields,index:0,values};nextMissing(d);
@@ -496,7 +504,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
     }
    }
   }
-  else if(p.kind==='deadline'){const outcome=await requestApproval(u,p.id!,{type:'deadline',reason:v.reason,proposedDeadline:v.deadline,expectedVersion:p.version!});result=outcome.applied?'Крайний срок изменён.':'Новый срок предложен. Текущий крайний срок изменится после согласования.'}
+  else if(p.kind==='deadline'){const outcome=await requestApproval(u,p.id!,{type:'deadline',reason:v.reason??'',proposedDeadline:v.deadline,expectedVersion:p.version!});result=outcome.applied?'Крайний срок изменён.':'Новый срок предложен. Текущий крайний срок изменится после согласования.'}
   else if(p.kind==='clarification'){
    await answerClarification(u,p.target!,v.answer,p.revision);
    result='Ответ добавлен в обсуждение. Запрос вернулся на решение тому же согласующему.';

@@ -58,15 +58,17 @@ async function request(task:Task){
 }
 const decision=(a:Approval,extra:object={})=>({decision:'approve',expectedStep:a.current_step,expectedRevision:a.action_revision,...extra});
 
-test('low budgets without a letter approval rule use only the creator, including watched sales tasks and zero price',async()=>{
+test('budget alone does not involve sales leadership, while manual control adds it at every price',async()=>{
  for(const price of [0,4999.99]){
   const task=await make(price);await (await import('../server/approval-hierarchy.js')).setApprovalWatch(sales,task.id,true);
-  const a=await request(task);assert.deepEqual(a.route.map(step=>step.userId),[creator.id]);
+  const a=await request(task);assert.deepEqual(a.route.map(step=>step.userId),[creator.id,sales.id]);
   assert.equal((await api(sales,'/approvals/'+a.id+'/decision',decision(a))).status,403);
   assert.equal((await api(creator,'/approvals/'+a.id+'/decision',decision(a))).status,200);
+  const next=(await db.pool.query<Approval>('SELECT * FROM approvals WHERE id=$1',[a.id])).rows[0];
+  assert.equal((await api(sales,'/approvals/'+a.id+'/decision',decision(next))).status,200);
   const after=(await service.detail(creator,task.id)).task;assert.equal(after.version,task.version+1);assert.equal(after.transfer_count,1);
  }
- for(const price of [5000,null])assert.deepEqual((await request(await make(price))).route.map(step=>step.userId),[creator.id,sales.id]);
+ for(const price of [5000,null])assert.deepEqual((await request(await make(price))).route.map(step=>step.userId),[creator.id]);
  const ownRequest=await make(1000);
  const direct=await api(creator,'/tasks/'+ownRequest.id+'/approvals',{type:'deadline',reason:'Постановщик изменяет тестовый срок',proposedDeadline:future(),expectedVersion:1});
  assert.equal(direct.status,201);assert.equal(direct.data.applied,true);
@@ -164,7 +166,9 @@ test('undo restores the creator-only route and removes the explicit branch hando
 });
 
 test('migration assigns Crimea to the sales head Vladimir and Krasnodar to Makarenko and repairs only open low-budget routes',async()=>{
- const task=await make(),a=await request(task),high=await request(await make(5000));
+ const task=await make(),a=await request(task),highTask=await make(5000);
+ await (await import('../server/approval-hierarchy.js')).setApprovalWatch(sales,highTask.id,true);
+ const high=await request(highTask);
  const client=await db.pool.connect();
  try{
   await client.query('BEGIN');await client.query('DROP TABLE approval_branch_leads');await client.query('ALTER TABLE approvals DROP COLUMN branch_review_user_id');
@@ -180,12 +184,12 @@ test('migration assigns Crimea to the sales head Vladimir and Krasnodar to Makar
  }finally{await client.query('ROLLBACK');client.release();}
 });
 
-test('a Krasnodar sales deadline requested by its creator goes to the sales head even with an empty branch assignment',async()=>{
+test('a Krasnodar deadline requested by its creator does not add the sales head by employee role alone',async()=>{
  try{
   assert.equal((await api(owner,'/approval-branch-leads',[{branchId:'Краснодар',userId:null}],'PUT')).status,200);
   const submit=async(price:number)=>{
    const task=await make(price,'Краснодар');
-   // No code В or manual watch. The salesperson rule must decide the route.
+   // Neither the task code nor an explicit setting requests sales oversight.
    await db.pool.query("UPDATE tasks SET title='РОМ* Причина маршрута' WHERE id=$1",[task.id]);
    const response=await api(creator,'/tasks/'+task.id+'/approvals',{
     type:'deadline',proposedDeadline:future(),reason:'Постановщик меняет срок по просьбе клиента',expectedVersion:task.version
@@ -193,10 +197,7 @@ test('a Krasnodar sales deadline requested by its creator goes to the sales head
    assert.equal(response.status,201,JSON.stringify(response.data));
    return response.data;
   };
-  const upper=await submit(5000);
-  const approval=(await db.pool.query<Approval>('SELECT * FROM approvals WHERE id=$1',[upper.id])).rows[0];
-  assert.deepEqual(approval.route,[{userId:sales.id,label:'Руководитель продаж'}]);
-  assert.equal(approval.branch_review_user_id,null);
+  assert.equal((await submit(5000)).applied,true);
   assert.equal((await submit(4999.99)).applied,true);
   const byExecutor=await request(await make(1000,'Краснодар'));
   assert.equal((await api(creator,'/approvals/'+byExecutor.id+'/decision',decision(byExecutor,{forwardToBranch:true}))).status,422);

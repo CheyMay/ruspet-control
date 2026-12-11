@@ -4,7 +4,7 @@ import {assert,canManage,canRequest,canSee} from './domain.js';
 import {taskEditAccess} from './task-edit-permissions.js';
 import {bitrixAllowsDirectCompletion,canAcceptCurrentResult,canComplete} from '../shared/actions.js';
 import {hasTaskApprovalAccess} from './approval-access.js';
-import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
+import {approvalHierarchy,approvalScope,withTaskApprovalWatches} from './approval-hierarchy.js';
 import {parsePrice} from '../shared/pricing.js';
 import type {Approval,Task,User} from '../shared/types.js';
 import {delegationTargets,newTaskAssignees,taskAssignees} from './workflow.js';
@@ -161,13 +161,14 @@ export async function normalizeActionField(actor:User,payload:Payload,f:Field,in
   assert(/^\d{1,2}$/.test(weeks)&&Number(weeks)>=1&&Number(weeks)<=52,400,'Введите число недель от 1 до 52.');
   return weeks;
  }
- if((f.key==='description'||f.key==='instruction'||f.key==='comment'&&payload.kind==='approve_with_deadline')&&/^пропустить$/iu.test(value))return '';
+ if((f.key==='description'||f.key==='instruction'||f.key==='reason'&&f.min===0||
+  f.key==='comment'&&payload.kind==='approve_with_deadline')&&/^пропустить$/iu.test(value))return '';
  return value;
 }
 
 export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  if(intent.kind==='create_task')return {payload:{op:'form',kind:intent.kind} as Payload,title:''};
- const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[await resolveTaskNumber(intent.id??'',db)])).rows[0];
+ const [task]=await withTaskApprovalWatches(db,(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[await resolveTaskNumber(intent.id??'',db)])).rows);
  const approvalAction=['submit','accept','return','approve','reject','clarify'].includes(intent.kind);
  assert(task&&(canSee(actor,task)||approvalAction&&await hasTaskApprovalAccess(db,task,actor)),404,'Задача не найдена или недоступна. Проверьте номер в «Мои задачи».');
  let kind:string=intent.kind;

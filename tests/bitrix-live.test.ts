@@ -4,6 +4,8 @@ import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import pg from 'pg';
 import type {Server} from 'node:http';
 import type {User,Task} from '../shared/types.js';
@@ -320,7 +322,7 @@ test('task details load on demand and a confirmed result requirement synchronize
  const headers={Cookie:login.headers.get('set-cookie')!.split(';')[0]};
  const {bitrixTaskDetails}=await import('../server/bitrix-task-details.js');
  const {taskBitrixFile}=await import('../server/bitrix-task-files.js');
- const root=await mkdtemp('/tmp/ruspet-bitrix-task-file-');
+ const root=await mkdtemp(join(tmpdir(),'ruspet-bitrix-task-file-'));
  const {rows:[gate]}=await db.pool.query('SELECT portal,next_at FROM bitrix_rest_gate WHERE id=1');
  const oldDirectory=process.env.BITRIX_TASK_DOWNLOAD_DIR;
  process.env.BITRIX_TASK_DOWNLOAD_DIR=root;
@@ -349,14 +351,21 @@ test('task details load on demand and a confirmed result requirement synchronize
   await assert.rejects(taskBitrixFile(director,id,{...file,fileId:'999'},true,false),{status:404});
   await db.pool.query('UPDATE bitrix_rest_gate SET portal=$1,next_at=now() WHERE id=1',[request.portal]);
   const binary=mock.method(globalThis,'fetch',async()=>new Response('mock'));
+  const stat=fsPromises.stat;
+  const posixMode=process.platform==='win32'?mock.method(fsPromises,'stat',async(path:Parameters<typeof stat>[0])=>{
+   const info=await stat(path);
+   if(typeof path==='string'&&path.startsWith(root)&&info.isDirectory())info.mode&=~0o077;
+   return info;
+  }):null;
+  if(posixMode)syncBuiltinESMExports();
   try{
    assert.deepEqual(await taskBitrixFile(director,id,file,true,false),{state:'pending'});
-   for(let i=0;i<4;i++){const tick=await tickInboundTasks(request,id);if(tick?.resource==='task_inbound_file'){assert(tick.result);break;}}
+    for(let i=0;i<4;i++){const tick=await tickInboundTasks(request,id);if(tick?.resource==='task_inbound_file'){assert(tick.result,JSON.stringify(tick));break;}}
    const cached=await taskBitrixFile(director,id,file,true,true);
    assert.equal(cached.state,'ready');
    if(cached.state==='ready')assert.equal(await readFile(cached.path,'utf8'),'mock');
    assert.equal(binary.mock.callCount(),1);
-  }finally{binary.mock.restore();}
+   }finally{binary.mock.restore();if(posixMode){posixMode.mock.restore();syncBuiltinESMExports();}}
   const download=await fetch(base+'/api/tasks/'+id+'/bitrix-files/task/'+id+'/77?download=1',{headers});
   assert.equal(download.status,200);
   assert.match(download.headers.get('content-disposition')??'',/^attachment/);
@@ -443,7 +452,7 @@ test('a different deadline received from Bitrix withdraws the approval, while th
  }
 });
 
-test('Bitrix changes cannot return or close a task during additional acceptance',async()=>{
+test('a confirmed Bitrix closure finishes additional acceptance even with a pending outbound submission',async()=>{
  const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
  const {queueRefresh}=await import('../server/bitrix-events.js');
  const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
@@ -465,19 +474,22 @@ test('Bitrix changes cannot return or close a task during additional acceptance'
   assert.equal((await tickInboundTasks(request,id))?.id,id);
   await setTaskReviewers(director,id,{revision:0,deadline:[],completion:[admin.id]});
   await workflow.reviewTask(anna,id,'submit','Тестовый результат выполнен',1);
-  assert.equal(await refresh(),false);
-  portalTask.status='4';
-  assert.equal(await refresh(),false);
-  for(const status of ['2','5']){
-   portalTask.status=status;
-   assert.equal(await refresh(),true);
-   assert.equal((await service.detail(director,id)).task.status,'review');
-  }
   const approval=(await service.detail(director,id)).approvals.find(row=>row.type==='completion'&&row.state==='pending')!;
   await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
-  await service.decide(admin,approval.id,{decision:'approve',comment:'',expectedStep:1});
-  portalTask.status='2';
-  await live.tickLiveSync(request,{taskIds:[id],poll:false});
+  assert.equal(await refresh(),false);
+  assert.equal((await service.detail(director,id)).task.status,'review');
+  portalTask.status='4';
+  assert.equal(await refresh(),false);
+  portalTask.status='5';
+  assert.equal(await refresh(),false);
+  assert.equal(await refresh(),false);
+  const detail=await service.detail(director,id);
+  assert.equal(detail.task.status,'completed');
+  assert.equal(detail.approvals.find(row=>row.id===approval.id)?.state,'approved');
+  assert.equal(detail.submissions[0].state,'accepted');
+  assert.equal(detail.events.filter(row=>row.kind==='task_completed').length,1);
+  const oldNotices=(await db.pool.query("SELECT count(*)::int AS count FROM outbox WHERE dedupe_key LIKE $1 AND withdrawn_at IS NULL",['approval:'+approval.id+':%'])).rows[0].count;
+  assert.equal(oldNotices,0);
   await live.tickLiveSync(request,{taskIds:[id],poll:false});
   assert.equal(portalTask.status,'5');
  }finally{

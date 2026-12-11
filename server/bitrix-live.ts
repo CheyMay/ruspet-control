@@ -1,9 +1,8 @@
-import {acceptsBitrixReviewDecision,blocksExternalCompletion,canSendReviewToBitrix,recordBitrixReviewDecision} from './bitrix-acceptance.js';
+import {acceptsBitrixReviewDecision,canSendReviewToBitrix,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
 import {bitrixUserIds,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
 import {keepTaskApprovals} from './approval-updates.js';
-import {delegatedTaskAccepted} from './delegation-review.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
@@ -94,12 +93,11 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
  if(task.status==='review'&&next.status==='active'&&previous?.status==='active')
   next={...next,status:'review'};
  assert(task.status!=='canceled',409,'Задача отменена в РУСПЭТ. Требуется сверить её статус в Битрикс24.');
- assert(!await blocksExternalCompletion(db,task,next.status),409,'Результат ожидает дополнительного согласования в РУСПЭТ.');
  if(acceptsBitrixReviewDecision(task,next))assert(task.assignee_id===next.assignee_id&&task.creator_id===next.creator_id,409,
   'Участники изменились в Битрикс24 вместе с решением о приёмке. Сначала сверьте задачу.');
  assert(!((task.fixed_start||task.deadline_reviewers?.length)&&!same(localValues(task).deadline,next.deadline)),409,
   'Крайний срок меняется через настройки времени или согласование в РУСПЭТ.');
- if(next.status!==task.status&&next.status!=='active')await requireAcceptedDelegations(db,task.id);
+ if(next.status!==task.status&&next.status==='review')await requireAcceptedDelegations(db,task.id);
  const owner=(await db.query('SELECT branch_id FROM users WHERE id=$1',[next.assignee_id])).rows[0];
  const changed:string[]=[...changeFields,'creator_id' as const].filter(k=>!same(localValues(task)[k],next[k]));
  const control=next.bitrix_task_control??task.bitrix_task_control??null;
@@ -113,11 +111,11 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
  completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12,bitrix_task_control=$14 WHERE id=$1 RETURNING *`,
  [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
- if(!initial)await recordBitrixReviewDecision(db,task,updated);
+ if(!initial&&updated.status!=='review')await recordBitrixReviewDecision(db,task,updated);
  await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
+ if(!initial&&updated.status==='review')await recordBitrixReviewDecision(db,task,updated);
  if(next.status==='completed'||task.assignee_id!==next.assignee_id)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
  await db.query("INSERT INTO task_events(id,task_id,kind,message,data) VALUES($1,$2,'bitrix_change','Обновлены поля из Битрикс24',$3)",[randomUUID(),task.id,JSON.stringify({before:task,after:updated,fields:changed})]);
- if(!initial&&task.status!=='review'&&task.status!==updated.status&&updated.status==='completed')await delegatedTaskAccepted(db,task.id);
  const {refreshTaskFindings,notifyTaskAssignment}=await import('./service.js');
  if(!initial&&updated.status==='active'&&task.assignee_id!==updated.assignee_id)await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');
  const actor=(await db.query('SELECT * FROM users WHERE id=$1',[next.creator_id])).rows[0];await refreshTaskFindings(db,updated,actor);
@@ -222,11 +220,12 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  const remote=await remoteValues(raw,cfg,before),old=localValues(before),next=localValues(after),changed=writeFields(before,after,cfg,keepReviewLocal);
  const sharedReview=portalWasOnReview&&canSendReviewToBitrix(before);
  const localReview=!sharedReview&&old.status==='review'&&remote.status==='active'&&(cfg.sync_linked_tasks||requiresTaskReview(before));
- if(sharedReview&&old.status==='review'&&changed.includes('status'))
+ const confirmedClosed=remote.status==='completed'&&old.status!=='completed'&&next.status!=='completed';
+ if(sharedReview&&!confirmedClosed&&old.status==='review'&&changed.includes('status'))
   assert(remote.status===old.status||remote.status===next.status,409,'В Битрикс24 уже принято другое решение по приёмке. Сверьте задачу.');
  const resultUnavailable=changed.includes('result_required')&&remote.result_required===null;
  const conflicts=changed.filter(k=>!same(remote[k],old[k])&&!(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
-  !(k==='status'&&localReview||k==='result_required'&&resultUnavailable));
+  !(k==='status'&&(localReview||confirmedClosed)||k==='result_required'&&resultUnavailable));
  assert(cfg.sync_linked_tasks||!conflicts.length,409,'Одновременно изменены поля: '+conflicts.join(', '));
  assert(next.creator_id===old.creator_id,409,'Смена постановщика не поддержана пилотом.');
  const roleChanged=remote.creator_id!==old.creator_id||remote.assignee_id!==old.assignee_id&&
@@ -234,7 +233,7 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  assert(cfg.sync_linked_tasks||remote.creator_id===old.creator_id,409,'Постановщик изменился в Битрикс24. Сначала сверьте права.');
  // A possibly delivered edit must not replace a third value found during recovery.
  const controlOff=next.status==='review'&&remote.status==='active'&&remote.bitrix_task_control!==true;
- const retained=changed.filter(key=>key==='status'&&controlOff||key==='result_required'&&resultUnavailable||cfg.sync_linked_tasks&&(roleChanged||conflicts.includes(key)&&
+ const retained=changed.filter(key=>key==='status'&&(controlOff||confirmedClosed)||key==='result_required'&&resultUnavailable||cfg.sync_linked_tasks&&(roleChanged||conflicts.includes(key)&&
   (recovering||key==='assignee_id'||key==='status'||key==='bitrix_task_control'||key==='result_required')));
  const replay=changed.filter(key=>!retained.includes(key));
  const fields:Record<string,unknown>={};

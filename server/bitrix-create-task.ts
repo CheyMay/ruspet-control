@@ -9,6 +9,7 @@ import {bitrixUserIds} from './bitrix-people.js';
 import {queueRefresh} from './bitrix-events.js';
 import {ruspetTaskReference,withRuspetTaskReference} from './bitrix-task-reference.js';
 import {taskPrice} from '../shared/pricing.js';
+import {taskRequiresResult} from '../shared/queues.js';
 import type {Task} from '../shared/types.js';
 
 type Creation={event_id:string;task_id:string;payload:{data:{after:Task}};created_external_id:string|null;attempts:number;state:string};
@@ -23,7 +24,7 @@ async function createFields(task:Task,cfg:Configuration){
  const control=sales||letter==='П'||(letter!=='З'&&(task.acceptance_required??(creator!==assignee)));
  const fields:Record<string,unknown>={TITLE:task.title,DESCRIPTION:withRuspetTaskReference(task.description,task.id),
   CREATED_BY:creator,RESPONSIBLE_ID:assignee,TASK_CONTROL:control?'Y':'N'};
- if(task.result_required!=null)fields.SE_PARAMETER=[{CODE:3,VALUE:(task.result_requirement_override??(creator!==assignee&&task.result_required))?'Y':'N'}];
+ if(task.result_required!=null)fields.SE_PARAMETER=[{CODE:3,VALUE:taskRequiresResult(task)?'Y':'N'}];
  if(task.deadline)fields.DEADLINE=task.deadline;
  if(task.planned_start&&task.planned_end){fields.START_DATE_PLAN=task.planned_start;fields.END_DATE_PLAN=task.planned_end;}
  if(task.priority==='high')fields.PRIORITY='2';

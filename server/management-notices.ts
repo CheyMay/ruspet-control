@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
-import {approvalHierarchy,codeRequiresReview,needsSalesDeadlineApproval} from './approval-hierarchy.js';
+import {approvalHierarchy} from './approval-hierarchy.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {taskNumber} from '../shared/task-number.js';
@@ -72,10 +72,10 @@ async function tasksFromPreviousWeek(db:Db,head:string,week:string){
   AND t.created_at>=$2::timestamptz-interval '7 days' AND t.created_at<$2::timestamptz
   ORDER BY t.created_at DESC,t.id`,[head,week+'T00:00:00+03:00']);
  return rows.map(t=>{
-  const {letter,sales}=taskApprovalPolicy(t);
-  const fixed=!!letter||sales;
+  const {sales}=taskApprovalPolicy(t);
+  const fixed=sales;
   return {id:t.id,number:taskNumber(t),title:t.title,assignee:t.name,watched:!fixed&&t.watched,fixed,
-   required:sales||!fixed&&t.assignee_id!==t.creator_id&&(needsSalesDeadlineApproval(t)||codeRequiresReview(t)||t.creator_id===head)};
+   required:sales};
  });
 }
 export async function weeklyDirectorTasks(actor:User,week:string,now=new Date()){
@@ -90,7 +90,7 @@ export async function sendMondayTaskReview(now:Date){
  if(!hierarchy?.creator_first)return;
  const week=mondayOfWeek(now),rows=await tasksFromPreviousWeek(pool,hierarchy.sales_head_id,week);
  await managementNotice(pool,hierarchy.sales_head_id,'Незавершённые задачи, поставленные на прошлой неделе · '+rows.length+
-  '\nОтметьте задачи, переносы которых хотите согласовывать.',`weekly-deadline-watch:${week}:${hierarchy.sales_head_id}`,{kind:'weekly-deadline-watch',week},now);
+  '\nОтметьте задачи, по которым хотите согласовывать переносы и принимать результаты.',`weekly-deadline-watch:${week}:${hierarchy.sales_head_id}`,{kind:'weekly-deadline-watch',week},now);
 }
 
 type Inactive={id:string;name:string;ids:string[]};

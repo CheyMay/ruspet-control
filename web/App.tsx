@@ -17,6 +17,7 @@ import {TaskDelegation} from './TaskDelegation.js';
 import {TaskChecklist} from './TaskChecklist.js';
 import {normalizeTaskNumber,taskNumber,taskNumberAliases} from '../shared/task-number.js';
 import {taskCode,taskRequiresResult} from '../shared/queues.js';
+import {requiresDeadlineReason} from '../shared/approval-policy.js';
 import {ProductCatalog} from './Crm.js';
 import {ClientNotes} from './ClientNotes.js';
 import {pushSectionStep} from './section-history.js';
@@ -1395,7 +1396,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
     {error&&<button type="button" className="text-button" disabled={busy} onClick={()=>refreshRoute(value=>value+1)}>Обновить маршрут</button>}
    </section>
   </>}
-  <label>Причина запроса<textarea autoFocus={type==='completion'} name="reason" required minLength={min} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
+  <label>{type==='completion'||requiresDeadlineReason(task)?'Причина запроса':'Причина переноса (необязательно)'}<textarea autoFocus={type==='completion'} name="reason" required={type==='completion'||requiresDeadlineReason(task)} minLength={type==='completion'||requiresDeadlineReason(task)?min:undefined} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
   {type==='completion'?<label>Результат выполненной работы<textarea name="plan" required={taskRequiresResult(task)} minLength={taskRequiresResult(task)?min:undefined} maxLength={4000}/></label>:
    <p className="muted">Если требуется согласование, текущий крайний срок сохранится до решения.</p>}
   <div className="drawer-actions"><button type="button" className="button secondary" onClick={close} disabled={busy}>Отмена</button>

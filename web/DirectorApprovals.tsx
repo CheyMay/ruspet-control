@@ -43,7 +43,7 @@ export function DirectorWeeklyTasks({week,open}:{week:string;open:(id:string)=>v
  }
  return <section className="panel director-approval-panel">
   <h2>Задачи с прошлой недели в работе</h2>
-  <p>Отметьте задачи, для которых можно добавить ручной контроль переноса.</p>
+  <p>Отметьте задачи, по которым хотите согласовывать переносы и принимать результаты.</p>
   <a className="text-button" href="/?view=approvals">Открыть согласования</a>
   {error&&<p role="alert">{error}</p>}
   {!rows&&!error&&<p>Загружаем задачи…</p>}
@@ -51,7 +51,7 @@ export function DirectorWeeklyTasks({week,open}:{week:string;open:(id:string)=>v
   {rows?.map(task=><article key={task.id} className="incident-row">
    <div><TaskId number={task.number}/> · <button className="text-button" type="button" onClick={()=>open(task.id)}>{task.title}</button><p>Исполнитель · {task.assignee}</p></div>
    <label><input type="checkbox" checked={task.watched||task.required} disabled={task.required||task.fixed||busy!==null}
-    onChange={e=>void select(task.id,e.target.checked)}/> {task.required?'Уже в маршруте':task.fixed?'Маршрут по буквенному коду':'Согласовывать переносы'}</label>
+    onChange={e=>void select(task.id,e.target.checked)}/> {task.required?'Уже в маршруте':'Взять на контроль'}</label>
   </article>)}
  </section>;
 }

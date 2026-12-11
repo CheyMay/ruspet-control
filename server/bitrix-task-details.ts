@@ -71,11 +71,13 @@ export async function refreshBitrixResultSetting(request:BitrixRequest,externalI
    AND payload#>'{data,before,result_required}' IS DISTINCT FROM payload#>'{data,after,result_required}'
    AND payload#>'{data,before}' IS NOT NULL LIMIT 1`,[before.id])).rowCount;
   if(queued)return {available:true,changed:false};
-  const changed=before.result_required!==flag&&before.result_requirement_override==null&&
-   resultRequiredByCode(before.title)===undefined&&before.creator_id!==before.assignee_id;
+  const byCode=resultRequiredByCode(before.title);
+  const usePortalSetting=before.result_requirement_override==null;
+  const updateDefault=usePortalSetting&&byCode===undefined&&before.creator_id!==before.assignee_id&&before.result_required!==flag;
+  const changed=updateDefault||usePortalSetting&&byCode===false&&before.bitrix_result_required!==flag;
   const {rows:[after]}=await db.query<Task>(`UPDATE tasks SET bitrix_result_required=$2,
-   result_required=CASE WHEN $3 THEN $2 ELSE result_required END,version=version+CASE WHEN $3 THEN 1 ELSE 0 END,
-   updated_at=CASE WHEN $3 THEN now() ELSE updated_at END WHERE id=$1 RETURNING *`,[before.id,flag,changed]);
+   result_required=CASE WHEN $3 THEN $2 ELSE result_required END,version=version+CASE WHEN $4 THEN 1 ELSE 0 END,
+   updated_at=CASE WHEN $4 THEN now() ELSE updated_at END WHERE id=$1 RETURNING *`,[before.id,flag,updateDefault,changed]);
   if(changed){
    await new MockTaskProvider().applyApprovedChange(db,after,before.version);
    await keepTaskApprovals(db,before,after,['result_required'],'bitrix',null);

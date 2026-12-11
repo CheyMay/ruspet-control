@@ -10,6 +10,7 @@ export async function migrate() {
    if((await db.query('SELECT 1 FROM schema_migrations WHERE name=$1',[name])).rowCount) continue;
    await db.query(await readFile(`${folder}/${name}`,'utf8'));
    if(name==='081_approval_route_access.sql')await (await import('../server/approval-updates.js')).reconcileLetterApprovals(db);
+   if(name==='083_recheck_bitrix_completion.sql')await (await import('../server/approval-updates.js')).reconcileLetterApprovals(db,{includeLegacy:true});
    await db.query('INSERT INTO schema_migrations(name) VALUES ($1)',[name]);
    console.log(`Migration: ${name}`);
   }

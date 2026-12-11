@@ -8,6 +8,7 @@ import {appendTaskReviewers,validateAdditionalReviewers} from './task-reviewers.
 import {queueResultApproval} from './workflow.js';
 import {requiresTaskReview} from '../shared/actions.js';
 import {completionPolicySteps} from './approval-policy.js';
+import {withTaskApprovalWatches} from './approval-hierarchy.js';
 import type {Step} from '../shared/types.js';
 import {event,notify,refreshTaskFindings} from './service.js';
 import {MockTaskProvider} from './providers.js';
@@ -22,7 +23,7 @@ export async function delegatedTaskAccepted(db:Db,id:string){
 }
 async function completeDelegatedSource(db:Db,id:string){
  await lockDelegationChain(db,id);
- const source=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+ const [source]=await withTaskApprovalWatches(db,(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows);
  if(!source||source.status!=='active'){await db.query('DELETE FROM delegation_review_checks WHERE source_id=$1',[id]);return false;}
  const children=(await db.query<Task>("SELECT * FROM tasks WHERE delegated_from_id=$1 AND status<>'canceled' ORDER BY id",[id])).rows;
  if(!children.length){await db.query('DELETE FROM delegation_review_checks WHERE source_id=$1',[id]);return false;}
@@ -58,7 +59,7 @@ async function completeDelegatedSource(db:Db,id:string){
  const description=route.length?'Все поручения приняты. Основная задача передана на приёмку.':'Все поручения приняты. Основная задача автоматически закрыта.';
  const eventId=await event(db,id,null,route.length?'review_submitted':'task_completed',description,
   {before:source,after,automaticDelegation:true,children:childIds,comment:result,waitingForApproval:!!route.length,
-   localReview:route.length>1||!!route[0]&&route[0].userId!==source.creator_id});
+   localReview:route.length>1||!!route[0]&&route[0].userId!==source.creator_id||source.approval_watch_required===true});
  if(route.length)await queueResultApproval(db,after,source.assignee_id,result,route);
  const actor=(await db.query<User>('SELECT * FROM users WHERE id=$1',[source.creator_id])).rows[0];
  await refreshTaskFindings(db,after,actor);

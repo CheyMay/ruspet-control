@@ -1,17 +1,25 @@
 import {taskApprovalPolicy,salesApprovalLabel} from '../shared/approval-policy.js';
 import {completionApprovalRoute} from '../shared/actions.js';
 import type {Step,Task,User} from '../shared/types.js';
-import {approvalHierarchy} from './approval-hierarchy.js';
+import {approvalHierarchy,withTaskApprovalWatches} from './approval-hierarchy.js';
 import {assert,canSee} from './domain.js';
 import type {Db} from './db.js';
 
 export async function policyApprovalSteps(db:Db,task:Task,requesterId:string,fallback:()=>Promise<Step[]>){
- const {letter,sales}=taskApprovalPolicy(task);
+ const [watched]=await withTaskApprovalWatches(db,[task]);
+ const {letter,sales}=taskApprovalPolicy(watched);
+ const hierarchy=await approvalHierarchy(db,true);
  let steps:Step[];
  if(letter==='П')steps=[{userId:task.creator_id,label:'Постановщик',requiredByPolicy:'creator'}];
  else steps=letter?[]:await fallback();
+ if(hierarchy&&!letter){
+  const regular=steps.filter(step=>step.userId!==hierarchy.sales_head_id||step.label==='Постановщик'||!!step.substituteFor);
+  if(steps.length&&!regular.length&&task.creator_id!==requesterId)
+   regular.push({userId:task.creator_id,label:'Постановщик',requiredByPolicy:'creator'});
+  steps=regular;
+ }
  if(sales){
-  const hierarchy=await approvalHierarchy(db,true);
+  steps=steps.map(step=>step.label==='Постановщик'?{...step,requiredByPolicy:'creator'}:step);
   const head=(await db.query<User>(hierarchy?
    'SELECT * FROM users WHERE id=$1 AND NOT root_access':
    "SELECT * FROM users WHERE role='sales_head' AND NOT root_access ORDER BY id LIMIT 2",hierarchy?[hierarchy.sales_head_id]:[])).rows;

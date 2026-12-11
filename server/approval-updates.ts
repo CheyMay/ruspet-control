@@ -1,11 +1,11 @@
 import {appendTaskReviewers} from './task-reviewers.js';
 import {lowBudgetDeadlineRoute,withBranchReview} from './branch-approvals.js';
 import {isDeepStrictEqual} from 'node:util';
-import {approvalHierarchy,configuredApprovalRoute,creatorFirstRoute} from './approval-hierarchy.js';
+import {approvalHierarchy,configuredApprovalRoute,creatorFirstRoute,withTaskApprovalWatches} from './approval-hierarchy.js';
 import type {Db} from './db.js';
 import {config,event,legacyDeadlineSteps,notify} from './service.js';
 import {taskPrice} from '../shared/pricing.js';
-import {completionApprovalRoute,isSelfTask} from '../shared/actions.js';
+import {additionalReviewerLabel,completionApprovalRoute,isSelfTask} from '../shared/actions.js';
 import {completionPolicySteps,policyApprovalSteps} from './approval-policy.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {AppError} from './domain.js';
@@ -53,9 +53,10 @@ export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previou
 }
 
 export async function savedPolicyRoute(db:Db,task:Task,approval:Approval):Promise<Step[]>{
- const base=approval.type==='completion'?await completionPolicySteps(db,task,approval.requester_id):
+ const policyBase=approval.type==='completion'?await completionPolicySteps(db,task,approval.requester_id):
   await policyApprovalSteps(db,task,approval.requester_id,async()=>
    legacyDeadlineSteps(db,task,approval.requester_id,(await config(db)).config.routes.deadline));
+ const base=await withBranchReview(db,task,approval.requester_id,policyBase,approval.branch_review_user_id)??[];
  return appendTaskReviewers(base,approval.additional_reviewers??[],approval.requester_id).map(step=>{
   if(step.requiredByPolicy)return step;
   const replacement=approval.route.find(saved=>saved.substituteFor===step.userId);
@@ -64,13 +65,16 @@ export async function savedPolicyRoute(db:Db,task:Task,approval:Approval):Promis
  });
 }
 
-export async function reconcileLetterApprovals(db:Db){
+export async function reconcileLetterApprovals(db:Db,{taskId=null,includeLegacy=false}:{taskId?:string|null;includeLegacy?:boolean}={}){
+ const head=includeLegacy?(await approvalHierarchy(db))?.sales_head_id:null;
  const {rows}=await db.query<Approval&{task:Task}>(`SELECT a.*,row_to_json(t) AS task FROM approvals a JOIN tasks t ON t.id=a.task_id
   WHERE a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status IN ('active','review')
-  ORDER BY t.id FOR UPDATE OF a`);
+  AND ($1::text IS NULL OR t.id=$1) ORDER BY t.id FOR UPDATE OF a`,[taskId]);
  for(const a of rows){
   const policy=taskApprovalPolicy(a.task);
-  if(!policy.letter&&!policy.sales)continue;
+  const implicitHead=head&&a.route.slice(a.current_step).some(step=>step.userId===head&&!step.requiredByPolicy&&
+   !step.substituteFor&&step.label!=='Постановщик'&&step.label!==additionalReviewerLabel&&a.branch_review_user_id!==head);
+  if(!(includeLegacy&&taskId)&&!implicitHead&&!policy.letter&&!policy.sales)continue;
   let route:Step[];
   try{route=await savedPolicyRoute(db,a.task,a);}
   catch(error){
@@ -81,9 +85,12 @@ export async function reconcileLetterApprovals(db:Db){
    await event(db,a.task_id,null,'approval_route_changed','Требуется настроить маршрут согласования',{approvalId:a.id,reason:error.message});
    continue;
   }
-  if(!route.length){
+  const acted=a.route.slice(0,a.current_step);
+  const done=new Set(acted.map(step=>step.userId));
+  route=[...acted,...route.filter(step=>!done.has(step.userId))];
+  if(route.length===acted.length){
    await cancelTaskApproval(db,a,null,'Заявка снята по новому правилу маршрута');
-   await notify(db,a.task_id,a.requester_id,'Заявка снята. По текущему правилу действие можно выполнить в карточке задачи.','approval-route-closed:'+a.id);
+   await notify(db,a.task_id,a.requester_id,'Заявка снята после изменения маршрута. Откройте карточку задачи, чтобы продолжить.','approval-route-closed:'+a.id);
    continue;
   }
   const changed=route.length!==a.route.length||route.some((step,index)=>step.userId!==a.route[index]?.userId)||!!a.task_change?.routeIssue;
@@ -91,8 +98,9 @@ export async function reconcileLetterApprovals(db:Db){
    if(!isDeepStrictEqual(a.route,route))await db.query('UPDATE approvals SET route=$2 WHERE id=$1',[a.id,JSON.stringify(route)]);
    continue;
   }
-  await db.query(`UPDATE approvals SET route=$2,current_step=0,action_revision=action_revision+1,task_change=$3,
-   deferred_until=NULL,approved_deadline=NULL,clarification_question=NULL,clarification_answer=NULL,
+  await db.query(`UPDATE approvals SET route=$2,action_revision=action_revision+1,task_change=$3,
+   deferred_until=NULL,approved_deadline=CASE WHEN current_step>0 THEN approved_deadline END,
+   clarification_question=NULL,clarification_answer=NULL,
    clarification_requested_at=NULL,clarification_answered_at=NULL WHERE id=$1`,[a.id,JSON.stringify(route),
    JSON.stringify({source:'ruspet',at:new Date().toISOString(),fields:[],routeChanged:true})]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND withdrawn_at IS NULL
@@ -100,16 +108,17 @@ export async function reconcileLetterApprovals(db:Db){
    AND split_part(dedupe_key,':',2)=$2`,[a.task_id,a.id]);
   await event(db,a.task_id,null,'approval_route_changed','Маршрут пересчитан по буквенному коду и важности',
    {approvalId:a.id,previousRoute:a.route,route});
-  await notify(db,a.task_id,route[0].userId,'Проверьте новый маршрут согласования задачи #'+a.task_id,`approval:${a.id}:policy:${a.action_revision+1}`);
+  await notify(db,a.task_id,route[a.current_step].userId,'Проверьте новый маршрут согласования задачи #'+a.task_id,`approval:${a.id}:policy:${a.action_revision+1}`);
  }
  const previouslySubmitted=(await db.query<Task&{reviewAuthor:string|null;reviewResult:string|null}>(`SELECT t.*,
   s.author_id AS "reviewAuthor",s.result AS "reviewResult" FROM tasks t LEFT JOIN LATERAL (
    SELECT author_id,result FROM task_submissions WHERE task_id=t.id AND state='review' AND withdrawn_at IS NULL
    ORDER BY round DESC LIMIT 1
-  ) s ON true WHERE t.status='review' AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.state='pending')`)).rows;
- for(const task of previouslySubmitted){
+  ) s ON true WHERE t.status='review' AND ($1::text IS NULL OR t.id=$1)
+  AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.state='pending')`,[taskId])).rows;
+ for(const task of await withTaskApprovalWatches(db,previouslySubmitted)){
   const {letter,sales}=taskApprovalPolicy(task);
-  if(!letter&&!sales)continue;
+  if(!letter&&!sales&&!task.completion_reviewers?.length&&!task.completion_reviewer_id)continue;
   const author=task.reviewAuthor??task.assignee_id,extra=task.completion_reviewers??[];
   let route:Step[];
   try{route=appendTaskReviewers(await completionPolicySteps(db,task,author),extra,author);}
@@ -132,7 +141,8 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
  });
  for(const approval of rows){
   const beforePolicy=taskApprovalPolicy(before),afterPolicy=taskApprovalPolicy(after);
-  const policyApplies=!!(beforePolicy.letter||beforePolicy.sales||afterPolicy.letter||afterPolicy.sales);
+  const policyApplies=!!(beforePolicy.letter||beforePolicy.sales||afterPolicy.letter||afterPolicy.sales||
+   approval.route.some(step=>step.requiredByPolicy==='sales'));
   const submitted=approval.type==='deadline'&&before.status==='active'&&after.status==='review';
   if(after.status==='completed'||submitted||approval.type==='completion'&&(!policyApplies&&isSelfTask(after)&&!approval.additional_reviewers?.length||before.status==='review'&&after.status==='active')){
    const reason=after.status==='completed'?'Задача уже завершена':submitted?'Запрос на перенос снят при сдаче результата':
@@ -156,9 +166,10 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
    catch(error){if(!(error instanceof AppError)||error.status!==422)throw error;policyIssue=true;}
    if(policyRoute?.length===0){await cancelTaskApproval(db,approval,actorId,'Действие по новому правилу доступно напрямую',{source,fields});continue;}
   }
-  const next=policyRoute??(calculated?appendTaskReviewers(calculated,approval.additional_reviewers??[],approval.requester_id).map(step=>{
+  const regular=calculated?await policyApprovalSteps(db,after,approval.requester_id,async()=>calculated):null;
+  const next=policyRoute??(regular?appendTaskReviewers(regular,approval.additional_reviewers??[],approval.requester_id).map(step=>{
    const replacement=approval.route.find(saved=>saved.substituteFor===step.userId);
-   if(replacement&&replacement.userId!==after.assignee_id&&!calculated.some(base=>base.userId===replacement.userId))
+   if(replacement&&replacement.userId!==after.assignee_id&&!regular.some(base=>base.userId===replacement.userId))
     return {...step,userId:replacement.userId,substituteFor:step.userId};
    return step;
   }):null);

@@ -8,7 +8,7 @@ import {taskPrice} from '../shared/pricing.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {lockDelegationChain} from './delegation-lock.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
-import {approvalHierarchy,approvalScope} from './approval-hierarchy.js';
+import {approvalHierarchy,approvalScope,withTaskApprovalWatches} from './approval-hierarchy.js';
 import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview} from '../shared/actions.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {completionPolicySteps} from './approval-policy.js';
@@ -314,7 +314,7 @@ export async function queueResultApproval(db:Db,task:Task,requesterId:string,res
  if(route[0].userId!==requesterId)await notify(db,task.id,route[0].userId,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
 }
 async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete',comment:string,version:number,fileIds:string[]=[],selected:string[]=[]){return transaction(async db=>{
- const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
+ const [before]=await withTaskApprovalWatches(db,(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows);
  const deciding=action==='accept'||action==='return';
  assert(before&&(canSee(u,before)||deciding&&await hasTaskApprovalAccess(db,before,u)),404,'Задача недоступна.');
  assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
@@ -377,7 +377,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],
   {before,after,comment,files,...(route.length?{waitingForApproval:true,
-   localReview:route.length>1||route[0].userId!==after.creator_id||additional.length>0}:{})});
+   localReview:route.length>1||route[0].userId!==after.creator_id||additional.length>0||before.approval_watch_required===true}:{})});
  await refreshTaskFindings(db,after,u);
  if(completing)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
  if(route.length)await queueResultApproval(db,after,u.id,comment,route,additional);

@@ -28,16 +28,22 @@ export function requiresDeadlineApproval(hierarchy:Hierarchy|null,task:Task,requ
  return !!(hierarchy&&configuredApprovalRoute(hierarchy,task,requesterId))||inControlScope(hierarchy,task.assignee_id);
 }
 export const codeRequiresReview=(task:Task)=>taskCode(task.title).code.replace(/[*#]$/u,'').includes('В');
-const legacyTaskApprovalSql="t.important IS DISTINCT FROM true AND regexp_replace(upper(t.title), '(КОПИЯ|[[:space:]])', '', 'g') !~ '^[РЕ]?[ВПЗ][БМ]?[*#]'";
 async function hasWatch(db:Db,taskId:string,directorId:string){
  return !!(await db.query('SELECT 1 FROM task_approval_watch WHERE task_id=$1 AND user_id=$2',[taskId,directorId])).rowCount;
 }
+export async function withTaskApprovalWatches<T extends Task>(db:Db,tasks:T[]):Promise<T[]>{
+ if(!tasks.length)return tasks;
+ const {rows}=await db.query<{task_id:string}>(`SELECT w.task_id FROM task_approval_watch w
+  JOIN approval_hierarchy h ON h.id=1 AND h.sales_head_id=w.user_id WHERE w.task_id=ANY($1)`,[tasks.map(task=>task.id)]);
+ const watched=new Set(rows.map(row=>row.task_id));
+ return tasks.map(task=>({...task,approval_watch_required:watched.has(task.id)}));
+}
 export async function approvalWatch(actor:User,task:Task,db:Db=pool){
  const hierarchy=await approvalHierarchy(db);
- if(!hierarchy||hierarchy.direct_assignee_ids&&!hierarchy.creator_first)return null;
- const {letter,sales}=taskApprovalPolicy(task);
- return {manual:!letter&&!sales&&await hasWatch(db,task.id,hierarchy.sales_head_id),byCode:letter==='В',
-  canChange:!letter&&!sales&&actor.id===hierarchy.sales_head_id};
+ if(!hierarchy)return null;
+ const {letter,sales}=taskApprovalPolicy({...task,approval_watch_required:false});
+ const manual=await hasWatch(db,task.id,hierarchy.sales_head_id);
+ return {manual,byCode:letter==='В',canChange:(manual||!sales)&&actor.id===hierarchy.sales_head_id};
 }
 export async function setApprovalWatch(actor:User,id:string,enabled:boolean){
  return transaction(async db=>{
@@ -45,16 +51,13 @@ export async function setApprovalWatch(actor:User,id:string,enabled:boolean){
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
   assert(task&&canSee(actor,task),404,'Задача недоступна.');
   const hierarchy=await approvalHierarchy(db);
-  assert(!hierarchy?.direct_assignee_ids||hierarchy.creator_first,409,'Контроль сейчас определяется списком сотрудников.');
   assert(hierarchy?.sales_head_id===actor.id,403,'Отметку контроля ставит руководитель продаж.');
   assert((task.status==='active'||task.status==='review'),409,'Задача уже завершена.');
-  const {letter,sales}=taskApprovalPolicy(task);
-  assert(!letter&&!sales,409,'Маршрут определяется по буквенному коду и важности. Дополнительного согласующего можно выбрать в карточке.');
   const was=await hasWatch(db,id,actor.id);
   if(was===enabled)return {enabled};
   if(enabled)await db.query('INSERT INTO task_approval_watch(task_id,user_id) VALUES($1,$2) ON CONFLICT(task_id) DO UPDATE SET user_id=excluded.user_id,created_at=now()',[id,actor.id]);
   else await db.query('DELETE FROM task_approval_watch WHERE task_id=$1 AND user_id=$2',[id,actor.id]);
-  if(hierarchy.creator_first)await alignPolicyRequests(db,actor.id,hierarchy,id);
+  await (await import('./approval-updates.js')).reconcileLetterApprovals(db,{taskId:id,includeLegacy:true});
   await event(db,id,actor.id,'approval_watch_changed',enabled?'Руководитель продаж взял задачу на контроль':'Руководитель продаж снял отметку контроля',{enabled});
   return {enabled};
  });
@@ -95,18 +98,7 @@ export async function setApprovalHierarchy(actor:User,branchId:string,salesId:st
    sales_head_approves_all=excluded.sales_head_approves_all,direct_assignee_ids=excluded.direct_assignee_ids,
    creator_approver_id=excluded.creator_approver_id,extra_deadline_assignee_ids=excluded.extra_deadline_assignee_ids,
    only_self_direct=excluded.only_self_direct RETURNING *`,[branchId,salesId,all,direct,creator,deadlineIds,onlySelf])).rows[0];
-  if(!saved.creator_first&&direct&&(!sameScope||current?.sales_head_id!==salesId))await applyDirectScope(db,actor.id,saved,direct);
-  if(!saved.creator_first&&!direct&&!onlySelf&&all&&!current?.sales_head_approves_all){
-   const updated=await db.query<{id:string;task_id:string}>(`UPDATE approvals a SET route=a.route || $2::jsonb
-    FROM tasks t WHERE a.task_id=t.id AND a.task_version=t.version AND t.status IN ('active','review')
-    AND a.state='pending' AND a.canceled_at IS NULL AND a.requester_id<>$1
-    AND a.type='deadline' AND t.creator_id IS DISTINCT FROM $3 AND NOT (t.assignee_id=ANY($4))
-    AND ${legacyTaskApprovalSql}
-    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.route) step WHERE step->>'userId'=$1)
-    RETURNING a.id,a.task_id`,[salesId,JSON.stringify([{userId:salesId,label:'Руководитель продаж'}]),creator,deadlineIds]);
-   for(const approval of updated.rows)await event(db,approval.task_id,actor.id,'approval_route_extended',
-    'В маршрут добавлено согласование руководителем продаж',{approvalId:approval.id,salesId});
-  }
+  if(!saved.creator_first&&direct&&(!sameScope||current?.sales_head_id!==salesId))await clearOutOfScopeControls(db);
   if(overridesChanged||current?.sales_head_id!==salesId)await alignPolicyRequests(db,actor.id,saved);
   if(current?.sales_head_id!==salesId)await (await import('./approval-updates.js')).reconcileLetterApprovals(db);
   await event(db,null,actor.id,'approval_hierarchy_changed','Настроен маршрут согласования задач',{
@@ -115,32 +107,7 @@ export async function setApprovalHierarchy(actor:User,branchId:string,salesId:st
  });
 }
 const directRoute=(salesId:string)=>[{userId:salesId,label:'Руководитель продаж'}];
-async function applyDirectScope(db:Db,actorId:string,hierarchy:Hierarchy,assignees:string[]){
- const salesId=hierarchy.sales_head_id;
- const route=JSON.stringify(directRoute(salesId));
- const {rows}=await db.query<{id:string;task_id:string;eligible:boolean;previous_route:unknown}>(`WITH candidates AS (
-   SELECT a.id,a.route AS previous_route,t.assignee_id=ANY($1) AND a.requester_id<>$2 AS eligible
-   FROM approvals a JOIN tasks t ON t.id=a.task_id
-   WHERE a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL AND a.task_version=t.version AND t.status IN ('active','review')
-   AND ${legacyTaskApprovalSql}
-   AND NOT $4 AND t.creator_id IS DISTINCT FROM $5 AND NOT(t.assignee_id=ANY($6))
-   AND (NOT (t.assignee_id=ANY($1)) OR a.route<>$3::jsonb OR a.requester_id=$2)
-   FOR UPDATE OF a
-  )
-  UPDATE approvals a SET route=CASE WHEN c.eligible THEN $3::jsonb ELSE a.route END,
-   current_step=CASE WHEN c.eligible THEN 0 ELSE a.current_step END,
-   state=CASE WHEN c.eligible THEN 'pending' ELSE 'stale' END,
-   canceled_at=CASE WHEN c.eligible THEN NULL ELSE now() END,
-   deferred_until=NULL,action_revision=action_revision+1
-  FROM candidates c WHERE a.id=c.id
-  RETURNING a.id,a.task_id,c.eligible,c.previous_route`,[assignees,salesId,route,hierarchy.only_self_direct,hierarchy.creator_approver_id,hierarchy.extra_deadline_assignee_ids]);
- for(const approval of rows){
-  await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND withdrawn_at IS NULL AND dedupe_key LIKE $2",[
-   approval.task_id,'approval:'+approval.id+':%']);
-  await event(db,approval.task_id,actorId,approval.eligible?'approval_route_changed':'approval_scope_canceled',
-   approval.eligible?'Согласование назначено руководителю продаж':'Запрос выведен из управленческого согласования',
-   {approvalId:approval.id,previousRoute:approval.previous_route,route:approval.eligible?directRoute(salesId):null});
- }
+async function clearOutOfScopeControls(db:Db){
  const scope=await staffWorkIds(db);
  if(!scope)return;
  await db.query("UPDATE outbox o SET withdrawn_at=now() FROM control_requests c WHERE o.dedupe_key='control:'||c.id AND NOT(c.assignee_id=ANY($1)) AND o.withdrawn_at IS NULL",[scope]);
@@ -192,7 +159,8 @@ async function alignPolicyRequests(db:Db,actorId:string,hierarchy:Hierarchy,task
   if(policy.letter||policy.sales)continue;
   const calculated=hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,approval.task,approval.requester_id,approval.branch_review_user_id):
    await withBranchReview(db,approval.task,approval.requester_id,configuredApprovalRoute(hierarchy,approval.task,approval.requester_id),approval.branch_review_user_id);
-  const route=calculated??(priceBand(approval.task)==='low'?[]:null);
+  const legacy=calculated??(priceBand(approval.task)==='low'?[]:null);
+  const route=legacy&&await (await import('./approval-policy.js')).policyApprovalSteps(db,approval.task,approval.requester_id,async()=>legacy);
   if(!route||route.length===approval.route.length&&route.every((step,i)=>step.userId===approval.route[i].userId))continue;
   const sameApprover=hierarchy.creator_first&&!!route[0]&&route[0].userId===approval.route[approval.current_step]?.userId;
   await db.query(`UPDATE approvals SET route=$2,current_step=0,state=$3,action_revision=action_revision+1,

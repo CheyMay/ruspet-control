@@ -2,10 +2,10 @@ import {z} from 'zod';
 import {deadlinePolicy} from '../shared/deadline-policy.js';
 import {assert} from './domain.js';
 
-export function validateDeadlinePolicy(deadline:string|null|undefined,reason?:string){
+export function validateDeadlinePolicy(deadline:string|null|undefined,reason?:string,explain=true){
  const policy=deadlinePolicy(deadline);
  assert(policy!=='excessive',400,'Крайний срок нельзя установить дальше чем на шесть месяцев.');
- assert(policy!=='explanation'||(reason?.trim().length??0)>=12,400,'Для срока свыше трёх месяцев объясните причину и ожидаемый результат, минимум 12 символов.');
+ assert(!explain||policy!=='explanation'||(reason?.trim().length??0)>=12,400,'Для срока свыше трёх месяцев объясните причину и ожидаемый результат, минимум 12 символов.');
 }
 
 export const customFieldsInput=z.array(z.object({

@@ -288,7 +288,6 @@ test('an admin can send a single batch for pending director decisions without in
  await db.pool.query('UPDATE tasks SET price=5000 WHERE id=$1',[id]);
  const a=await service.requestApproval(worker,id,{type:'deadline',reason:'Уточнение нового срока задачи',
   proposedDeadline:at(futureDay(14),'16:00').toISOString(),expectedVersion:1});
- await service.decide(branch,a.id,{decision:'approve',comment:''});
  const result=await makeTask('Отдельная приёмка у постановщика',null);
  assert.equal((await workflow.reviewTask(worker,result,'submit','Подготовили результат',1)).state,'review');
  const {rows:[completion]}=await db.pool.query("SELECT route FROM approvals WHERE task_id=$1 AND type='completion'",[result]);
@@ -390,7 +389,7 @@ test('Friday evening sends one private digest with the Monday plan and creator r
  }
 });
 
-test('pricing controls deadline approvals and only the creator accepts completion',async t=>{
+test('deadline control and reviewer selections leave ordinary completion with the creator',async t=>{
  const hierarchy=await import('../server/approval-hierarchy.js'),service=await import('../server/service.js');
  const adminUser=(await db.pool.query<User>("SELECT * FROM users WHERE id='admin'")).rows[0];
  const liza=(await db.pool.query<User>("SELECT * FROM users WHERE id='anna'")).rows[0];
@@ -404,8 +403,8 @@ test('pricing controls deadline approvals and only the creator accepts completio
   if(creator.id!==assignee.id)await db.pool.query('UPDATE tasks SET creator_id=$2 WHERE id=$1',[task.id,creator.id]);
   return task.id;
  };
- const request=(id:string,actor:User)=>service.requestApproval(actor,id,{type:'deadline',reason:'Причина переноса проверена',
-  proposedDeadline:next,expectedVersion:1});
+ const request=(id:string,actor:User,additionalReviewerIds?:string[])=>service.requestApproval(actor,id,{type:'deadline',reason:'Причина переноса проверена',
+  proposedDeadline:next,expectedVersion:1,additionalReviewerIds});
  const deadline=async(id:string)=>(await db.pool.query('SELECT deadline FROM tasks WHERE id=$1',[id])).rows[0].deadline;
  const approval=async(taskId:string)=>(await db.pool.query("SELECT * FROM approvals WHERE task_id=$1 AND state='pending'",[taskId])).rows[0];
  const route=async(id:string)=>(await approval(id))?.route.map((step:{userId:string})=>step.userId);
@@ -437,6 +436,7 @@ test('pricing controls deadline approvals and only the creator accepts completio
  assert.equal(await deadline(ordinary),old);
 
  const low=await create(liza,other,4999.99),boundary=await create(liza,other,5000),maksim=await create(liza,worker,85);
+ await hierarchy.setApprovalWatch(director,boundary,true);
  await db.pool.query("INSERT INTO bitrix_task_snapshots(external_id,snapshot) VALUES(890009,'{}')");
  await db.pool.query("INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version) VALUES($1,890009,'{}',1)",[maksim]);
  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
@@ -515,7 +515,10 @@ test('pricing controls deadline approvals and only the creator accepts completio
  assert.match(boundaryNotice,/Комментарий: Клиент согласовал встречу утром\./);
 
  const work=await create(liza,other,5000);
- await request(work,other);
+ await db.pool.query(`INSERT INTO login_accounts(username,user_id,password_hash)
+  VALUES('deadline-director-fixture',$1,'unused test hash') ON CONFLICT DO NOTHING`,[director.id]);
+ t.after(()=>db.pool.query("DELETE FROM login_accounts WHERE username='deadline-director-fixture'"));
+ await request(work,other,[director.id]);
  assert.equal((await allow(work,liza)).state,'pending');
  const transfer=await approval(work);
  assert.equal(transfer.current_step,1);
@@ -875,7 +878,7 @@ test('creator decides first and the sales head only receives required or selecte
  const salesTask=await make(worker,'Продажи · проверка первого этапа'),ordinaryTask=await make(other,'Закупки · проверка первого этапа');
  const sales=await service.requestApproval(worker,salesTask,input),ordinary=await service.requestApproval(other,ordinaryTask,input);
  const route=async(id:string)=>((await db.pool.query('SELECT route FROM approvals WHERE id=$1',[id])).rows[0].route as {userId:string}[]).map(step=>step.userId);
- assert.deepEqual(await route(sales.id),[creator.id,director.id]);
+ assert.deepEqual(await route(sales.id),[creator.id]);
  assert.deepEqual(await route(ordinary.id),[creator.id]);
  const watch=await import('../server/approval-hierarchy.js');
  await watch.setApprovalWatch(director,ordinaryTask,true);
@@ -885,7 +888,7 @@ test('creator decides first and the sales head only receives required or selecte
  await setStatus(mine,'completed');
  const monday=management.mondayOfWeek(at('2035-03-26','10:00'));
  const rows=await management.weeklyDirectorTasks(director,monday,at('2035-03-26','10:00'));
- assert(rows.some(row=>row.id===salesTask&&row.required));
+ assert(rows.some(row=>row.id===salesTask&&!row.required&&!row.watched));
  assert(rows.some(row=>row.id===ordinaryTask&&row.watched));
  assert(!rows.some(row=>row.id===mine));
 });
