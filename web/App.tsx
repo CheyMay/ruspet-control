@@ -1082,7 +1082,7 @@ type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boo
 function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  item:QuickReviewItem;detail:TaskDetail;data:Bootstrap;busy:boolean;error:string;act:Act;done:()=>void;lock:(value:boolean)=>void;
 }){
- const [transfer,setTransfer]=useState<{plannedDay?:string}|null>(null);
+ const [transferDraft,setTransfer]=useState<{plannedDay?:string}|null>(null);
  const [uploading,setUploading]=useState(false);
  const {task,personalPlan}=detail;
  const approval=detail.approvals.find(a=>a.id===item.approvalId&&activeTaskApproval(task,a));
@@ -1093,10 +1093,12 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  const quick=item.row?quickWorkActions({...data,approvals:detail.approvals,approvalScope:detail.approvalScope},
   {...item.row,task,needsAcceptance:!!personalPlan?.needsAcceptance}):null;
  const planning=item.kind==='unplanned'||item.kind==='replan';
- const mayPlan=planning&&personalPlan&&!personalPlan.needsAcceptance&&task.status==='active'&&!task.fixed_start;
- const needsNewDeadline=planning&&task.deadline&&Date.parse(task.deadline)<=Date.parse(data.serverTime);
- const waitingForDeadline=!!(needsNewDeadline&&approval);
- const mayMove=!approval&&(quick?.deadline||planning&&allowedRequest(data.user,task));
+ const pendingApproval=planning?detail.approvals.find(a=>activeTaskApproval(task,a)):approval;
+ const deadlineExpired=!!task.deadline&&Date.parse(task.deadline)<=Date.parse(data.serverTime);
+ const canPlan=planning&&!!personalPlan&&!personalPlan.needsAcceptance&&!task.workspace_read_only&&task.status==='active'&&!task.fixed_start;
+ const mayMove=!pendingApproval&&(quick?.deadline||canPlan&&allowedRequest(data.user,task));
+ const mayPlan=canPlan&&(!deadlineExpired||mayMove);
+ const transfer=mayMove?transferDraft:null;
  const mayAccept=!!personalPlan?.needsAcceptance&&!approval&&!task.workspace_read_only&&task.status==='active';
  const resultAction=quick?.accept?'accept':quick?.finish;
  const disabled=busy||uploading;
@@ -1141,10 +1143,17 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
    </div>
    <div className="quick-review-choices">
     {approval&&error&&<p className="alert error" role="alert">{error}</p>}
-    {approval&&(!planning||waitingForDeadline)?<ApprovalCard a={approval} data={data} busy={disabled} act={save} inDrawer quick taskDetail={detail}/>:
+    {approval?<ApprovalCard a={approval} data={data} busy={disabled} act={save} inDrawer quick taskDetail={detail}/>:
      item.approvalId?<p role="status">Запрос уже обработан.</p>:<>
-      {(mayAccept||mayPlan)&&personalPlan&&!transfer&&<PersonalTaskPlan immediate={!!mayPlan} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
-       act={save} deadlineAction={mayMove?{label:'Перенести срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>}
+      {planning&&pendingApproval&&<p className="calendar-warning" role="status">
+       {pendingApproval.type==='deadline'?'Запрос на перенос уже на согласовании.':'Закрытие задачи уже на согласовании.'}
+       {pendingApproval.type==='deadline'&&pendingApproval.proposed_deadline&&<> Предложенный срок — {date(pendingApproval.proposed_deadline,true)} МСК.</>}
+       {deadlineExpired&&' Выбрать день работы можно после решения.'}
+      </p>}
+      {(mayAccept||mayPlan)&&personalPlan&&<div hidden={!!transfer}>
+       <PersonalTaskPlan immediate={!!mayPlan} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
+        act={save} deadlineAction={mayMove?{label:'Перенести срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>
+      </div>}
       {resultAction&&!planning&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
        save={(comment,fileIds,reviewers)=>review(resultAction,comment,fileIds,reviewers)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
