@@ -18,13 +18,14 @@ async function request<T>(path:string,method:string,body:unknown,{timeout,key,ve
  const controller=timeout?new AbortController():undefined;
  const timer=controller?setTimeout(()=>controller.abort(),timeout):undefined;
  const headers:Record<string,string>={};
- if(body!==undefined)headers['Content-Type']='application/json';
+ const file=body instanceof Blob?body:null;
+ if(body!==undefined)headers['Content-Type']=file?.type||'application/json';
  if(viewAs!==null)headers['X-Ruspet-View-As']=viewAs;
  if(key)headers['Idempotency-Key']=key;
  if(version)headers['X-Ruspet-Workspace-Version']=version;
  try{
   const response=await fetch('/api'+path,{method,credentials:'same-origin',headers,signal:controller?.signal,
-   body:body===undefined?undefined:JSON.stringify(body)});
+   body:file??(body===undefined?undefined:JSON.stringify(body))});
   if(response.status===204&&version)return {response,data:undefined};
   const json=response.headers.get('Content-Type')?.includes('application/json');
   if(!response.ok){

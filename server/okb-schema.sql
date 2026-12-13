@@ -30,6 +30,27 @@ CREATE TABLE IF NOT EXISTS company_contacts (
  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS company_contacts_recent ON company_contacts(company_id,occurred_at DESC);
+CREATE TABLE IF NOT EXISTS client_dialogues (
+ company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+ id uuid NOT NULL,
+ author_id text NOT NULL,
+ kind text NOT NULL CHECK(kind IN ('call','message','email')),
+ title text NOT NULL,
+ occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ agenda text NOT NULL DEFAULT '',
+ transcript text,
+ segments jsonb NOT NULL DEFAULT '[]',
+ analysis jsonb,
+ state text NOT NULL CHECK(state IN ('awaiting_audio','transcribing','transcription_failed','ready','analyzing','analyzed','analysis_failed')),
+ attempt_id uuid,
+ error text,
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(company_id,id),
+ CHECK ((transcript IS NULL) = (state IN ('awaiting_audio','transcribing','transcription_failed'))),
+ CHECK ((analysis IS NOT NULL) = (state='analyzed')),
+ CHECK ((attempt_id IS NOT NULL) = (state IN ('transcribing','analyzing')))
+);
+CREATE INDEX IF NOT EXISTS client_dialogues_recent ON client_dialogues(company_id,occurred_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS company_quiet_since ON companies ((coalesce(last_contact_at,created_at))) WHERE status='active';
 
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS manager_id text;

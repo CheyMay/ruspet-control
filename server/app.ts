@@ -44,6 +44,8 @@ import {reminderInput,listTaskReminders,saveTaskReminder,disableTaskReminder,ack
 import {botView,botClick,botText,clearBotDraft,botVoiceDraft,savedVoiceDraft,type BotScreen} from './bot.js';
 import {taskGroups,createTaskGroup,groupTask,groupCompanyTask} from './task-groups.js';
 import {clientNotes,addClientNote} from './client-notes.js';
+import {checkDialogueAudio,createClientDialogue,evaluateClientDialogue,getClientDialogue,listClientDialogues,uploadDialogueAudio} from './client-dialogues.js';
+import {clientAudioMaxBytes} from '../shared/client-dialogues.js';
 import {parseVoiceIntent} from './voice-intent.js';
 import {parseMoscowInput,resolveAssignee} from './bot-voice-actions.js';
 import {browserAudioFormat,transcribeAudio,voiceEnabled} from './transcription.js';
@@ -497,6 +499,19 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/okb/companies/:id/work',async(req,res)=>res.json(await companyWork(req.actor,z.uuid().parse(req.params.id))));
  app.get('/api/okb/companies/:id/contacts',async(req,res)=>res.json(await companyContacts(req.actor,z.uuid().parse(req.params.id))));
  app.post('/api/okb/companies/:id/contacts',async(req,res)=>res.status(201).json(await recordCompanyContact(req.actor,z.uuid().parse(req.params.id),req.body)));
+ app.get('/api/okb/companies/:id/dialogues',async(req,res)=>res.json(await listClientDialogues(
+  req.actor,z.uuid().parse(req.params.id),z.uuid().optional().parse(req.query.before))));
+ app.route('/api/okb/companies/:id/dialogues/:dialogue')
+  .get(async(req,res)=>res.json(await getClientDialogue(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue))))
+  .put(async(req,res)=>res.json(await createClientDialogue(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue),req.body)));
+ app.put('/api/okb/companies/:id/dialogues/:dialogue/audio',async(req,_res,next)=>{
+  await checkDialogueAudio(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue));
+  next();
+ },express.raw({type:['audio/*','video/mp4'],limit:clientAudioMaxBytes,inflate:false}),async(req,res)=>{
+  res.json(await uploadDialogueAudio(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue),req.get('content-type')??'',req.body));
+ });
+ app.post('/api/okb/companies/:id/dialogues/:dialogue/analysis',async(req,res)=>res.json(await evaluateClientDialogue(
+  req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue))));
  app.get('/api/task-templates',async(req,res)=>res.json(await listTaskTemplates(req.actor)));
  app.post('/api/task-templates',async(req,res)=>res.status(201).json(await saveTaskTemplate(req.actor,req.body)));
  app.delete('/api/task-templates/:id',async(req,res)=>{await removeTaskTemplate(req.actor,z.uuid().parse(req.params.id));res.json({ok:true});});

@@ -85,7 +85,7 @@ export function Okb({initialId,users,user,openTask,createTask}:{initialId:string
    {company?.notes&&<label>Примечание из прежней карточки<textarea name="notes" maxLength={4000} defaultValue={company.notes} readOnly={!editable}/></label>}<input type="hidden" name="notes" value=""/>
    {editable&&<button className="button primary" disabled={busy}>Сохранить компанию</button>}
   </form>
-  {company&&<CompanyWork key={company.id} id={company.id} users={users}
+  {company&&<CompanyWork key={company.id} id={company.id} user={user} users={users}
     openTask={id=>{setEditor(null);openTask(id);}} createTask={()=>{setEditor(null);createTask(company.id);}}
     onContact={()=>{setReload(n=>n+1);void api<Company>('/okb/companies/'+company.id).then(row=>setEditor(current=>current&&current!=='new'&&current.id===row.id?row:current)).catch(()=>{});}}/>}
   </div></div>}

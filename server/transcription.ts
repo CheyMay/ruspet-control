@@ -31,13 +31,7 @@ export function browserAudioFormat(mime:string,bytes:Buffer):AudioFormat{
 
 export async function transcribeAudio(audio:Blob,format:AudioFormat,userId:string,{meeting=false}={}){
  assert(audio.size>0&&audio.size<=voiceMaxBytes,400,'Аудиозапись должна быть не больше 4 МБ.');
- const now=Date.now();
- for(const [id,value] of limits)if(now-value.started>=hour)limits.delete(id);
- const limitKey=(meeting?'meeting:':'voice:')+userId;
- const limit=limits.get(limitKey)||{started:now,count:0};
- assert(limit.count<(meeting?90:20)&&!active.has(userId)&&active.size<4,429,'Дождитесь окончания распознавания или попробуйте позже.');
- limits.set(limitKey,limit);limit.count++;active.add(userId);
- try{
+ return withSpeechSlot(userId,meeting?'meeting':'voice',meeting?90:20,async()=>{
   const form=new FormData();
   form.set('file',audio,'voice.'+format);
   form.set('model','whisper-large-v3-turbo');
@@ -46,7 +40,17 @@ export async function transcribeAudio(audio:Blob,format:AudioFormat,userId:strin
   const text=response?.text;
   assert(typeof text==='string'&&(meeting||text.trim()),400,'Речь не распознана. Попробуйте короткую запись.');
   return text.trim().slice(0,meeting?12000:4000);
- }finally{active.delete(userId);}
+ });
+}
+
+export async function withSpeechSlot<T>(userId:string,purpose:string,quota:number,run:()=>Promise<T>){
+ const now=Date.now();
+ for(const [id,value] of limits)if(now-value.started>=hour)limits.delete(id);
+ const limitKey=purpose+':'+userId;
+ const limit=limits.get(limitKey)||{started:now,count:0};
+ assert(limit.count<quota&&!active.has(userId)&&active.size<4,429,'Дождитесь окончания обработки записи или попробуйте позже.');
+ limits.set(limitKey,limit);limit.count++;active.add(userId);
+ try{return await run();}finally{active.delete(userId);}
 }
 
 const summaryItems=z.array(z.string().trim().min(1));
