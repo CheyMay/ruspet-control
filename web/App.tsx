@@ -104,7 +104,7 @@ const Okb=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.Okb})
 const WorkDesign=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.WorkDesign})));
 const canUseOkb=(user:User)=>canOpenWorkspacePage(user,'okb');
 const canManageCatalog=(user:User)=>['admin','director','sales_head'].includes(user.role);
-const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(comments|review|approvals|checklist(?:\/batch)?)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
+const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(copy|comments|review|approvals|checklist(?:\/batch)?)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
  ||method==='PUT'&&/^\/tasks\/[^/]+$/.test(path);
 class WorkspaceSection extends Component<{label:string;children:ReactNode},{failed:boolean}>{
  state={failed:false};
@@ -267,9 +267,13 @@ export function App(){
   try{
    const result=await api<{id?:string;state?:string;count?:number}>(path,method,body,key?{key,timeout:15000}:undefined);
    if(request)pendingWrites.current.delete(request);
-   await refresh().catch(()=>{});
-   if(result?.id&&onSaved)onSaved(result.id);
-   else if(selected&&generation===detailGeneration.current)await refreshDetail(selected).catch(e=>setError(e.message));
+   if(result?.id&&onSaved&&generation===detailGeneration.current){
+    onSaved(result.id);
+    void refresh().catch(()=>{});
+   }else{
+    await refresh().catch(()=>{});
+    if(selected&&generation===detailGeneration.current)await refreshDetail(selected).catch(e=>setError(e.message));
+   }
    showToast(result?.state==='stale'?'Задача изменилась. Создайте новый запрос.':typeof result?.count==='number'?`Обработано уведомлений: ${result.count}`:message);
    return true;
   }catch(e){
@@ -359,7 +363,7 @@ export function App(){
    if(notices.some(notice=>!notice.push_invitation))void playNotificationSound(data.user.id);
   }
  },[data]);
- useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!tour&&!commandOpen){if(boardMove){if(!busy){setBoardMove(null);setError('');}}else if(completingTask&&!busy)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen]);
+ useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen){if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected]);
  useEffect(()=>{
   if(!data||tour)return;
   const toggle=(event:KeyboardEvent)=>{
@@ -448,7 +452,38 @@ export function App(){
     .finally(()=>{if(location.search===expected)setAnalysisLoading(false);});
   return;
  }
- setTablePage(0);setSearch('');setBranch('all');setFromDate('');setToDate('');setLinkedIds(null);setFilter(q.get('filter')||'all');setOwner(q.get('owner')||(history.state?.depth?owner:'all'));setWorkDay(q.get('day'));if(['deadline','title','transfers','price_desc','work_priority','urgency'].includes(q.get('sort')||''))setSort(q.get('sort')!);setPriceFilter(q.get('price')||'all');const person=q.get('person');if(person)setLinkedIds(data.tasks.filter(task=>(task.status==='active'||task.status==='review')&&(task.assignee_id===person||task.creator_id===person)).map(task=>task.id));const reportId=q.get('report');if(reportId)void api<import('../shared/types.js').Report>('/reports/'+encodeURIComponent(reportId)).then(r=>{const subset=q.get('subset'),s=r.summary,at=new Date(s?.to||r.created_at);const outcomeIds:Record<string,string[]|undefined>={submitted:s?.activity.submittedIds,transferred:s?.outcomes?.transferIds,requested_transfer:s?.outcomes?.requestedTransferIds,explained:s?.outcomes?.explanationIds,approval_decision:s?.approvalQueue?.decisionIds,approval_clarification:s?.approvalQueue?.clarificationIds,creator_open:s?.creatorProgress?.openIds,creator_moved:s?.creatorProgress?.movedIds,creator_idle:s?.creatorProgress?.idleOverdueIds,creator_decision:s?.creatorProgress?.myDecisionIds,creator_on_time:s?.creatorProgress?.closedOnTimeIds,creator_late:s?.creatorProgress?.closedLateIds};const ids=subset&&subset in outcomeIds?outcomeIds[subset]:subset==='elapsed_today'?r.rows.filter(t=>elapsedToday(t,at)).map(t=>t.id):subset==='due_later_today'?r.rows.filter(t=>taskQueue(t,at)==='today'&&!elapsedToday(t,at)).map(t=>t.id):subset==='expected'?s?.front.expectedIds:subset==='front_closed'?s?.front.closedIds:subset==='processed'?s?.activity.processedIds:subset==='closed'?s?.activity.closedIds:subset==='remaining'?s?.front.remainingIds:subset==='tomorrow'?s?.tomorrow.ids:subset==='late'?s?.lateIds:r.rows.filter(t=>!subset||subset==='all'||taskQueue(t,at)===subset).map(t=>t.id);setLinkedIds(ids||[]);setFilter('all');}).catch(e=>setError(e.message));};
+ setTablePage(0);setSearch('');setBranch('all');setFromDate('');setToDate('');setLinkedIds(null);
+ setFilter(q.get('filter')||'all');setOwner(q.get('owner')||(history.state?.depth?owner:'all'));setWorkDay(q.get('day'));
+ if(['deadline','title','transfers','price_desc','work_priority','urgency'].includes(q.get('sort')||''))setSort(q.get('sort')!);
+ setPriceFilter(q.get('price')||'all');
+ const person=q.get('person');
+ if(person)setLinkedIds(data.tasks.filter(task=>(task.status==='active'||task.status==='review')&&
+  (task.assignee_id===person||task.creator_id===person)).map(task=>task.id));
+ const reportId=q.get('report');
+ if(!reportId)return;
+ setLinkedIds([]);
+ const expected=location.search;
+ void api<import('../shared/types.js').Report>('/reports/'+encodeURIComponent(reportId)).then(r=>{
+  if(routeFromUrl.current!==expected||location.search!==expected)return;
+  const subset=q.get('subset'),s=r.summary,at=new Date(s?.to||r.created_at);
+  const byOutcome:Record<string,string[]|undefined>={
+   submitted:s?.activity.submittedIds,transferred:s?.outcomes?.transferIds,requested_transfer:s?.outcomes?.requestedTransferIds,
+   explained:s?.outcomes?.explanationIds,approval_decision:s?.approvalQueue?.decisionIds,
+   approval_clarification:s?.approvalQueue?.clarificationIds,creator_open:s?.creatorProgress?.openIds,
+   creator_moved:s?.creatorProgress?.movedIds,creator_idle:s?.creatorProgress?.idleOverdueIds,
+   creator_decision:s?.creatorProgress?.myDecisionIds,creator_on_time:s?.creatorProgress?.closedOnTimeIds,
+   creator_late:s?.creatorProgress?.closedLateIds,expected:s?.front.expectedIds,front_closed:s?.front.closedIds,
+   processed:s?.activity.processedIds,closed:s?.activity.closedIds,remaining:s?.front.remainingIds,
+   tomorrow:s?.tomorrow.ids,late:s?.lateIds,
+  };
+  const ids=subset&&Object.hasOwn(byOutcome,subset)?byOutcome[subset]??[]:r.rows.filter(task=>{
+   if(subset==='elapsed_today')return elapsedToday(task,at);
+   if(subset==='due_later_today')return taskQueue(task,at)==='today'&&!elapsedToday(task,at);
+   return !subset||subset==='all'||taskQueue(task,at)===subset;
+  }).map(task=>task.id);
+  setLinkedIds(ids);setFilter('all');
+ }).catch(error=>{if(routeFromUrl.current===expected&&location.search===expected)setError(error.message);});
+ };
  useEffect(()=>{
   if(!data)return;
   if(!history.state?.ruspet)history.replaceState({ruspet:true,depth:0},'',location.href);
@@ -1078,7 +1113,15 @@ export function App(){
     if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
    }}/>}
   {commandPanel}
-  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} step={editor.step} task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)} availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error} save={async(path,body,method,message)=>{const saved=await act(path,body,method,message,editor.copyOf||editor.parent?id=>void openTask(id):undefined);if(saved)void refreshGroups().catch(()=>{});return saved;}} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
+  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} step={editor.step}
+   task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)}
+   availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error}
+   save={async(path,body,method,message)=>{
+    const createsTask=method==='POST'&&(path==='/tasks'||!!editor.copyOf);
+    const saved=await act(path,body,method,message??(createsTask?'Задача создана':undefined),createsTask?id=>void openTask(id):undefined);
+    if(saved)void refreshGroups().catch(()=>{});
+    return saved;
+   }} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
   {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
    withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
@@ -1428,5 +1471,5 @@ function RequestModal({type,task,initialDeadline,plannedDay,min,busy,error,close
 }
 function Settings({data,busy,act}: {data:Bootstrap;busy:boolean;act:Act}){
  const [rules,setRules]=useState<Rules>(data.rules);const admin=data.user.role==='admin';const selectors=[{id:'branchManager',name:'Руководитель филиала'},{id:'salesHead',name:'Руководитель продаж'},{id:'director',name:'Директор'},{id:'creator',name:'Постановщик'}];
- return <div className="settings-grid"><form className="panel settings-form" onSubmit={e=>{e.preventDefault();void act('/rules',{rules,expectedVersion:data.rulesVersion},'PUT');}}><div className="panel-heading"><div><h2>Правила контроля</h2><p>Изменения сохраняются отдельной версией</p></div><Badge state="active">v{data.rulesVersion}</Badge></div><label className="toggle-row"><span><strong>Показывать планирование</strong><small>Плановые даты, нагрузка и проверки планирования. Данные сохраняются при выключении.</small></span><input type="checkbox" checked={!!rules.showPlanning} disabled={!admin||busy} onChange={e=>setRules({...rules,showPlanning:e.target.checked})}/></label>{([{key:'overdue',title:'Просроченный крайний срок',desc:'Незавершённые задачи, срок которых уже прошёл.'},{key:'missingDeadline',title:'Отсутствие крайнего срока',desc:'Задачи без даты завершения.'},{key:'plannedOverdue',title:'Нарушение планового срока',desc:'Плановый срок прошёл, крайний ещё не наступил.'},{key:'requiredFields',title:'Обязательные признаки задачи',desc:'Важность и риск потери клиента должны быть заполнены.'},{key:'planning',title:'Качество плана и подзадачи',desc:'Полнота дат, длительность до 6 часов и соответствие срокам родителя.'},{key:'code',title:'Буквенный код · правило GAS',desc:'Формат [РЕ][ЗПОВ][БМ]*; старые коды с # разрешены. Личные задачи исключены.'}] as const).filter(r=>rules.showPlanning||!['plannedOverdue','planning'].includes(r.key)).map(r=><label className="toggle-row" key={r.key}><span><strong>{r.title}</strong><small>{r.desc}</small></span><input type="checkbox" checked={rules[r.key]??false} disabled={!admin||busy} onChange={e=>setRules({...rules,[r.key]:e.target.checked})}/></label>)}<WrittenRules value={rules.writtenRules||[]} disabled={!admin||busy} onChange={writtenRules=>setRules({...rules,writtenRules})}/><div className="numeric-settings">{[{id:'responseMinLength',label:'Минимум символов в поле ответа',min:5,max:200},{id:'reminderMinutes',label:'Интервал напоминаний, мин.',min:1,max:1440},{id:'maxReminders',label:'Напоминаний до эскалации',min:0,max:10}].map(n=><label key={n.id}>{n.label}<input type="number" required min={n.min} max={n.max} value={rules[n.id as 'responseMinLength']} disabled={!admin||busy} onChange={e=>setRules({...rules,[n.id]:Number(e.target.value)})}/></label>)}</div><h3>Маршруты согласования</h3><p className="muted">Перенос и закрытие учитывают буквенный код, важность и дополнительных согласующих.</p>{(['deadline'] as const).map(kind=><div className="route-editor" key={kind}><strong>Перенос срока</strong>{rules.routes[kind].map((s,i)=><label key={i}>Этап {i+1}<select disabled={!admin||busy} value={s} onChange={e=>setRules({...rules,routes:{...rules.routes,[kind]:rules.routes[kind].map((old,j)=>j===i?e.target.value:old)}} as Rules)}>{selectors.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}</div>)}<div className="settings-save">{admin?<button disabled={busy} className="button primary">Сохранить новую версию</button>:<p className="muted">Изменение настроек доступно администратору.</p>}</div></form><div><section className="panel integration-card"><h2>Подключения</h2><div><strong>Битрикс24</strong><Badge state="warning">Отключено</Badge><p>Исходные задачи импортированы из Excel. Изменения применяются к локальной копии. Реальный REST/event-адаптер не реализован.</p></div><div><strong>Telegram</strong><Badge state="warning">Личные чаты</Badge><p>Личный пилот настраивается в разделе «Рабочий бот». Подключение сотрудников и разделение их Telegram-аккаунтов ещё не настроены.</p></div><div><strong>Хранилище</strong><Badge state="completed">PostgreSQL</Badge><p>Задачи, история, версии правил и отчёты сохраняются на сервере.</p></div></section><section className="panel integration-card"><h2>О текущей версии</h2><p>Доступ к задачам и действиям проверяется сервером. Назначения руководителей пока тестовые: реальные роли и филиалы в Excel отсутствуют.</p><p>Проверки и отчёты доступны вручную и по расписанию. Расписание включает администратор в блоке выше. Праздники, отпуска и замещения ещё не учитываются.</p><p>Коды, плановые даты и сроки подзадач сверены с GAS. Исторические KPI нельзя восстановить из одного листа без истории завершений. Звонки и платные сервисы отсутствуют.</p></section></div></div>;
+ return <form className="panel settings-form" onSubmit={e=>{e.preventDefault();void act('/rules',{rules,expectedVersion:data.rulesVersion},'PUT');}}><div className="panel-heading"><div><h2>Правила контроля</h2><p>Изменения сохраняются отдельной версией</p></div><Badge state="active">v{data.rulesVersion}</Badge></div><label className="toggle-row"><span><strong>Показывать планирование</strong><small>Плановые даты, нагрузка и проверки планирования. Данные сохраняются при выключении.</small></span><input type="checkbox" checked={!!rules.showPlanning} disabled={!admin||busy} onChange={e=>setRules({...rules,showPlanning:e.target.checked})}/></label>{([{key:'overdue',title:'Просроченный крайний срок',desc:'Незавершённые задачи, срок которых уже прошёл.'},{key:'missingDeadline',title:'Отсутствие крайнего срока',desc:'Задачи без даты завершения.'},{key:'plannedOverdue',title:'Нарушение планового срока',desc:'Плановый срок прошёл, крайний ещё не наступил.'},{key:'requiredFields',title:'Обязательные признаки задачи',desc:'Важность и риск потери клиента должны быть заполнены.'},{key:'planning',title:'Качество плана и подзадачи',desc:'Полнота дат, длительность до 6 часов и соответствие срокам родителя.'},{key:'code',title:'Буквенный код · правило GAS',desc:'Формат [РЕ][ЗПОВ][БМ]*; старые коды с # разрешены. Личные задачи исключены.'}] as const).filter(r=>rules.showPlanning||!['plannedOverdue','planning'].includes(r.key)).map(r=><label className="toggle-row" key={r.key}><span><strong>{r.title}</strong><small>{r.desc}</small></span><input type="checkbox" checked={rules[r.key]??false} disabled={!admin||busy} onChange={e=>setRules({...rules,[r.key]:e.target.checked})}/></label>)}<WrittenRules value={rules.writtenRules||[]} disabled={!admin||busy} onChange={writtenRules=>setRules({...rules,writtenRules})}/><div className="numeric-settings">{[{id:'responseMinLength',label:'Минимум символов в поле ответа',min:5,max:200},{id:'reminderMinutes',label:'Интервал напоминаний, мин.',min:1,max:1440},{id:'maxReminders',label:'Напоминаний до эскалации',min:0,max:10}].map(n=><label key={n.id}>{n.label}<input type="number" required min={n.min} max={n.max} value={rules[n.id as 'responseMinLength']} disabled={!admin||busy} onChange={e=>setRules({...rules,[n.id]:Number(e.target.value)})}/></label>)}</div><h3>Маршруты согласования</h3><p className="muted">Перенос и закрытие учитывают буквенный код, важность и дополнительных согласующих.</p>{(['deadline'] as const).map(kind=><div className="route-editor" key={kind}><strong>Перенос срока</strong>{rules.routes[kind].map((s,i)=><label key={i}>Этап {i+1}<select disabled={!admin||busy} value={s} onChange={e=>setRules({...rules,routes:{...rules.routes,[kind]:rules.routes[kind].map((old,j)=>j===i?e.target.value:old)}} as Rules)}>{selectors.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}</div>)}<div className="settings-save">{admin?<button disabled={busy} className="button primary">Сохранить новую версию</button>:<p className="muted">Изменение настроек доступно администратору.</p>}</div></form>;
 }

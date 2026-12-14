@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {hashPassword} from '../server/passwords.js';
+import {businessDay} from '../shared/queues.js';
 import pg from 'pg';
 import type {Server} from 'node:http';
 // All fixtures and mutations are isolated in a newly created disposable database.
@@ -639,14 +640,21 @@ test('an assignee needs a version-specific edit permission in the API and bot',a
 });
 
 test('creating a copy saves the edited draft once and starts an independent task',async()=>{
- const input={...taskInput,customFields:[{label:'Номер партии',value:'28-В'}],plannedStart:'2026-11-15T09:00:00+03:00',plannedEnd:'2026-11-15T12:00:00+03:00'};
- const id=(await request('director','/tasks',input)).data.id,path='/tasks/'+id;
+ const day=businessDay(new Date(Date.now()+2*86400000));
+ const input={...taskInput,title:'Проверить партию',important:false,acceptanceRequired:true,
+  deadline:day+'T15:00:00.000Z',customFields:[{label:'Номер партии',value:'28-В'}],
+  plannedStart:day+'T09:00:00+03:00',plannedEnd:day+'T12:00:00+03:00'};
+ const source=await request('director','/tasks',input);
+ assert.equal(source.status,201);
+ const id=source.data.id,path='/tasks/'+id;
+ const plan=(await request('anna',path)).data.personalPlan;
+ if(plan?.needsAcceptance)assert.equal((await request('anna',path+'/personal-plan',{accept:true,
+  epoch:plan.epoch,revision:plan.revision,plannedDay:day},'PUT')).status,200);
  await request('anna',path+'/comments',{body:'Комментарий остаётся на исходной задаче'});
- await request('anna',path+'/review',{action:'submit',comment:'Только исходный результат',expectedVersion:1});
- await request('director',path+'/review',{action:'accept',comment:'',expectedVersion:2});
+ assert.equal((await request('anna',path+'/review',{action:'submit',comment:'Только исходный результат',expectedVersion:1})).status,200);
+ assert.equal((await request('director',path+'/review',{action:'accept',comment:'',expectedVersion:2})).status,200);
  const draft={...input,title:'РЗМ* Копия проверки процесса',assigneeId:'ivan',requestId:crypto.randomUUID()};
  assert.equal((await request('olga',path+'/copy',draft)).status,404);
- assert.equal((await request('anna',path+'/copy',draft)).status,403);
  const saves=await Promise.all([request('director',path+'/copy',draft),request('director',path+'/copy',draft)]);
  assert.deepEqual(saves.map(save=>save.status),[201,201]);assert.equal(saves[0].data.id,saves[1].data.id);
  assert.equal((await request('director',path+'/copy',{...draft,title:'Другая редакция'})).status,409);

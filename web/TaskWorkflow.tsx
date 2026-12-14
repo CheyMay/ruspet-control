@@ -156,7 +156,7 @@ const localDate=(value:string|null|undefined)=>value?new Date(new Date(value).ge
 type TaskDraft={
  title:string;description:string;price:string;owner:string;deadline:string;branch:string;companyId:string|null;
  important:boolean|null;risk:boolean|null;mode:string;fields:NonNullable<Task['custom_fields']>;
- schedule:Record<string,string>;extra:Record<string,string>;
+ schedule:Record<string,string>;extra:Record<string,string>;copyRequestId?:string;
 };
 function readDraft(key:string):Partial<TaskDraft>{
  try{return JSON.parse(sessionStorage.getItem(key)||'{}')??{};}catch{return {};}
@@ -174,7 +174,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const initial=task??copyOf;
  const draftKey='ruspet-task-draft:'+user.id+':'+(task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??initialCompany??''));
  const [draft]=useState(()=>readDraft(draftKey));
- const [copyRequestId]=useState(()=>copyOf?crypto.randomUUID():undefined);
+ const [copyRequestId]=useState(()=>copyOf?draft.copyRequestId??crypto.randomUUID():undefined);
  const [error,setError]=useState(''),[assignees,setAssignees]=useState<User[]|null>(null),[assigneeRetry,setAssigneeRetry]=useState(0);
  const [title,setTitle]=useState(draft.title??initial?.title??step?.title??''),[description,setDescription]=useState(draft.description??initial?.description??'');
  const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):step&&parent?String(taskPrice(parent)??''):''));
@@ -198,8 +198,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   return()=>{live=false;};
  },[initial]);
  useEffect(()=>{
-  if(edited)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra});
- },[edited,draftKey,title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra]);
+  if(edited)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId});
+ },[edited,draftKey,title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId]);
  useEffect(()=>{
   let live=true;
   setError('');setAssignees(null);
@@ -237,7 +237,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   onInvalid={event=>{const section=(event.target as HTMLElement).closest('details');if(section)section.open=true;}}
   onSubmit={async e=>{
   e.preventDefault();
-  if(!ownerAllowed||companySaving||policy==='excessive')return;
+  if(busy||!ownerAllowed||companySaving||policy==='excessive')return;
   const f=new FormData(e.currentTarget);
   const date=(key:string,original?:string|null)=>{
    const value=f.get(key);
@@ -257,14 +257,15 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    ...(!task&&mode==='once'&&extra.companyEpicId?{companyEpicId:extra.companyEpicId}:{}),
    ...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
   if(mode==='conditional'&&onConditional){storeDraft(draftKey);onConditional({...common,price:Number(price)});return;}
+  if(copyRequestId)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId});
   const success=mode==='repeat'?await save('/work-design/schedules',{
    template:body,frequency:f.get('frequency'),every:Number(f.get('every')),startsAt:date('startsAt'),
    deadlineHours:f.get('deadlineHours')?Number(f.get('deadlineHours')):null
   },'POST','Расписание сохранено'):await save(task?`/tasks/${encodeURIComponent(task.id)}`:copyOf?`/tasks/${encodeURIComponent(copyOf.id)}/copy`:'/tasks',body,task?'PUT':'POST',copyOf?'Копия создана':undefined);
   if(success){storeDraft(draftKey);close();}
  }}>
-  <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
-  <div className="task-compose-body">
+  <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={busy||companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
+  <div className="task-compose-body" inert={busy}>
   {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
   {!initial&&!step&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
@@ -364,6 +365,6 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {!initial&&<TaskHints title={title} description={description} companyId={companyId} tasks={availableTasks} users={users} owner={owner}/>}
   {task&&<label>Причина изменения<textarea name="reason" required minLength={5} maxLength={4000} placeholder="Что меняется и почему" value={extra.reason??''} onChange={e=>setExtra({...extra,reason:e.target.value})}/></label>}
   </div>
-  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" disabled={companySaving} onClick={close}>Отмена</button><button disabled={busy||companySaving||!ownerAllowed||policy==='excessive'} className="button primary">{mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
+  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" disabled={busy||companySaving} onClick={close}>Отмена</button><button disabled={busy||companySaving||!ownerAllowed||policy==='excessive'} className="button primary">{busy?'Сохраняем…':mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
  </form></div>;
 }

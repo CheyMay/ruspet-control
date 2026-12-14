@@ -24,7 +24,7 @@ export function TaskChecklist({taskId,checklist,deadline,busy,act,createSubtask,
  const [steps,setSteps]=useState<{key:string;title:string;dueDay:string}[]>([]);
  const addStep=()=>setSteps(rows=>[...rows,{key:crypto.randomUUID(),title:'',dueDay:''}]);
  const {items,editable}=checklist;
- const done=items.filter(item=>item.linked?item.action?.status==='completed':item.done).length;
+ const done=items.filter(item=>item.done).length;
  const lastDay=deadline?businessDay(deadline):undefined;
  const path='/tasks/'+encodeURIComponent(taskId)+'/checklist';
  const update=(item:TaskChecklistItem,body:object)=>act(path+'/'+item.id,{...body,revision:item.revision},'PATCH');
@@ -54,7 +54,7 @@ export function TaskChecklist({taskId,checklist,deadline,busy,act,createSubtask,
   {items.length>0&&<progress value={done} max={items.length} aria-label="Выполнение чек-листа"/>}
   {items.length>0&&<ul className="checklist-items">{items.map(item=><li key={item.id}>
    {editable&&editing===item.id?itemForm(item):<div className="checklist-row">
-    <label className="checklist-label"><input type="checkbox" checked={item.linked?item.action?.status==='completed':item.done} disabled={busy||!editable||item.linked}
+    <label className="checklist-label"><input type="checkbox" checked={item.done} disabled={busy||!editable||item.linked}
      onChange={event=>void update(item,{done:event.target.checked})}/><span>{item.title}</span></label>
     {item.action&&openTask&&<button type="button" className="text-button" onClick={()=>openTask(item.action!.id)}>Задача #{item.action.number}</button>}
     {editable&&!item.done&&!item.linked&&<div className="checklist-actions">

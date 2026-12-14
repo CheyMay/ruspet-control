@@ -15,8 +15,9 @@ type Candidate=Task&{
 const planKinds=['assignment_accepted','personal_plan_changed','personal_plan_set'];
 const stateKinds=['created','task_completed','review_submitted','review_returned','completion_withdrawn',
  'review_withdrawn','task_reopened','task_canceled','action_undone','external_change','source_changed','bitrix_change','imported','approval_rejected'];
-const planBefore="COALESCE(e.data->'before'->>'plannedDay',left(e.data->'before'->>'plannedAt',10))";
-const planAfter="COALESCE(e.data->'after'->>'plannedDay',left(e.data->'after'->>'plannedAt',10))";
+const planEventDay=(side:'before'|'after')=>`COALESCE(e.data->'${side}'->>'plannedDay',
+ (NULLIF(e.data->'${side}'->>'plannedAt','')::timestamptz AT TIME ZONE 'Europe/Moscow')::date::text)`;
+const planBefore=planEventDay('before'),planAfter=planEventDay('after');
 const eventAssignee="COALESCE(e.data->>'assigneeId',e.data->'after'->>'assignee_id',e.data->'before'->>'assignee_id',e.actor_id)";
 
 export async function dailyPlanFact(actor:User,day:string,personId?:string,db:Db=pool):Promise<DailyPlanFact>{
@@ -37,7 +38,7 @@ export async function dailyPlanFact(actor:User,day:string,personId?:string,db:Db
   SELECT t.id FROM tasks t CROSS JOIN bounds b WHERE t.assignee_id=ANY($2) AND t.fixed_start>=b.start AND t.fixed_start<b.finish
  ), fact_ids AS (
   SELECT DISTINCT e.task_id FROM task_events e JOIN tasks t ON t.id=e.task_id CROSS JOIN bounds b
-   WHERE e.kind IN ('review_submitted','task_completed') AND e.created_at>=b.start AND e.created_at<b.finish
+   WHERE e.kind IN ('review_submitted','review_returned','task_completed') AND e.created_at>=b.start AND e.created_at<b.finish
    AND COALESCE(e.data->'after'->>'assignee_id',t.assignee_id)=ANY($2)
    AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
   UNION SELECT t.id FROM tasks t CROSS JOIN bounds b WHERE t.assignee_id=ANY($2) AND t.completed_at>=b.start AND t.completed_at<b.finish

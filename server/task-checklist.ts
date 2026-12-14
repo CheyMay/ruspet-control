@@ -22,11 +22,13 @@ export async function taskChecklist(db:Db,actor:User,task:Task,readOnly:boolean)
   `SELECT ${columns},action_task_id FROM task_checklist_items WHERE task_id=$1 ORDER BY created_at,id`,[task.id]);
  const ids=rows.flatMap(row=>row.action_task_id?[row.action_task_id]:[]);
  const linked=ids.length?(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE t.id=ANY($1)`,[ids])).rows:[];
- const visible=new Map(linked.filter(item=>canSee(actor,item)).map(item=>[item.id,item]));
+ const actions=new Map(linked.map(item=>[item.id,item]));
  const items=rows.map(({action_task_id,...row})=>{
   if(!action_task_id)return row;
-  const action=visible.get(action_task_id);
-  return {...row,done:action&&action.status!=='canceled'?action.status==='completed':row.done,linked:!action||action.status!=='canceled',action:action?{id:action.id,number:taskNumber(action),status:action.status}:null};
+  const action=actions.get(action_task_id);
+  const active=!!action&&action.status!=='canceled';
+  return {...row,done:active?action.status==='completed':row.done,linked:active,
+   action:action&&canSee(actor,action)?{id:action.id,number:taskNumber(action),status:action.status}:null};
  });
  return {items,editable:!readOnly&&canEdit(actor,task)};
 }
@@ -78,8 +80,10 @@ export async function updateChecklistItem(actor:User,id:string,itemId:string,inp
  return transaction(async db=>{
   const task=await editableTask(db,actor,id);
   const {rows:[before]}=await db.query<TaskChecklistItem>(
-   `SELECT ${columns} FROM task_checklist_items WHERE task_id=$1 AND id=$2`,[id,itemId]);
+   `SELECT ${columns},EXISTS(SELECT 1 FROM tasks a WHERE a.id=i.action_task_id AND a.status<>'canceled') AS linked
+    FROM task_checklist_items i WHERE task_id=$1 AND id=$2`,[id,itemId]);
   assert(before&&before.revision===input.revision,409,'Пункт изменился. Обновите карточку.');
+  if('done' in input)assert(!before.linked,409,'Выполнение пункта зависит от связанной задачи.');
   if('title' in input&&input.dueDay!==before.dueDay)assertChecklistDay(task,input.dueDay);
   const next={...before,...input};
   const {rows:[after]}=await db.query<TaskChecklistItem>(`UPDATE task_checklist_items SET title=$3,due_day=$4,done=$5,

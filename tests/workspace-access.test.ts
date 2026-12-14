@@ -45,7 +45,10 @@ after(async()=>{
 
 test('manager sections, employee profile edits and owner-only integration respect role boundaries',async()=>{
  assert.equal(canOpenWorkspacePage(employee,'tasks'),true);
- for(const page of ['org','people','reports','checks','okb','processes','journal'] as const)assert.equal(canOpenWorkspacePage(employee,page),false);
+ for(const page of ['org','people','checks','processes','journal'] as const)assert.equal(canOpenWorkspacePage(employee,page),false,page);
+ for(const page of ['reports','okb','catalog'] as const)assert.equal(canOpenWorkspacePage(employee,page),true,page);
+ assert.equal((await http('/reports?view=mine','anna')).status,200);
+ assert.equal((await http('/reports?view=company','anna')).status,403);
  const body={name:employee.name,position:'Новая должность',branchId:employee.branch_id,role:'employee',expectedVersion:1};
  assert.equal((await http('/org','anna')).status,403);
  assert.equal((await http('/system/access','anna')).status,403);
@@ -66,8 +69,9 @@ test('manager sections, employee profile edits and owner-only integration respec
  assert.equal((await http('/system/access/'+lead.id,'admin','PATCH',{...leadProfile,position:lead.position,role:lead.role,expectedVersion:lead.version+1})).status,200);
  assert.equal((await http('/approval-hierarchy','admin','PUT',{branchId:lead.id,salesId:'director'})).status,200);
  const director=directory.people.find((person:User)=>person.id==='director');
- assert.equal((await http('/system/access/director','admin','PATCH',{name:director.name,position:director.position,branchId:director.branch_id,
-  role:'employee',expectedVersion:director.version})).status,409);
+ const demote={name:director.name,position:director.position,branchId:director.branch_id,role:'employee',expectedVersion:director.version};
+ assert.equal((await http('/system/access/director','admin','PATCH',demote)).status,403);
+ assert.equal((await http('/system/access/director','root','PATCH',demote)).status,409);
  await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');
  assert.equal((await http('/owner/bitrix/exchange','admin','PUT',{enabled:false,confirmed:true})).status,403);
  await db.pool.query('UPDATE bitrix_live_config SET enabled=true WHERE id=1');

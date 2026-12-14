@@ -472,6 +472,22 @@ test('a set of steps is inserted together and a linked step can only generate on
  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM tasks WHERE parent_id=$1",[id])).rows[0].n,1);
 });
 
+test('a checklist reflects a completed child without revealing the child to an unrelated viewer',async()=>{
+ const checklist=await import('../server/task-checklist.js');
+ const {id}=await workflow.createTask(other,input(worker.id));
+ const item=await checklist.addChecklistItem(worker,id,{title:'Собрать сведения',dueDay:null});
+ const child=await workflow.createTask(worker,{...input(worker.id),parentId:id,checklistItemId:item.id});
+ const before=(await service.detail(other,id)).checklist.items[0];
+ assert.equal(before.linked,true);
+ assert.equal(before.action,null);
+ assert.equal(before.done,false);
+ await assert.rejects(checklist.updateChecklistItem(other,id,item.id,{revision:before.revision,done:true}),/связанной задачи/);
+ await workflow.reviewTask(worker,child.id,'complete','Сведения собраны',1);
+ const after=(await service.detail(other,id)).checklist.items[0];
+ assert.equal(after.action,null);
+ assert.equal(after.done,true);
+});
+
 test('daily plan and outcomes retain moves and separate completed work outside the plan',async()=>{
  const calendar=await import('../server/personal-calendar.js');
  const {dailyPlanFact}=await import('../server/daily-plan-fact.js');
@@ -493,6 +509,32 @@ test('daily plan and outcomes retain moves and separate completed work outside t
  assert.equal(row(planned.id).outcome,'completed');assert.equal(row(planned.id).planned,true);
  assert.equal(row(outside.id).outcome,'completed');assert.equal(row(outside.id).planned,false);
  await assert.rejects(dailyPlanFact(other,today,worker.id),/доступен руководителю/);
+});
+
+test('daily outcomes include a return from yesterday’s review and restore old Moscow plan dates',async()=>{
+ const {dailyPlanFact}=await import('../server/daily-plan-fact.js');
+ const today=businessDay(new Date()),yesterday=businessDay(new Date(Date.now()-86400000));
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline,acceptanceRequired:true});
+ const original=await task(id);
+ const {rows:[review]}=await db.pool.query<Task>("UPDATE tasks SET status='review',version=2 WHERE id=$1 RETURNING *",[id]);
+ await db.pool.query('UPDATE mock_provider_tasks SET revision=2,snapshot=$2 WHERE id=$1',[id,JSON.stringify(review)]);
+ const previous=yesterday+'T09:00:00+03:00';
+ await db.pool.query(`INSERT INTO task_events(id,task_id,actor_id,kind,message,created_at,data)
+  VALUES($1,$2,$3,'review_submitted','Передано на приёмку',$4,$5)`,
+ [randomUUID(),id,worker.id,previous,JSON.stringify({before:original,after:review})]);
+ await workflow.reviewTask(director,id,'return','Проверьте итоговые цифры',2);
+ const returned=(await dailyPlanFact(admin,today,worker.id)).tasks.find(row=>row.id===id);
+ assert.equal(returned?.outcome,'returned');
+ assert.equal(returned?.planned,false);
+
+ const {id:legacy}=await workflow.createTask(worker,{...input(worker.id),deadline});
+ const plannedAt=new Date(today+'T00:00:00+03:00').toISOString();
+ await db.pool.query(`INSERT INTO task_events(id,task_id,actor_id,kind,message,data) VALUES($1,$2,$3,'personal_plan_set','План',
+  jsonb_build_object('after',jsonb_build_object('plannedAt',$4::text)))`,[randomUUID(),legacy,worker.id,plannedAt]);
+ const legacyPlan=(await dailyPlanFact(admin,today,worker.id)).tasks.find(row=>row.id===legacy);
+ assert.equal(legacyPlan?.planned,true);
+ assert.equal(legacyPlan?.nextDay,today);
 });
 
 test('mixed quick bulk planning reschedules only explicitly selected missed plans',async()=>{

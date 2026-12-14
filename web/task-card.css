@@ -1,3 +1,4 @@
+html:has(.task-card-backdrop,.task-compose-editor,.task-action-dialog) { overflow:hidden; }
 .drawer.task-card {
  width:min(1040px,calc(100vw - 32px));
  display:flex;
@@ -235,8 +236,7 @@
 @media(max-width:700px){
  .modal.task-compose-editor { width:100%; max-height:100%; }
  .modal-backdrop:has(.task-compose-editor,.task-action-dialog) {
-  inset:0 auto auto 0;
-  width:100dvw;
+  inset:0;
   height:100dvh;
   padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
  }
@@ -245,7 +245,7 @@
  .task-compose-editor .editor-grid { grid-template-columns:minmax(0,1fr); }
  .personal-task-row { flex-wrap:wrap; padding:0 14px 12px; gap:0; }
  .personal-task-row>.focus-task { flex-basis:100%; padding-inline:0; }
- .drawer-backdrop.task-card-backdrop { inset:0 auto auto 0; width:100dvw; height:100dvh; }
+ .drawer-backdrop.task-card-backdrop { inset:0; height:100dvh; }
  .drawer.task-card { width:100%; }
  .task-card .drawer-top,.task-card .drawer-heading,.task-card-jumps,.task-card .drawer-body,.task-card .task-card-actions { padding-inline:14px; }
  .task-card-jumps { gap:0 6px; }
@@ -255,6 +255,10 @@
  .task-card-overview { grid-template-columns:minmax(0,1fr); grid-template-areas:'decisions' 'main'; gap:12px; }
  .task-card-actions { padding-bottom:max(10px,env(safe-area-inset-bottom)); }
  .task-card-actions .button { flex:1; min-width:min(100%,130px); }
+ .app:has(.task-card-actions,.task-editor-actions) .toast {
+  bottom:max(86px,calc(env(safe-area-inset-bottom) + 71px));
+  pointer-events:none;
+ }
  .task-card-toolbar .task-card-edit-label { display:none; }
  .task-card-section { padding:14px; }
  .task-card .task-card-toolbar .button { padding-inline:8px; }
