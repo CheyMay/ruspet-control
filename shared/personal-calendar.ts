@@ -18,3 +18,9 @@ export type PersonalCalendarMonth={fixed?:FixedCalendarTask[];
 export const isSalesManager=(user:User)=>/менеджер\s+по\s+продажам/iu.test(user.position);
 export const canLogStaffWork=(user:User)=>!user.root_access&&!isSalesManager(user);
 export const moscowClock=(value:string|Date)=>new Date(+new Date(value)+3*3600000).toISOString().slice(0,16);
+
+export type PlanFactTask={
+ id:string;number:string;title:string;planned:boolean;outcome:'completed'|'review'|'returned'|'moved'|'pending'|'canceled';
+ nextDay:string|null;nextReason:string|null;fixed:boolean;at:string|null;
+};
+export type DailyPlanFact={day:string;tasks:PlanFactTask[]};

@@ -68,3 +68,9 @@
  .quick-review-content { grid-template-columns:minmax(0,1fr); grid-template-areas:"context" "actions" "extra"; grid-template-rows:auto; }
  .quick-review-bar .text-button { margin-inline-start:0; }
 }
+
+.quick-review-batch { padding:16px; }
+.quick-review-batch li { display:flex; flex-wrap:wrap; align-items:center; gap:5px 8px; }
+.quick-review-batch li label { display:flex; gap:8px; align-items:center; }
+.quick-review-batch li input { flex:none; }
+.quick-review-batch li small { flex-basis:100%; overflow-wrap:anywhere; }

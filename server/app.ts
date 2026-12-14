@@ -1,7 +1,8 @@
+import {dailyPlanFact} from './daily-plan-fact.js';
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
 import {reviewers,replaceCurrentReviewer,reviewerInput,reviewerReplacementInput,setTaskReviewers} from './task-reviewers.js';
-import {addChecklistItem,checklistItemUpdate,checklistRevision,newChecklistItem,removeChecklistItem,updateChecklistItem} from './task-checklist.js';
+import {addChecklistItem,addChecklistItems,checklistItemUpdate,checklistRevision,newChecklistItem,newChecklistItems,removeChecklistItem,updateChecklistItem} from './task-checklist.js';
 import {creatorViewGrants,listCreatorTasks,setCreatorView} from './task-creator-views.js';
 import {exchangeComparison,exchangeOperations,exchangeQueues,manageExchangeOperation} from './bitrix-monitoring.js';
 import {delegationIntake,pilotMonitoring} from './pilot-monitoring.js';
@@ -81,7 +82,7 @@ import {analyticsAccess} from './analytics-scope.js';
 import {analyticsColumns,analyticsMetrics,waitingStages} from '../shared/team-analytics.js';
 import {workspaceLabelKeys} from '../shared/workspace-labels.js';
 import {operationsStatus,saveAutomation,retryJob,tick} from './automation.js';
-import {classifyTaskBranch,createTask,createTaskCopy,delegateTask,delegationClients,delegationLinks,delegationTargets,editTask,editTaskPrice,newTaskAssignees,requestDelegationClarification,reviewTask,taskAssignees} from './workflow.js';
+import {classifyTaskBranch,createTask,createTaskCopy,delegateTask,delegateTasks,takeDelegation,delegationClients,delegationLinks,delegationTargets,editTask,editTaskPrice,newTaskAssignees,requestDelegationClarification,reviewTask,taskAssignees} from './workflow.js';
 import {decideTaskEdit,requestTaskEdit} from './task-edit-permissions.js';
 import {approvalHierarchy,setApprovalHierarchy,setApprovalWatch} from './approval-hierarchy.js';
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
@@ -350,6 +351,18 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   assigneeId:z.string().trim().min(1).max(100).optional(),companyId:z.uuid().optional(),responsibilityToken:z.string().regex(/^[a-f0-9]{64}$/).optional(),expectedVersion:z.number().int().positive(),
   instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),deadlineReason:z.string().trim().max(1000).optional()
  }).parse(req.body))));
+ app.post('/api/tasks/:id/delegate/batch',async(req,res)=>{
+  const part=z.object({assigneeId:z.string().trim().min(1).max(100).optional(),title:z.string().trim().min(1).max(300).optional(),
+   instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),
+   deadlineReason:z.string().trim().max(1000).optional(),checklistItemId:z.uuid().optional()});
+  const input=z.object({expectedVersion:z.number().int().positive(),companyId:z.uuid().optional(),
+   responsibilityToken:z.string().regex(/^[a-f0-9]{64}$/).optional(),parts:z.array(part).min(1).max(20)}).parse(req.body);
+  await taskWrite(req,res,201,()=>delegateTasks(req.actor,String(req.params.id),input));
+ });
+ app.post('/api/tasks/:id/delegation/take',async(req,res)=>{
+  const {expectedVersion}=z.object({expectedVersion:z.number().int().positive()}).parse(req.body);
+  await taskWrite(req,res,200,()=>takeDelegation(req.actor,String(req.params.id),expectedVersion));
+ });
  app.get('/api/tasks/:id/assignees',async(req,res)=>res.json(await taskAssignees(req.actor,String(req.params.id))));
  app.get('/api/task-assignees',async(req,res)=>res.json(await newTaskAssignees(req.actor)));
  app.get('/api/tasks/:id/reminders',async(req,res)=>res.json(await listTaskReminders(req.actor,String(req.params.id))));
@@ -539,7 +552,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const change=z.object({enabled:z.boolean(),expectedRevision:z.number().int().positive().optional()}).parse(req.body);
   await toggleProcess(req.actor,z.uuid().parse(req.params.id),change.enabled,change.expectedRevision);res.json({ok:true});
  });
- app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>createTask(req.actor,taskInput.parse(req.body))));
+ app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>createTask(req.actor,taskInput.extend({checklistItemId:z.uuid().optional()}).parse(req.body))));
  app.post('/api/tasks/:id/copy',async(req,res)=>{
   const {requestId,...input}=taskInput.extend({requestId:z.uuid()}).parse(req.body);
   res.status(201).json(await createTaskCopy(req.actor,String(req.params.id),requestId,input));
@@ -584,6 +597,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.put('/api/tasks/:id/reviewers',async(req,res)=>res.json(await setTaskReviewers(req.actor,String(req.params.id),reviewerInput.parse(req.body))));
  app.post('/api/tasks/:id/checklist',async(req,res)=>taskWrite(req,res,201,()=>
   addChecklistItem(req.actor,String(req.params.id),newChecklistItem.parse(req.body))));
+ app.post('/api/tasks/:id/checklist/batch',async(req,res)=>taskWrite(req,res,201,()=>
+  addChecklistItems(req.actor,String(req.params.id),newChecklistItems.parse(req.body))));
  app.patch('/api/tasks/:id/checklist/:item',async(req,res)=>res.json(await updateChecklistItem(
   req.actor,String(req.params.id),z.uuid().parse(req.params.item),checklistItemUpdate.parse(req.body))));
  app.delete('/api/tasks/:id/checklist/:item',async(req,res)=>res.json(await removeChecklistItem(
@@ -601,11 +616,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   await taskWrite(req,res,200,()=>classifyTaskBranch(req.actor,String(req.params.id),branchId,expectedVersion));
  });
  app.post('/api/tasks/bulk-accept-results',async(req,res)=>{
-  const items=z.array(z.object({id:z.string().trim().min(1).max(100),version:z.number().int().positive()})).min(1).max(30).parse(req.body);
+  const items=z.array(z.object({id:z.string().trim().min(1).max(100),version:z.number().int().positive(),
+   approval:z.object({id:z.uuid(),step:z.number().int().nonnegative(),revision:z.number().int().nonnegative()}).nullable().optional()
+  })).min(1).max(30).parse(req.body);
   const results=[];
   for(const item of new Map(items.map(item=>[item.id,item])).values()){
    try{
-    const result=await reviewTask(req.actor,item.id,'accept','',item.version);
+    const result=await reviewTask(req.actor,item.id,'accept','',item.version,[],[],item.approval);
     results.push({id:item.id,state:result.state});
    }catch(error){
     if(!(error instanceof AppError))throw error;
@@ -645,6 +662,11 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/personal-calendar',compress,async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.json(await personalCalendar(req.actor,calendarMonthInput.parse(req.query.month)));
+ });
+ app.get('/api/personal-calendar/fact',compress,async(req,res)=>{
+  const {day,person}=z.object({day:z.iso.date(),person:z.string().min(1).max(100).optional()}).parse(req.query);
+  res.setHeader('Cache-Control','no-store');
+  res.json(await dailyPlanFact(req.actor,day,person));
  });
  app.get('/api/personal-calendar/queues',compress,async(req,res)=>res.json(await personalPlanningQueues(req.actor)));
  app.get('/api/personal-calendar/work.csv',async(req,res)=>{

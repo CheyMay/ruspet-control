@@ -1,3 +1,4 @@
+import {actingManager} from './org.js';
 import {buildTaskReviewerRoute,taskReviewerSettings} from './task-reviewers.js';
 import {completionPolicySteps,policyApprovalSteps} from './approval-policy.js';
 import {hasTaskApprovalAccess,taskApprovalAccessSql} from './approval-access.js';
@@ -206,6 +207,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   approvalObservers:(await db.query<Pick<User,'id'|'name'>>('SELECT u.id,u.name FROM task_approval_observers o JOIN users u ON u.id=o.user_id WHERE o.task_id=$1 ORDER BY u.name',[id])).rows,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
   reviewerSettings:includePrivate&&!task.workspace_read_only?await taskReviewerSettings(db,user,task):null,
+  canDelegate:includePrivate&&!task.workspace_read_only&&user.role!=='employee'&&!!await actingManager(user,task,db),
   checklist:await taskChecklist(db,user,task,!includePrivate||!!task.workspace_read_only),
   approvalWatch:task.workspace_read_only?null:await approvalWatch(user,task,db),
   delegationClarification:(await db.query<{reason:string;requestedAt:string}>(`SELECT reason,requested_at AS "requestedAt"

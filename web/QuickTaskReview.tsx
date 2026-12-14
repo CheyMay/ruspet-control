@@ -1,13 +1,16 @@
+import {QuickReviewBatch,type BatchMode} from './QuickReviewBatch.js';
+import {canAcceptCurrentResult} from '../shared/actions.js';
 import {ArrowLeft,Bookmark,RotateCcw} from 'lucide-react';
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {quickReviewLabels,type QuickReviewItem,type QuickReviewKind} from '../shared/quick-review.js';
-import type {TaskDetail} from '../shared/types.js';
+import type {Approval,TaskDetail,User} from '../shared/types.js';
 import {api} from './api.js';
 import './quick-review.css';
 
 type Props={
  items:QuickReviewItem[];
  storageKey:string;
+ bulk?:{actor:User;approvals:Approval[];planning?:boolean;refresh:()=>void};
  refreshKey:string;
  busy:boolean;
  close:()=>void;
@@ -28,13 +31,14 @@ function savedPosition(key:string):ReviewPosition{
  return {filter:'all',deferred:[]};
 }
 
-export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearError,render}:Props){
+export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearError,render,bulk}:Props){
  const key='ruspet:quick-review:'+storageKey;
  const [saved]=useState(()=>savedPosition(key));
  const [filter,setFilter]=useState(saved.filter);
  const [currentKey,setCurrentKey]=useState(saved.currentKey);
  const [deferred,setDeferred]=useState(saved.deferred),[finished,setFinished]=useState<string[]>([]);
  const [locked,setLocked]=useState(false);
+ const [batch,setBatch]=useState<BatchMode|null>(null);
  const available=items.filter(item=>!finished.includes(item.key));
  const remaining=available.filter(item=>!deferred.includes(item.key));
  const filtered=filter==='all'?remaining:remaining.filter(item=>item.kind===filter);
@@ -42,6 +46,9 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearErr
  const later=available.filter(item=>deferred.includes(item.key)).length;
  const kinds=(Object.keys(quickReviewLabels) as QuickReviewKind[]).filter(kind=>available.some(item=>item.kind===kind)||filter===kind);
  const disabled=busy||locked;
+ const approvalFor=(item:QuickReviewItem)=>bulk?.approvals.find(approval=>approval.id===item.approvalId);
+ const planItems=bulk?.planning?filtered.filter(item=>['unplanned','replan','assignment'].includes(item.kind)&&!item.task.fixed_start):[];
+ const reviewItems=bulk?filtered.filter(item=>item.kind==='review'&&canAcceptCurrentResult(bulk.actor,item.task,approvalFor(item))):[];
  const cardStart=useRef<HTMLDivElement>(null);
  useEffect(()=>{setCurrentKey(current?.key);},[current?.key]);
  useEffect(()=>{
@@ -57,18 +64,25 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearErr
   <div className="quick-review-bar">
    <button type="button" className="button secondary" onClick={close} disabled={disabled}><ArrowLeft size={17}/>К списку</button>
    <p role="status">{remaining.length?'Осталось '+remaining.length:'Очередь разобрана'}{later>0&&' · отложено '+later}</p>
-   {later>0&&<button type="button" className="text-button" disabled={disabled} onClick={()=>{clearError();setDeferred([]);setFilter('all');setCurrentKey(undefined);}}>
+   {later>0&&<button type="button" className="text-button" disabled={disabled} onClick={()=>{clearError();setBatch(null);setDeferred([]);setFilter('all');setCurrentKey(undefined);}}>
     <RotateCcw size={15}/>Вернуться к отложенным
    </button>}
   </div>
   {kinds.length>1&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
    <button type="button" className={'button '+(filter==='all'?'primary':'secondary')} aria-pressed={filter==='all'} disabled={disabled}
-    onClick={()=>{clearError();setFilter('all');}}>Все · {remaining.length}</button>
+    onClick={()=>{clearError();setBatch(null);setFilter('all');}}>Все · {remaining.length}</button>
    {kinds.map(kind=><button type="button" key={kind} className={'button '+(filter===kind?'primary':'secondary')} aria-pressed={filter===kind}
-    disabled={disabled} onClick={()=>{clearError();setFilter(kind);setCurrentKey(undefined);}}>
+    disabled={disabled} onClick={()=>{clearError();setBatch(null);setFilter(kind);setCurrentKey(undefined);}}>
     {quickReviewLabels[kind]} · {remaining.filter(item=>item.kind===kind).length}
    </button>)}
   </div>}
+  {!batch&&(planItems.length>0||reviewItems.length>0)&&<div className="calendar-actions">
+   {!!planItems.length&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>{clearError();setBatch('plan');}}>Массовое планирование</button>}
+   {!!reviewItems.length&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>{clearError();setBatch('accept');}}>Массовая приёмка</button>}
+  </div>}
+  {batch&&bulk?<QuickReviewBatch key={batch+':'+filter} mode={batch} items={batch==='plan'?planItems:reviewItems}
+   approvalFor={approvalFor} close={()=>setBatch(null)} lock={setLocked}
+   saved={keys=>{setFinished(previous=>[...previous,...keys]);bulk.refresh();}}/>:
   <div ref={cardStart} tabIndex={-1} className="quick-review-focus">
    {current?<article key={current.key} className="panel quick-review-card" aria-label={current.task.title}>
     <header className="quick-review-card-top">
@@ -83,7 +97,7 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearErr
     <h2>{remaining.length?'В этой очереди задач больше нет':later?'Остались отложенные задачи':'Здесь пока нет задач для разбора'}</h2>
     {remaining.length>0&&<button type="button" className="button secondary" onClick={()=>setFilter('all')}>К остальным задачам</button>}
    </div>}
-  </div>
+  </div>}
  </section>;
 }
 

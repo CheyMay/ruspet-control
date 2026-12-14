@@ -1,3 +1,5 @@
+import {TeamPlanFact} from './DailyPlanFact.js';
+import type {TaskChecklistItem} from '../shared/types.js';
 import type {PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
 import {quickReviewItems,type QuickReviewItem} from '../shared/quick-review.js';
@@ -102,7 +104,7 @@ const Okb=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.Okb})
 const WorkDesign=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.WorkDesign})));
 const canUseOkb=(user:User)=>canOpenWorkspacePage(user,'okb');
 const canManageCatalog=(user:User)=>['admin','director','sales_head'].includes(user.role);
-const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(comments|review|approvals|checklist)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
+const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(comments|review|approvals|checklist(?:\/batch)?)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
  ||method==='PUT'&&/^\/tasks\/[^/]+$/.test(path);
 class WorkspaceSection extends Component<{label:string;children:ReactNode},{failed:boolean}>{
  state={failed:false};
@@ -152,7 +154,8 @@ export function App(){
  const [groups,setGroups]=useState<TaskGroupsData>({groups:[],items:{},companyGroups:[],companyItems:{}}),[groupFilter,setGroupFilter]=useState('');
  const [commandOpen,setCommandOpen]=useState(false);
  const [discussionFocus,setDiscussionFocus]=useState<string>();
- const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;parent?:Task}|null>(null);
+ const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;parent?:Task;step?:TaskChecklistItem}|null>(null);
+ const [delegationStep,setDelegationStep]=useState<TaskChecklistItem|null>(null);
  const [completingTask,setCompletingTask]=useState<Task|null>(null);
  const [completionMode,setCompletionMode]=useState<'complete'|'submit'|'accept'>('complete');
  const [completionApproval,setCompletionApproval]=useState<Approval|null>(null);
@@ -199,7 +202,7 @@ export function App(){
   if(task)id=task.id;
   if(!selected&&document.activeElement instanceof HTMLElement)taskOpener.current=document.activeElement;
   const generation=++detailGeneration.current;
-  setSelected(id);setDrawerTab(tab);setDiscussionFocus(discussionKey);setDetail(null);setDetailError('');setError('');
+  setSelected(id);setDrawerTab(tab);setDelegationStep(null);setDiscussionFocus(discussionKey);setDetail(null);setDetailError('');setError('');
   if(track&&id!==selected){
    const url=new URL(location.href);
    const target=new URLSearchParams({task:task?taskNumber(task):id});
@@ -212,7 +215,7 @@ export function App(){
   }
   try{await refreshDetail(id);}catch(e){if(generation===detailGeneration.current)setDetailError((e as Error).message);}
  }
- function clearTask(){detailGeneration.current++;setSelected(null);setDetail(null);setRequestType(null);}
+ function clearTask(){detailGeneration.current++;setDelegationStep(null);setSelected(null);setDetail(null);setRequestType(null);}
  function closeTask(track=true){
   if(track&&selected&&history.state?.drawer){history.back();return;}
   clearTask();
@@ -728,6 +731,7 @@ export function App(){
   </div>}
   {showingQuickReview&&!quickPlanning&&<p role="status">Загружаем очереди разбора…</p>}
   {showingQuickReview&&quickPlanning?.user===data.user.id&&<QuickTaskReview key={'quick-review:'+data.user.id} storageKey={'work:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
+   bulk={{actor:data.user,approvals:data.approvals,planning:true,refresh:()=>void refresh().catch(()=>{})}}
    render={renderQuickReview} clearError={()=>setError('')} close={()=>{setError('');go('actions',undefined,undefined,workEntry.bucket,true,{});}}/>}
   {page==='actions'&&!showingQuickReview&&<ActionWorkspace key={data.user.id+':'+workEntry.visit} data={data} initial={workEntry.bucket} queue={myWork} open={openTask}
    complete={viewingEmployee?undefined:task=>beginCompletion(task)} deadline={viewingEmployee?undefined:task=>{setError('');setBoardMove({id:task.id});}}
@@ -801,10 +805,16 @@ export function App(){
    {showKanban&&<TaskKanban tasks={visible} users={data.users} viewerId={data.user.id} now={now} pending={pendingTasks} filtered={filter!=='all'||visible.length!==scopedTasks.length||!!linkedIds}
     open={id=>void openTask(id)} canMove={canMoveBoardTask} move={moveBoardTask}/>}</>}</>}</>}
 
-  {page==='approvals'&&new URLSearchParams(location.search).get('weekly')&&!viewingEmployee?<DirectorWeeklyTasks week={new URLSearchParams(location.search).get('weekly')!} open={id=>void openTask(id)}/>:page==='approvals'&&<ApprovalWorkspace renderQuick={renderQuickReview} clearQuickError={()=>setError('')} busy={busy} readOnly={viewingEmployee||!!tour} startOnMine={!!tour} data={data} render={a=><ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask}/>}/>}
+  {page==='approvals'&&new URLSearchParams(location.search).get('weekly')&&!viewingEmployee?<DirectorWeeklyTasks week={new URLSearchParams(location.search).get('weekly')!} open={id=>void openTask(id)}/>:page==='approvals'&&<ApprovalWorkspace onBulkSaved={()=>void refresh().catch(()=>{})} renderQuick={renderQuickReview} clearQuickError={()=>setError('')} busy={busy} readOnly={viewingEmployee||!!tour} startOnMine={!!tour} data={data} render={a=><ApprovalCard a={a} data={data} busy={busy} act={act} openTask={openTask}/>}/>}
   {page==='checks'&&<QualityWorkspace key={data.user.id} data={data} open={(id,tab)=>void openTask(id,tab)} settings={viewingEmployee?undefined:()=>openSettings('rules')}/>}
   {page==='reports'&&<WorkspaceSection label="Загружаем отчёты…"><Reports key={data.user.id+':'+(trainingStep?.scope??reportView??'default')} initialView={trainingStep?.scope??reportView??undefined} initialReport={reportOpen} downloadPdf={reportPdf} readOnly={viewingEmployee} data={data} refresh={refresh} openAutomation={company&&!viewingEmployee?()=>openSettings('automation'):undefined}/></WorkspaceSection>}
-  {page==='people'&&managed(data.user)&&<Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>}
+  {page==='people'&&managed(data.user)&&<>
+   {!viewingEmployee&&<div className="panel automation-settings">
+    <TeamPlanFact people={data.users.filter(person=>person.role==='employee'&&data.tasks.some(task=>task.assignee_id===person.id))}
+     open={openTask} refreshKey={data.lastTaskChange}/>
+   </div>}
+   <Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>
+  </>}
   {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring open={openTask} canManageExchange={data.user.role==='admin'} refreshKey={data.lastTaskChange}/>}
   {page==='journal'&&<Journal data={data} open={openTask}/>}
   {page==='notifications'&&<>
@@ -970,7 +980,9 @@ export function App(){
      </div>}
      {detail.checklist&&<TaskChecklist key={detail.task.id} taskId={detail.task.id} deadline={detail.task.deadline}
       checklist={detail.checklist} busy={busy} act={act}
-      createSubtask={!cardReadOnly&&detail.task.status==='active'?()=>setEditor({task:null,parent:detail.task}):undefined}/>}
+      createSubtask={!cardReadOnly&&detail.task.status==='active'?step=>setEditor({task:null,parent:detail.task,step}):undefined}
+      delegateStep={!cardReadOnly&&managed(data.user)&&detail.task.status==='active'&&!detail.delegationClarification&&
+       (detail.canDelegate??detail.task.assignee_id===data.user.id)?step=>setDelegationStep(step):undefined} openTask={openTask}/>}
      {detail.bitrixLinked&&!cardReadOnly&&<BitrixTaskData key={detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
      <section data-task-section="links" tabIndex={-1} className="task-card-section task-card-links" aria-label="Связи, поручения и напоминания">
       <h3>Связи и поручения</h3>
@@ -989,7 +1001,7 @@ export function App(){
       <h3>Подзадачи · {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status==='completed').length} из {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status!=='canceled').length}</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
      </div>}
      {!detail.task.workspace_read_only&&<><div data-task-section="delegate" tabIndex={-1}>
-      <TaskDelegation openInitially={drawerTab==='delegate'} readOnly={cardReadOnly} waitingClarification={!!detail.delegationClarification} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
+      <TaskDelegation step={delegationStep} onCloseStep={()=>setDelegationStep(null)} openInitially={drawerTab==='delegate'} readOnly={cardReadOnly} waitingClarification={!!detail.delegationClarification} key={detail.task.id} task={detail.task} user={data.user} users={data.users} open={openTask}
       onCreated={()=>{void refreshDetail(detail.task.id).catch(e=>setError(e.message));void refresh().catch(()=>{});}}/>
      </div>
      <TaskCardDisclosure label="Напоминания">
@@ -1066,7 +1078,7 @@ export function App(){
     if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
    }}/>}
   {commandPanel}
-  {editor&&<TaskEditor key={editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)} availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error} save={async(path,body,method,message)=>{const saved=await act(path,body,method,message,editor.copyOf||editor.parent?id=>void openTask(id):undefined);if(saved)void refreshGroups().catch(()=>{});return saved;}} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
+  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} step={editor.step} task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)} availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error} save={async(path,body,method,message)=>{const saved=await act(path,body,method,message,editor.copyOf||editor.parent?id=>void openTask(id):undefined);if(saved)void refreshGroups().catch(()=>{});return saved;}} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
   {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
    withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}

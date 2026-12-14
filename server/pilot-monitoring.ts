@@ -25,11 +25,13 @@ type Activity=keyof typeof activity;
 export const managerMetrics=['active','awaiting','unplanned','today','done','selfCreated','overdue','pastDeadline'] as const;
 type ManagerMetric=typeof managerMetrics[number];
 type ManagerRow={id:string;name:string;branch:string;lastAt:string|null;lastKind:Activity|null};
-type DelegationSource=Task&{analyst:boolean;hasChild:boolean;hasCanceledChild:boolean;cancellationReason:string|null;clarification:string|null};
+type DelegationSource=Task&{analyst:boolean;taken:boolean;hasChild:boolean;hasCanceledChild:boolean;cancellationReason:string|null;clarification:string|null};
+const takenWork=`EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.kind='task_delegation_taken'
+ AND e.actor_id=t.assignee_id AND e.data->>'epoch'=t.assignment_epoch::text)`;
 const delegationFields=`creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL AS analyst,
  EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status<>'canceled') AS "hasChild",
  EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status='canceled') AS "hasCanceledChild",
- canceled.reason AS "cancellationReason",cl.reason AS clarification`;
+ canceled.reason AS "cancellationReason",cl.reason AS clarification,${takenWork} AS taken`;
 const delegationJoins=`LEFT JOIN task_delegation_clarifications cl ON cl.task_id=t.id AND cl.resolved_at IS NULL
  LEFT JOIN LATERAL (SELECT e.data->>'reason' AS reason FROM tasks c JOIN task_events e ON e.task_id=c.id AND e.kind='task_canceled'
   WHERE c.delegated_from_id=t.id AND c.status='canceled' AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
@@ -48,12 +50,13 @@ export async function delegationIntake(actor:User){
   WHERE t.status='active' AND creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL
   AND (t.assignee_id=$1 OR EXISTS(SELECT 1 FROM org_substitutions s WHERE s.manager_id=t.assignee_id
    AND s.deputy_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now()))
+  AND NOT ${takenWork}
   AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.delegated_from_id=t.id AND c.status<>'canceled')
   ORDER BY t.created_at,t.id`,[actor.id]);
  const entries=[];
  for(const task of rows){
   if(!await actingManager(actor,task))continue;
-  entries.push({...compact(task),reason:delegationReason(task),clarification:task.clarification,canDelegate:!task.clarification});
+  entries.push({...compact(task),reason:delegationReason(task),clarification:task.clarification,canDelegate:!task.clarification,canTake:!task.clarification&&task.assignee_id===actor.id,version:task.version});
  }
  return entries;
 }
@@ -146,7 +149,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
   if(task.selfCreated)metrics.push('selfCreated');
   addMetrics(task,metrics);
  }
- const delegationItems=visible.filter(task=>task.analyst&&!task.hasChild).map(task=>{
+ const delegationItems=visible.filter(task=>task.analyst&&!task.hasChild&&!task.taken).map(task=>{
   const lead=branchApprovalLead(task.branch_id,users.rows,bindings);
   const reason=delegationReason(task,!lead?'Рукфил не назначен':lead.id!==task.assignee_id?'Назначена не рукфилу':'Ждёт делегирования');
   return {...compact(task),reason,clarification:task.clarification};

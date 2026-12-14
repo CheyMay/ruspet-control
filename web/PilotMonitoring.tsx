@@ -1,3 +1,4 @@
+import {TeamPlanFact} from './DailyPlanFact.js';
 import {BitrixExchangeQueue,exchangeLabels,type ExchangeQueue} from './BitrixExchangeQueue.js';
 import {useEffect,useState} from 'react';
 import type {PilotMonitoringData} from '../server/pilot-monitoring.js';
@@ -96,6 +97,7 @@ export function PilotMonitoring({open,refreshKey,canManageExchange}:{open:(id:st
      {task.deadline&&<small> · Крайний срок {stamp(task.deadline)}</small>}
     </li>)}</ul>
    </section>}
+   <TeamPlanFact people={data.managers.filter(person=>!branch||branch===person.branch)} open={open} refreshKey={data.checkedAt}/>
    <h3>Делегирование задач аналитиков</h3>
    <div className="pilot-monitor-table" role="region" aria-label="Делегирование задач аналитиков" tabIndex={0}><table><thead><tr>
     {['Филиал','Рукфил','Без поручения','Самая ранняя без поручения','Последнее делегирование'].map(label=><th key={label} scope="col">{label}</th>)}

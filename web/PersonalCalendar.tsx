@@ -1,3 +1,4 @@
+import {DailyPlanFact} from './DailyPlanFact.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState} from 'react';
 import {CalendarDays,ChevronLeft,ChevronRight} from 'lucide-react';
@@ -205,6 +206,9 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
      <time>{moscowClock(task.deadline!).slice(11)}</time><div>{taskLink(task)}
      {task.status==='review'&&<small>Ждёт приёмки</small>}</div>
     </li>)}</ul>
+    {data&&day<=today&&<><h4>План–факт</h4>
+     <DailyPlanFact day={day} refreshKey={refreshKey+':'+attempt} open={open}/>
+    </>}
     {data?.canLogWork&&day<=today&&<WorkLog key={day} day={day} work={data.work.find(w=>w.date===day)} saved={entry=>{
      setLoaded(previous=>previous?.month===month?{month,data:{...previous.data,work:[...previous.data.work.filter(w=>w.date!==entry.date),entry]}}:previous);
     }}/>}

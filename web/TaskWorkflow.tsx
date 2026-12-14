@@ -1,3 +1,4 @@
+import type {TaskChecklistItem} from '../shared/types.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import {TaskId} from './TaskId.js';
 import {taskNumber} from '../shared/task-number.js';
@@ -163,21 +164,21 @@ function readDraft(key:string):Partial<TaskDraft>{
 function storeDraft(key:string,value?:TaskDraft){
  try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);}catch{}
 }
-export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,close,showPlanning,onConditional,companyId:initialCompany,canLink,availableTasks}:{
+export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,onConditional,companyId:initialCompany,canLink,availableTasks}:{
  task:Task|null;showPlanning:boolean;users:User[];user:User;busy:boolean;save:Act;close:()=>void;
- copyOf?:Task;parent?:Task;
+ copyOf?:Task;parent?:Task;step?:TaskChecklistItem;
  saveError?:string;
  onConditional?:(draft:import('./WorkDesign.js').ProcessDraft)=>void;
  companyId?:string|null;canLink:boolean;availableTasks:Task[];
 }){
  const initial=task??copyOf;
- const draftKey='ruspet-task-draft:'+user.id+':'+(task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(parent?.id??initialCompany??''));
+ const draftKey='ruspet-task-draft:'+user.id+':'+(task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??initialCompany??''));
  const [draft]=useState(()=>readDraft(draftKey));
  const [copyRequestId]=useState(()=>copyOf?crypto.randomUUID():undefined);
  const [error,setError]=useState(''),[assignees,setAssignees]=useState<User[]|null>(null),[assigneeRetry,setAssigneeRetry]=useState(0);
- const [title,setTitle]=useState(draft.title??initial?.title??''),[description,setDescription]=useState(draft.description??initial?.description??'');
- const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):''));
- const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??localDate(copyOf?.deadline));
+ const [title,setTitle]=useState(draft.title??initial?.title??step?.title??''),[description,setDescription]=useState(draft.description??initial?.description??'');
+ const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):step&&parent?String(taskPrice(parent)??''):''));
+ const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??(step?.dueDay?[step.dueDay+'T18:00',localDate(parent?.deadline)||'9999'].sort()[0]:localDate(step?parent?.deadline:copyOf?.deadline)));
  const [branch,setBranch]=useState(draft.branch??(initial&&initial.branch_id!==unassignedBranch?initial.branch_id:''));
  const [companyId,setCompanyId]=useState(()=>{
   if(draft.companyId!==undefined&&(!parent||draft.extra?.companyChosen||draft.companyId!==parent.company_id))return draft.companyId;
@@ -186,7 +187,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
  const [companySaving,setCompanySaving]=useState(false);
  const [important,setImportant]=useState(draft.important===undefined?initial?.important??null:draft.important);
  const [risk,setRisk]=useState(draft.risk===undefined?initial?.customer_risk??null:draft.risk);
- const [mode,setMode]=useState(draft.mode==='conditional'&&!onConditional?'once':draft.mode??'once'),[fields,setFields]=useState(draft.fields??initial?.custom_fields??[]);
+ const [mode,setMode]=useState(step?'once':draft.mode==='conditional'&&!onConditional?'once':draft.mode??'once'),[fields,setFields]=useState(draft.fields??initial?.custom_fields??[]);
  const [schedule,setSchedule]=useState(draft.schedule??{});
  const [extra,setExtra]=useState(draft.extra??{});
  const [edited,setEdited]=useState(false),[voice,setVoice]=useState(false),[voiceHint,setVoiceHint]=useState(''),[voiceTranscript,setVoiceTranscript]=useState('');
@@ -250,7 +251,8 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    ...(canLink?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
-   parentId:(extra.parentId??parent?.id??initial?.parent_id) || null,
+   parentId:(step?parent?.id:extra.parentId??parent?.id??initial?.parent_id) || null,
+   ...(step?{checklistItemId:step.id}:{}),
    ...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),
    ...(!task&&mode==='once'&&extra.companyEpicId?{companyEpicId:extra.companyEpicId}:{}),
    ...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
@@ -265,7 +267,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   <div className="task-compose-body">
   {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
-  {!initial&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
+  {!initial&&!step&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
    {([{id:'once',label:'Разовая'},{id:'repeat',label:'По расписанию'},
     ...(onConditional?[{id:'conditional',label:'По условию'}]:[])]).map(item=><label key={item.id}>
     <input type="radio" name="createMode" value={item.id} checked={mode===item.id} onChange={()=>setMode(item.id)}/>
@@ -300,7 +302,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
    {task?<div className="compose-deadline"><label>Крайний срок · МСК<input type="datetime-local" readOnly value={localDate(task.deadline)}/></label>
     <small className="muted">Перенос через согласование</small></div>:
     mode==='once'?<div className="compose-deadline">
-     <label>Крайний срок · МСК<input type="datetime-local" name="deadline" value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
+     <label>Крайний срок · МСК<input type="datetime-local" name="deadline" max={step?localDate(parent?.deadline)||undefined:undefined} value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
      <div className="compose-deadline-shortcuts" aria-label="Быстрые сроки">{[[0,'Сегодня'],[1,'Завтра'],[7,'Через неделю']].map(([days,label])=>
       <button className="text-button" key={days} type="button" title="В 18:00 МСК" disabled={new Date(deadlineShortcut(Number(days))+':00+03:00')<=new Date()}
        onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days)));}}>{label} · 18:00</button>)}</div>
@@ -336,7 +338,7 @@ export function TaskEditor({task,copyOf,parent,users,user,busy,save,saveError,cl
   </div>}
   <div className="editor-grid compose-links">
    {canLink&&<CompanyPicker value={companyId} allowRegistry disabled={busy} onSaving={setCompanySaving} onChange={value=>{setEdited(true);setCompanyId(value);setExtra(current=>({...current,companyChosen:'true'}));}}/>}
-   {mode!=='conditional'&&<ParentTaskPicker tasks={taskLinks} taskId={task?.id} value={extra.parentId??parent?.id??initial?.parent_id??''}
+   {!step&&mode!=='conditional'&&<ParentTaskPicker tasks={taskLinks} taskId={task?.id} value={extra.parentId??parent?.id??initial?.parent_id??''}
     onChange={id=>{setEdited(true);setExtra(current=>({...current,parentId:id}));}}/>}
   </div>
   {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}

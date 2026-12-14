@@ -21,7 +21,8 @@ const ownPlan=(p:PlanRow):TaskPersonalPlan=>({epoch:p.assignment_epoch,revision:
 const planDayInput=z.iso.date().refine(day=>day.startsWith('20'),'Укажите день в пределах текущего века.');
 export const taskPlanInput=z.object({epoch:z.number().int().positive(),revision:z.number().int().nonnegative(),
  plannedDay:planDayInput.optional(),plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean(),deferral:z.object({reason:z.string().trim().min(5).max(500),reviewOn:z.iso.date()}).optional()});
-export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(100)).min(1).max(30),plannedDay:planDayInput,reschedule:z.boolean().optional()});
+export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(100)).min(1).max(30),plannedDay:planDayInput,reschedule:z.boolean().optional(),
+ missedIds:z.array(z.string().trim().min(1).max(100)).max(30).optional()});
 export const staffWorkInput=z.object({minutes:z.number().int().min(0).max(1440).nullable(),
  note:z.string().trim().max(2000),revision:z.number().int().nonnegative()});
 
@@ -161,7 +162,7 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
   await event(db,id,approvedBy??user.id,input.accept?'assignment_accepted':'personal_plan_changed',
    approvedBy?'Сохранён день работы из согласованного запроса':
     input.accept?(plannedDay?'Исполнитель ознакомился с задачей и выбрал день работы':'Исполнитель ознакомился без плана'):'Исполнитель изменил день работы',
-   {before:{plannedDay:current.plannedDay},after:{plannedDay,planReason,reviewOn},...(approvedBy?{origin:'approved_deadline',assigneeId:task.assignee_id}:{})});
+   {before:{plannedDay:current.plannedDay},after:{plannedDay,planReason,reviewOn},assigneeId:task.assignee_id,...(approvedBy?{origin:'approved_deadline'}:{})});
   return ownPlan(row);
  }
  return connection?save(connection):transaction(save);
@@ -218,7 +219,8 @@ export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput
   try{
    const plan=await taskPersonalPlan(user,task);
    assert(plan,403,'План задачи доступен исполнителю.');
-   assert(input.reschedule||!plan.plannedDay,409,'Для задачи уже есть план. Измените его в карточке.');
+   const missed=!!plan.plannedDay&&plan.plannedDay<businessDay(new Date())&&input.missedIds?.includes(task.id);
+   assert(input.reschedule||missed||!plan.plannedDay,409,'Для задачи уже есть план. Измените его в карточке.');
    const saved=await saveTaskPlan(user,task.id,{epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,plannedDay:input.plannedDay});
    results.push({id:task.id,plannedDay:saved.plannedDay});
   }catch(error){

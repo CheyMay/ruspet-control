@@ -421,3 +421,92 @@ test('delegated dates stay within the main deadline and a proposed day awaits th
  await assert.rejects(service.requestApproval(director,id,{type:'deadline',reason:'Запрос новой даты на проверке',
   proposedDeadline:day(2)+'T18:00:00+03:00',expectedVersion:1}),/сроки открытых поручений/);
 });
+
+test('delegating several pieces preserves the original and a rejected batch creates no orphan tasks',async()=>{
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const make=()=>workflow.createTask(director,{...input(lead.id),deadline});
+ const {id}=await make();
+ await assert.rejects(workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[
+  {assigneeId:worker.id,title:'Проверить цену'},{assigneeId:director.id,title:'Недоступный сотрудник'},
+ ]}),/доступного списка/);
+ assert.equal((await workflow.delegationLinks(lead,id)).copies.length,0);
+
+ const same=await workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[{assigneeId:lead.id},{assigneeId:worker.id}]});
+ assert.equal(same.tasks.length,2);
+ for(const child of same.tasks)assert.equal((await task(child.id)).title,(await task(id)).title);
+
+ const split=await workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[
+  {assigneeId:worker.id,title:'Проверить цену',instruction:'Сравнить два предложения'},
+  {assigneeId:worker.id,title:'Сверить остатки'},
+  {assigneeId:lead.id,title:'Проверить итог'},
+ ]});
+ assert.equal(split.tasks.length,3);
+ assert.deepEqual((await Promise.all(split.tasks.map(child=>task(child.id)))).map(child=>child.delegation_part),
+  ['Проверить цену','Сверить остатки','Проверить итог']);
+ assert.match((await task(split.tasks[0].id)).description,/Сравнить два предложения/);
+ assert.equal((await task(id)).assignee_id,lead.id);
+ await assert.rejects(workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[{assigneeId:worker.id,title:'сверить остатки'}]}),/уже есть такое поручение/);
+
+ const self=await make();
+ const {delegationIntake}=await import('../server/pilot-monitoring.js');
+ assert.ok((await delegationIntake(lead)).some(row=>row.id===self.id));
+ await workflow.takeDelegation(lead,self.id,1);
+ assert.ok(!(await delegationIntake(lead)).some(row=>row.id===self.id));
+ assert.equal((await workflow.delegationLinks(lead,self.id)).taken,true);
+ assert.equal((await task(self.id)).status,'active');
+});
+
+test('a set of steps is inserted together and a linked step can only generate one active child',async()=>{
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const {id}=await workflow.createTask(director,{...input(lead.id),deadline});
+ const checklist=await import('../server/task-checklist.js');
+ const today=businessDay(new Date());
+ await assert.rejects(checklist.addChecklistItems(lead,id,[{title:'Проверить',dueDay:today},{title:'Далеко',dueDay:'2099-12-30'}]),/крайнего срока/);
+ assert.equal((await service.detail(lead,id)).checklist.items.length,0);
+ const [first,second]=await checklist.addChecklistItems(lead,id,[{title:'Собрать данные',dueDay:today},{title:'Сверить итог',dueDay:today}]);
+ const child=await workflow.createTask(lead,{...input(lead.id),parentId:id,deadline,checklistItemId:first.id});
+ const {tasks:[part]}=await workflow.delegateTasks(lead,id,{expectedVersion:1,
+  parts:[{assigneeId:worker.id,title:second.title,checklistItemId:second.id}]});
+ assert.deepEqual((await service.detail(lead,id)).checklist.items.map(item=>item.action?.id),[child.id,part.id]);
+ await assert.rejects(workflow.createTask(lead,{...input(lead.id),parentId:id,deadline,checklistItemId:first.id}),/уже закрыт или к нему привязана задача/);
+ assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM tasks WHERE parent_id=$1",[id])).rows[0].n,1);
+});
+
+test('daily plan and outcomes retain moves and separate completed work outside the plan',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const {dailyPlanFact}=await import('../server/daily-plan-fact.js');
+ const today=businessDay(new Date()),tomorrow=businessDay(new Date(Date.now()+86400000));
+ const deadline=new Date(Date.now()+3*86400000).toISOString();
+ const make=()=>workflow.createTask(worker,{...input(worker.id),title:'РЗМ* Дневная работа',deadline});
+ const setDay=async(id:string,day:string)=>{
+  const current=(await calendar.taskPersonalPlan(worker,await task(id)))!;
+  await calendar.saveTaskPlan(worker,id,{accept:current.needsAcceptance,epoch:current.epoch,revision:current.revision,plannedDay:day});
+ };
+ const moved=await make(),planned=await make(),outside=await make();
+ await setDay(moved.id,today);await setDay(moved.id,tomorrow);
+ await setDay(planned.id,today);
+ await workflow.reviewTask(worker,planned.id,'complete','Готовый результат',1);
+ await workflow.reviewTask(worker,outside.id,'complete','Готовый результат',1);
+ const result=(await dailyPlanFact(admin,today,worker.id)).tasks;
+ const row=(id:string)=>result.find(item=>item.id===id)!;
+ assert.equal(row(moved.id).outcome,'moved');assert.equal(row(moved.id).nextDay,tomorrow);
+ assert.equal(row(planned.id).outcome,'completed');assert.equal(row(planned.id).planned,true);
+ assert.equal(row(outside.id).outcome,'completed');assert.equal(row(outside.id).planned,false);
+ await assert.rejects(dailyPlanFact(other,today,worker.id),/доступен руководителю/);
+});
+
+test('mixed quick bulk planning reschedules only explicitly selected missed plans',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const midnight=(offset:number)=>businessDay(new Date(Date.now()+offset*86400000));
+ const prepare=async()=>{
+  const {id}=await workflow.createTask(worker,{...input(worker.id),title:'РЗМ* Проверить выборку',
+   deadline:new Date(Date.now()+4*86400000).toISOString()});
+  return id;
+ };
+ const missed=await prepare(),otherTask=await prepare(),free=await prepare();
+ await db.pool.query(`INSERT INTO personal_task_plans(task_id,assignment_epoch,user_id,planned_at,revision)
+  VALUES($1,1,$3,$4,1),($2,1,$3,$5,1)`,[missed,otherTask,worker.id,midnight(-1)+'T00:00:00+03:00',midnight(1)+'T00:00:00+03:00']);
+ const result=await calendar.bulkPlanTasks(worker,{ids:[missed,otherTask,free],plannedDay:midnight(0),missedIds:[missed]});
+ assert.equal(result.filter(row=>!row.error).length,2);
+ assert.match(result.find(row=>row.id===otherTask)?.error??'',/уже есть план/);
+});

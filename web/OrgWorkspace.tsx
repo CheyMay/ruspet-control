@@ -71,6 +71,7 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
 const filters={all:'Все',overdue:'Просрочены',today:'Срок сегодня',review:'Ждёт приёмки',completed:'Завершены'} as const;
 export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>void;delegate:(id:string)=>void;refreshKey?:string|null}){
  const [intake,setIntake]=useState<DelegationIntake|null>(null),[intakeView,setIntakeView]=useState(false);
+ const [taking,setTaking]=useState<string|null>(null),[takenNotice,setTakenNotice]=useState('');
  const [entries,setEntries]=useState<Entry[]|null>(null),[error,setError]=useState(''),[filter,setFilter]=useState<keyof typeof filters>('all'),[query,setQuery]=useState(''),[reload,setReload]=useState(0);
  useEffect(()=>{
   let active=true;
@@ -88,17 +89,30 @@ export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>vo
   return entry.status===key;
  };
  const waiting=intake?.filter(row=>[row.title,row.number,row.reason].some(text=>text.toLowerCase().includes(query.trim().toLowerCase())));
+ async function take(row:DelegationIntake[number]){
+  setTaking(row.id);setError('');setTakenNotice('');
+  try{
+   await api('/tasks/'+encodeURIComponent(row.id)+'/delegation/take','POST',{expectedVersion:row.version});
+   setIntake(value=>value?.filter(item=>item.id!==row.id)??null);
+   setTakenNotice('Задача в работе у вас · '+row.number+'.');setReload(n=>n+1);
+  }catch(e){setError(errorText(e));}
+  finally{setTaking(null);}
+ }
  const visible=entries?.filter(row=>matches(row,filter)&&[row.title,row.assignee,row.id,row.sourceTitle].some(text=>text?.toLowerCase().includes(query.trim().toLowerCase())));
  return <section className="panel automation-settings"><h2>Мои поручения</h2><p className="muted">Ваши поручения и поручения руководителей, которых вы сейчас замещаете.</p>
   <div className="tabs"><button className={intakeView?'selected':''} type="button" onClick={()=>setIntakeView(true)}>На разборе<span>{intake?.length??'—'}</span></button>{Object.entries(filters).map(([id,label])=><button className={!intakeView&&id===filter?'selected':''} key={id} onClick={()=>{setFilter(id as keyof typeof filters);setIntakeView(false);}}>{label}<span>{entries?.filter(row=>matches(row,id as keyof typeof filters)).length??'—'}</span></button>)}</div>
   <div className="filters"><input aria-label="Поиск поручения" placeholder="Задача, номер или исполнитель" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
+  {takenNotice&&<p role="status">{takenNotice}</p>}
   {!entries&&!error&&<p>Загружаем поручения…</p>}
   {intakeView&&waiting?.length===0&&<p>Задач для делегирования в этой выборке нет.</p>}
   {intakeView&&!!waiting?.length&&<div className="table-scroll"><table><thead><tr><th>Задача аналитика</th><th>Крайний срок</th><th>Состояние</th><th>Действие</th></tr></thead><tbody>
    {waiting.map(row=><tr key={row.id}><td><TaskId number={row.number}/> · <button className="text-button" onClick={()=>open(row.id)}>{row.title}</button></td>
     <td>{moscowTimestamp(row.deadline)}</td><td>{row.reason}{row.clarification&&<p>{row.clarification}</p>}</td>
-    <td>{row.canDelegate&&<button className="button secondary" onClick={()=>delegate(row.id)}>Делегировать</button>}</td></tr>)}
+    <td><div className="calendar-actions">
+     {row.canDelegate&&<button className="button secondary" disabled={!!taking} onClick={()=>delegate(row.id)}>Делегировать</button>}
+     {row.canTake&&<button className="text-button" disabled={!!taking} onClick={()=>void take(row)}>Беру в работу сам</button>}
+    </div></td></tr>)}
   </tbody></table></div>}
   {!intakeView&&visible?.length===0&&<p>В этой выборке пока нет поручений.</p>}
   {!intakeView&&!!visible?.length&&<div className="table-scroll"><table><thead><tr><th>Поручение</th><th>Исполнитель</th><th>Крайний срок</th><th>Состояние</th><th>Исходная задача</th></tr></thead><tbody>

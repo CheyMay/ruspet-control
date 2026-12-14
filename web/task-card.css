@@ -324,3 +324,14 @@
 }
 .task-reviewer-list select { max-width: 100%; }
 .task-reviewer-list li { margin-bottom: .35rem; }
+
+.delegation-backdrop .task-editor { max-height:calc(100dvh - 24px); overflow:auto; }
+.delegation-editor,.delegation-fields,.delegation-part { display:grid; gap:10px; min-width:0; }
+.delegation-editor { padding:0; border:0; margin:0; }
+.delegation-people,.delegation-part { border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+.delegation-people { display:grid; gap:5px 12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));
+ max-height:180px; overflow:auto; }
+.delegation-people label { display:flex; gap:7px; align-items:center; min-width:0; overflow-wrap:anywhere; }
+.delegation-people input { width:auto; flex:none; }
+.delegation-editor .drawer-actions { margin-top:4px; }
+.checklist-split { display:grid; gap:8px; margin-block:12px; }
