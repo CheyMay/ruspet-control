@@ -4,6 +4,7 @@ import {ProcessGraphEditor,seedGraph,seedMonitor} from './ProcessGraph.js';
 import {graphErrors,type ProcessGraph,type Trace} from '../shared/process-graph.js';
 import {RegistryLookup} from './Crm.js';
 import {CompanyWork} from './CompanyWork.js';
+import type {ClientDealRef} from '../shared/client-deals.js';
 import {DialogueImports} from './DialogueImports.js';
 import {CompanyPicker} from './TaskComposeTools.js';
 import {Fragment,useEffect,useState,type FormEvent} from 'react';
@@ -21,7 +22,7 @@ type Company={manager_id:string|null;manager_source:'manual'|'bitrix'|null;bitri
 export const canUseOkb=(user:User)=>['admin','director','sales_head'].includes(user.role);
 const errorText=(error:unknown)=>error instanceof Error?error.message:'Не удалось выполнить запрос.';
 
-export function Okb({initialId,users,user,openTask,createTask}:{initialId:string|null;users:User[];user:User;openTask:(id:string)=>void;createTask:(companyId:string)=>void}){
+export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{initialId:string|null;initialDealId?:string|null;users:User[];user:User;openTask:(id:string)=>void;createTask:(companyId:string,deal?:ClientDealRef)=>void}){
  const [rows,setRows]=useState<Company[]|null>(null),[query,setQuery]=useState(''),[reload,setReload]=useState(0);
  const [scope,setScope]=useState<'mine'|'unassigned'|'accessible'>(user.role==='employee'?'mine':'accessible');
  const own=scope==='mine';
@@ -69,7 +70,10 @@ export function Okb({initialId,users,user,openTask,createTask}:{initialId:string
     void api<Company>('/okb/companies/'+id).then(setEditor).catch(error=>setError(errorText(error)));}}/>}
   </section>
   {editor&&<div className="modal-backdrop"><div className="modal task-editor" role="dialog" aria-modal="true" aria-label="Карточка компании"><form key={company?.id||'new'} className="work-design-form" onSubmit={save}>
-   <div className="panel-heading"><h2>{company?'Карточка компании':'Новая компания'}</h2><button className="text-button" type="button" disabled={busy} onClick={()=>setEditor(null)}>Закрыть</button></div>
+   <div className="panel-heading"><h2>{company?'Карточка компании':'Новая компания'}</h2><div className="client-deal-actions">
+    {company&&<button className="text-button" type="button" onClick={()=>document.getElementById('client-deals')?.scrollIntoView({block:'start'})}>К сделкам и задачам</button>}
+    <button className="text-button" type="button" disabled={busy} onClick={()=>setEditor(null)}>Закрыть</button>
+   </div></div>
    {error&&<p className="alert error" role="alert">{error}</p>}
    {editable&&<RegistryLookup currentId={company?.id} apply={setRegistry} open={id=>{if(id===company?.id)return;void api<Company>('/okb/companies/'+id).then(row=>{setRegistry(null);setEditor(row);}).catch(e=>setError(e.message));}}/>}
    <Fragment key={[registry?.taxId,registry?.kpp,registry?.name].join(':')}>
@@ -88,8 +92,8 @@ export function Okb({initialId,users,user,openTask,createTask}:{initialId:string
    {company?.notes&&<label>Примечание из прежней карточки<textarea name="notes" maxLength={4000} defaultValue={company.notes} readOnly={!editable}/></label>}<input type="hidden" name="notes" value=""/>
    {editable&&<button className="button primary" disabled={busy}>Сохранить компанию</button>}
   </form>
-  {company&&<CompanyWork key={company.id} id={company.id} user={user} users={users}
-    openTask={id=>{setEditor(null);openTask(id);}} createTask={()=>{setEditor(null);createTask(company.id);}}
+  {company&&<CompanyWork key={company.id+':'+(company.id===initialId?initialDealId??'':'')} id={company.id} initialDealId={company.id===initialId?initialDealId:null} user={user} users={users}
+    openTask={id=>{setEditor(null);openTask(id);}} createTask={deal=>{setEditor(null);createTask(company.id,deal);}}
     onContact={()=>{setReload(n=>n+1);void api<Company>('/okb/companies/'+company.id).then(row=>setEditor(current=>current&&current!=='new'&&current.id===row.id?row:current)).catch(()=>{});}}/>}
   </div></div>}
  </>;

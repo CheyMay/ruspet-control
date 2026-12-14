@@ -22,7 +22,7 @@ export function sameState(a:ActionState,b:ActionState){
   task:{...task,result_required:task.result_required??true,bitrix_task_control:task.bitrix_task_control??null,
    bitrix_result_required:(task as Task&{bitrix_result_required?:boolean|null}).bitrix_result_required??null,
    result_requirement_override:task.result_requirement_override??null,completion_reviewer_id:task.completion_reviewer_id??null,
-   critical:task.critical??false,assignment_epoch:task.assignment_epoch??1,custom_fields:task.custom_fields??[],company_id:task.company_id??null,delegated_from_id:task.delegated_from_id??null}});
+   critical:task.critical??false,assignment_epoch:task.assignment_epoch??1,custom_fields:task.custom_fields??[],company_id:task.company_id??null,client_deal_id:task.client_deal_id??null,delegated_from_id:task.delegated_from_id??null}});
  return isDeepStrictEqual(stable(a),stable(b));
 }
 export async function spawnedTasks(db:Db,eventIds:string[]){

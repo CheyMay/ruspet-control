@@ -1,19 +1,39 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {pool} from './db.js';
-import {assert,globalAccess} from './domain.js';
+import {assert,canRequest,globalAccess} from './domain.js';
 import {getCompany} from './okb.js';
 import {customFieldsInput,taskInput} from './task-input.js';
 import {visibleTasksForCompany} from './service.js';
+import {listClientDeals,mayManageClientDeals} from './client-deals.js';
+import {taskNumber} from '../shared/task-number.js';
+import type {ClientDeal,ClientWork} from '../shared/client-deals.js';
 import type {User} from '../shared/types.js';
 
-export async function companyWork(actor:User,id:string){
- await getCompany(actor,id);
- const tasks=await visibleTasksForCompany(actor,id);
- const history=(await pool.query(`SELECT id,task_id,actor_id,message,created_at FROM task_events WHERE task_id=ANY($1)
+export const companyWorkQuery=z.object({deal:z.union([z.literal('free'),z.uuid()]).optional(),
+ q:z.string().trim().max(250).optional(),page:z.coerce.number().int().nonnegative().max(10000).default(0)});
+export async function companyWork(actor:User,id:string,filter:z.infer<typeof companyWorkQuery>={page:0}):Promise<ClientWork>{
+ const company=await getCompany(actor,id);
+ const [tasks,deals,canManageDeals]=await Promise.all([
+  visibleTasksForCompany(actor,id),listClientDeals(pool,id),mayManageClientDeals(actor,company)
+ ]);
+ const byDeal=new Map<string,ClientDeal>(deals.map(deal=>[deal.id,{...deal,active:0,review:0,completed:0,canceled:0}]));
+ if(filter.deal&&filter.deal!=='free')assert(byDeal.has(filter.deal),404,'Сделка недоступна.');
+ const q=filter.q?.toLocaleLowerCase('ru').replace(/^#/,'');
+ const selected=[];
+ for(const task of tasks){
+  const deal=task.client_deal_id&&byDeal.get(task.client_deal_id)||null;
+  if(deal)deal[task.status]++;
+  const dealId=deal?.id??null;
+  if(filter.deal&&(filter.deal==='free'?!!dealId:dealId!==filter.deal))continue;
+  if(q&&!task.title.toLocaleLowerCase('ru').includes(q)&&!taskNumber(task).toLocaleLowerCase('ru').includes(q))continue;
+  const {id,bitrix_id,local_number,title,assignee_id,status,deadline}=task;
+  selected.push({id,bitrix_id,local_number,title,assignee_id,status,deadline,dealId,canLink:canManageDeals&&canRequest(actor,task)});
+ }
+ const history=selected.length&&filter.deal!=='free'?(await pool.query(`SELECT id,task_id,actor_id,message,created_at FROM task_events WHERE task_id=ANY($1)
   AND NOT EXISTS(SELECT 1 FROM event_retractions WHERE event_id=task_events.id)
-  ORDER BY created_at DESC,id DESC LIMIT 25`,[tasks.map(t=>t.id)])).rows;
- return {tasks:tasks.slice(0,50).map(t=>({id:t.id,bitrix_id:t.bitrix_id,title:t.title,assignee_id:t.assignee_id,status:t.status,deadline:t.deadline})),total:tasks.length,history};
+  ORDER BY created_at DESC,id DESC LIMIT 25`,[selected.map(task=>task.id)])).rows:[];
+ return {tasks:selected.slice(filter.page*50,(filter.page+1)*50),total:selected.length,history,canManageDeals,deals:[...byDeal.values()]};
 }
 const templateInput=z.object({name:z.string().trim().min(2).max(100),shared:z.boolean(),content:z.object({
  title:taskInput.shape.title,description:taskInput.shape.description,price:taskInput.shape.price,

@@ -399,3 +399,66 @@ test('DaData fills a focused set of registry fields and keeps its key on the ser
   assert.equal(restricted.data[0].existingId,null);
  }finally{globalThis.fetch=fetchBefore;delete process.env.DADATA_API_KEY;}
 });
+
+test('client deals group local and Bitrix tasks without changing deadlines, versions or access',async()=>{
+ const c=await company(),other=await company(ivan.id);
+ await okb.okbPool().query("UPDATE companies SET bitrix_portal='fixture.bitrix24.ru',bitrix_id=7281 WHERE id=$1",[c.id]);
+ const local=await source(c.id),imported=await source(),overridden=await source(other.id);
+ await db.pool.query(`INSERT INTO bitrix_task_snapshots(external_id,snapshot,raw) VALUES
+  (7381,'{}','{"uf_crm_task":"CO_7281"}'),(7382,'{}','{"UF_CRM_TASK":["CO_7281","CO_7281"]}'),
+  (7383,'{}','{"ufCrmTask":["CO_7281"]}')`);
+ await db.pool.query("INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version) VALUES($1,7381,'{}',1),($2,7382,'{}',1),($3,7383,'{}',1)",[imported,local,overridden]);
+ const path='/okb/companies/'+c.id,body={name:'Подготовка предложения',note:'Действия по запросу клиента'};
+ assert.equal((await request(ivan,path+'/deals',body)).status,404);
+ const work=await request(director,path+'/work');
+ assert.equal(work.status,200);
+ assert.deepEqual(work.data.tasks.map((task:Task)=>task.id).sort(),[local,imported].sort());
+ assert.equal((await request(director,path+'/work?q=%237381')).data.tasks[0].id,imported);
+ const ownWork=await request(anna,path+'/work');
+ assert.equal(ownWork.data.canManageDeals,true);assert.equal(ownWork.data.total,0);
+
+ const result=await request(anna,path+'/deals',body);
+ assert.equal(result.status,201);
+ const deal=result.data.id,dealPath=path+'/deals/'+deal,taskPath=dealPath+'/tasks';
+ assert.equal((await request(anna,taskPath,{action:'add',ids:[local]},'PUT')).status,404);
+ assert.equal((await request(director,taskPath,{action:'add',ids:[local,overridden]},'PUT')).status,409);
+ assert.equal((await row(local)).client_deal_id,null);
+
+ const before=await row(imported);
+ assert.deepEqual((await request(director,taskPath,{action:'add',ids:[imported,local]},'PUT')).data,{count:2});
+ assert.deepEqual((await request(director,taskPath,{action:'add',ids:[imported]},'PUT')).data,{count:0});
+ const after=await row(imported);
+ assert.equal(after.client_deal_id,deal);assert.equal(after.company_id,null);
+ assert.equal(after.status,before.status);assert.equal(after.version,before.version);assert.equal(after.deadline,before.deadline);
+ assert.equal((await request(director,'/tasks/'+imported)).data.clientDeal.id,deal);
+ const filtered=await request(director,path+'/work?deal='+deal);
+ assert.equal(filtered.data.total,2);assert.equal(filtered.data.deals[0].active,2);
+ assert.equal((await request(director,path+'/work?deal=free')).data.total,0);
+
+ const another=(await request(director,path+'/deals',{name:'Другое предложение'})).data.id;
+ assert.equal((await request(director,path+'/deals/'+another+'/tasks',{action:'add',ids:[local]},'PUT')).status,409);
+ assert.equal((await request(director,'/tasks',{...input(lead.id,other.id),clientDealId:deal})).status,400);
+ const created=await request(director,'/tasks',{...input(lead.id),clientDealId:deal});
+ assert.equal(created.status,201);
+ assert.equal((await row(created.data.id)).company_id,c.id);
+ assert.equal((await row(created.data.id)).client_deal_id,deal);
+ const archived=await request(director,dealPath,{...body,revision:result.data.revision,archived:true},'PUT');
+ assert.equal(archived.status,200);assert(archived.data.archivedAt);
+ assert.equal((await request(director,path+'/work?deal='+deal)).data.total,3);
+ assert.equal((await request(director,'/tasks',{...input(lead.id,c.id),clientDealId:deal})).status,409);
+ assert.equal((await request(director,taskPath,{action:'remove',ids:[imported]},'PUT')).status,409);
+ assert.equal((await request(director,dealPath,{...body,revision:result.data.revision,archived:false},'PUT')).status,409);
+ assert.equal((await request(director,dealPath,{...body,revision:archived.data.revision,archived:false},'PUT')).status,200);
+
+ assert.equal((await request(director,taskPath,{action:'remove',ids:[imported]},'PUT')).data.count,1);
+ assert.equal((await request(director,'/tasks/'+imported)).data.clientDeal,null);
+ assert.equal((await request(director,path+'/work?deal=free')).data.tasks[0].id,imported);
+ assert.equal((await request(director,path+'/work?deal='+deal+'&page=1')).data.tasks.length,0);
+
+ const previous=await row(local);
+ const moved=await request(director,'/tasks/'+local,{...input(lead.id,other.id),expectedVersion:previous.version,reason:'Уточнили связь с клиентом'},'PUT');
+ assert.equal(moved.status,200);assert.equal((await row(local)).client_deal_id,null);
+ const undo=await request(director,'/undo/last?taskId='+local);
+ assert.equal((await request(director,'/undo',{id:undo.data.id,confirmed:true})).status,200);
+ assert.equal((await row(local)).client_deal_id,deal);
+});

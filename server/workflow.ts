@@ -1,3 +1,4 @@
+import {dealForNewTask,retainedClientDeal} from './client-deals.js';
 import {taskCode} from '../shared/queues.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {taskNumber} from '../shared/task-number.js';
@@ -80,13 +81,14 @@ export async function classifyTaskBranch(actor:User,id:string,branchId:string,ve
   return {id};
  });
 }
-export async function createTask(u:User,input:TaskInput&{checklistItemId?:string}){
+export async function createTask(u:User,input:TaskInput&{checklistItemId?:string;clientDealId?:string}){
  return transaction(async db=>{
   if(input.checklistItemId){
    assert(input.parentId,400,'Для шага выберите исходную задачу.');
    await lockDelegationChain(db,input.parentId);
   }
-  const created=await insertTask(db,u,input);
+  const deal=input.clientDealId?await dealForNewTask(u,input.clientDealId,input.companyId,db):null;
+  const created=await insertTask(db,u,deal?{...input,companyId:deal.companyId}:input,undefined,u,deal?.id);
   if(input.checklistItemId)await linkChecklistAction(db,u,input.parentId!,input.checklistItemId,created.id);
   return created;
  });
@@ -108,7 +110,7 @@ export async function createTaskCopy(actor:User,id:string,requestId:string,input
   return created;
  });
 }
-async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task;part?:string},performer=u){
+async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task;part?:string},performer=u,clientDealId?:string){
  const delegated=origin?.kind==='delegation'?origin.task:null,copy=origin?.kind==='copy'?origin.task:null;
  if(!delegated||input.deadline!==delegated.deadline)validateDeadlinePolicy(input.deadline,input.deadlineReason);
  if((!delegated||input.deadline!==delegated.deadline)&&input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
@@ -116,7 +118,7 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  const owner=delegated?(await db.query<User>('SELECT * FROM users WHERE id=$1',[input.assigneeId])).rows[0]:await validateTaskAssignment(db,u,input),id='L-'+randomUUID().slice(0,8);
  assert(delegated||input.price!==undefined&&Number.isFinite(input.price)&&input.price>=0,400,'Цена новой задачи обязательна.');
  const branch=delegated?.branch_id??await resolveTaskBranch(db,u,owner,input.branchId,copy);
- const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical,delegation_part) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20,$21) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,delegated?.code??input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price??null,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??true,input.critical??copy?.critical??false,origin?.part??null])).rows[0];
+ const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical,delegation_part,client_deal_id) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20,$21,$22) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,delegated?.code??input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price??null,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??true,input.critical??copy?.critical??false,origin?.part??null,clientDealId??null])).rows[0];
  if(input.groupId)await groupTask(u,id,input.groupId,db,task);
  if(input.companyEpicId)await groupCompanyTask(u,id,input.companyEpicId,db,task);
  if(delegated){
@@ -314,8 +316,10 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
   if(companyId)await getCompany(u,companyId);
   else if(before.company_id&&!globalAccess(u))await getCompany(u,before.company_id);
  }
+ const dealId=companyId===(before.company_id??null)?before.client_deal_id??null:
+  await retainedClientDeal(db,before.client_deal_id,companyId);
  const branch=await resolveTaskBranch(db,u,owner,input.branchId,before);
- const after=(await db.query('UPDATE tasks SET title=$2,description=$3,assignee_id=$4,branch_id=$5,planned_start=$6,planned_end=$7,important=$8,customer_risk=$9,parent_id=$10,code=$11,price=COALESCE($12,price),custom_fields=COALESCE($13,custom_fields),company_id=$14,result_required=COALESCE($15,result_required),priority=COALESCE($16,priority),critical=COALESCE($17,critical),version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.title,input.description,owner.id,branch,input.plannedStart,input.plannedEnd,input.important,input.customerRisk,input.parentId,input.title.split(/\s/)[0],input.price??null,input.customFields===undefined?null:JSON.stringify(input.customFields),companyId,resultRequiredByCode(input.title)??input.resultRequired??null,input.priority??null,input.critical??null])).rows[0];
+ const after=(await db.query('UPDATE tasks SET title=$2,description=$3,assignee_id=$4,branch_id=$5,planned_start=$6,planned_end=$7,important=$8,customer_risk=$9,parent_id=$10,code=$11,price=COALESCE($12,price),custom_fields=COALESCE($13,custom_fields),company_id=$14,result_required=COALESCE($15,result_required),priority=COALESCE($16,priority),critical=COALESCE($17,critical),client_deal_id=$18,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.title,input.description,owner.id,branch,input.plannedStart,input.plannedEnd,input.important,input.customerRisk,input.parentId,input.title.split(/\s/)[0],input.price??null,input.customFields===undefined?null:JSON.stringify(input.customFields),companyId,resultRequiredByCode(input.title)??input.resultRequired??null,input.priority??null,input.critical??null,dealId])).rows[0];
  if(input.acceptanceRequired!==undefined){
   await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
   after.acceptance_required=input.acceptanceRequired;

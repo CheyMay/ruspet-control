@@ -27,6 +27,7 @@ import {CommandPanel,type WorkspaceCommand} from './CommandPanel.js';
 import type {SearchHit} from '../shared/workspace-search.js';
 import {TaskGroupPicker,type TaskGroupsData} from './TaskGroups.js';
 import {CompanyReference} from './TaskComposeTools.js';
+import type {ClientDealRef} from '../shared/client-deals.js';
 import type {ProcessDraft} from './WorkDesign.js';
 import {BitrixActivity} from './BitrixActivity.js';
 import {TaskDiscussion,TaskResults} from './TaskDiscussion.js';
@@ -154,7 +155,7 @@ export function App(){
  const [groups,setGroups]=useState<TaskGroupsData>({groups:[],items:{},companyGroups:[],companyItems:{}}),[groupFilter,setGroupFilter]=useState('');
  const [commandOpen,setCommandOpen]=useState(false);
  const [discussionFocus,setDiscussionFocus]=useState<string>();
- const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;parent?:Task;step?:TaskChecklistItem}|null>(null);
+ const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;deal?:ClientDealRef;parent?:Task;step?:TaskChecklistItem}|null>(null);
  const [delegationStep,setDelegationStep]=useState<TaskChecklistItem|null>(null);
  const [completingTask,setCompletingTask]=useState<Task|null>(null);
  const [completionMode,setCompletionMode]=useState<'complete'|'submit'|'accept'>('complete');
@@ -165,7 +166,8 @@ export function App(){
   setCompletionApproval(approval??null);setCompletingTask(task);
  }
  const [boardMove,setBoardMove]=useState<{id:string;deadline?:string;plannedDay?:string}|null>(null);
- const [okbCompany,setOkbCompany]=useState<string|null>(null);
+ const [okbCompany,setOkbCompany]=useState<string|null>(null),[okbDeal,setOkbDeal]=useState<string|null>(null);
+ function setClientRoute(company:string|null,deal:string|null=null){setOkbCompany(company);setOkbDeal(deal);}
  const refreshGeneration=useRef(0),detailGeneration=useRef(0),toastTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const taskOpener=useRef<HTMLElement|null>(null),drawerClose=useRef<HTMLButtonElement>(null);
  const taskCardBody=useRef<HTMLDivElement>(null);
@@ -246,13 +248,13 @@ export function App(){
   else setDrawerTab(section);
  }
  useLayoutEffect(()=>{revealTaskSection(drawerTab);},[drawerTab,detail?.task.id]);
- async function login(id:string){refreshGeneration.current++;setBusy(true);setError('');try{await api('/demo/login','POST',{userId:id});closeTask(false);setEditor(null);setTablePage(0);setSearch('');setLinkedIds(null);setWorkDay(null);setProcessDraft(null);setOkbCompany(null);pendingWrites.current.clear();snapshot.current=undefined;await refresh();showToast('Пользователь переключён. Права доступа применены.');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ async function login(id:string){refreshGeneration.current++;setBusy(true);setError('');try{await api('/demo/login','POST',{userId:id});closeTask(false);setEditor(null);setTablePage(0);setSearch('');setLinkedIds(null);setWorkDay(null);setProcessDraft(null);setClientRoute(null);pendingWrites.current.clear();snapshot.current=undefined;await refresh();showToast('Пользователь переключён. Права доступа применены.');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function logout(){
   setBusy(true);
   try{
    await api('/auth/logout','POST',{},{timeout:10000});
    refreshGeneration.current++;snapshot.current=undefined;pendingWrites.current.clear();
-   setSearch('');setLinkedIds(null);setWorkDay(null);closeTask(false);setEditor(null);setProcessDraft(null);setOkbCompany(null);
+   setSearch('');setLinkedIds(null);setWorkDay(null);closeTask(false);setEditor(null);setProcessDraft(null);setClientRoute(null);
    setPage('overview');setError('');setConnectionIssue(null);setData(null);
   }catch(error){setError((error as Error).message);}
   finally{setBusy(false);}
@@ -387,7 +389,11 @@ export function App(){
   if(url.href!==location.href){history.pushState({ruspet:true,depth:(history.state?.depth??0)+1},'',url);setCanGoBack(true);}
   routeFromUrl.current=url.search;
   if(selected)clearTask();
- }if(next!=='okb')setOkbCompany(null);if(next!=='processes')setProcessDraft(null);setTablePage(0);setPage(next);setMobileMenu(false);setShowTaskMetrics(false);if(next==='settings')setSettingsTarget(undefined);if(next==='notifications')setNoticeTab('feed');if(next==='actions')setWorkEntry(previous=>({bucket:workBucket,visit:previous.visit+1}));if(next==='tasks'){setTaskView(nextTaskView);if(!taskFilter){setGroupFilter('');setOwner('all');setFilter('all');setSearch('');setFromDate('');setToDate('');setBranch('all');setPriceFilter('all');setLinkedIds(null);setWorkDay(null);}}if(next==='reports'){setReportOpen(null);setReportPdf(false);setReportView(view==='personal'?null:view??null);}if(next!=='tasks'){setLinkedIds(null);setWorkDay(null);}if(taskFilter){setGroupFilter('');setSearch('');setFromDate('');setToDate('');setWorkDay(null);setLinkedIds(null);setPriceFilter('all');setFilter(taskFilter);setOwner('all');setBranch('all');}}
+ }if(next!=='okb')setClientRoute(null);if(next!=='processes')setProcessDraft(null);setTablePage(0);setPage(next);setMobileMenu(false);setShowTaskMetrics(false);if(next==='settings')setSettingsTarget(undefined);if(next==='notifications')setNoticeTab('feed');if(next==='actions')setWorkEntry(previous=>({bucket:workBucket,visit:previous.visit+1}));if(next==='tasks'){setTaskView(nextTaskView);if(!taskFilter){setGroupFilter('');setOwner('all');setFilter('all');setSearch('');setFromDate('');setToDate('');setBranch('all');setPriceFilter('all');setLinkedIds(null);setWorkDay(null);}}if(next==='reports'){setReportOpen(null);setReportPdf(false);setReportView(view==='personal'?null:view??null);}if(next!=='tasks'){setLinkedIds(null);setWorkDay(null);}if(taskFilter){setGroupFilter('');setSearch('');setFromDate('');setToDate('');setWorkDay(null);setLinkedIds(null);setPriceFilter('all');setFilter(taskFilter);setOwner('all');setBranch('all');}}
+ function openClient(id:string,dealId?:string){
+  go('okb',undefined,undefined,'all',true,{client:id,...(dealId?{deal:dealId}:{})});
+  setClientRoute(id,dealId);
+ }
  const userById=(id:string)=>data?.users.find(u=>u.id===id);
  useEffect(()=>{
   if(!data)return;
@@ -432,7 +438,7 @@ export function App(){
  if(!next){setPage('overview');return;}
  if(next==='owner-work-log'&&data.user.root_access&&!viewingEmployee){setSettingsTarget('owner-work-log');setPage('settings');return;}
  if(next==='project-documents'&&data.user.root_access&&!viewingEmployee){setSettingsTarget('project-documents');setPage('settings');return;}
- if(nav.some(item=>item.id===next)&&!canOpenWorkspacePage(data.user,next as Page,data.analyticsAccess)){setPage('overview');return;}if(q.get('view')==='guide'){setPage('guide');return;}if(q.get('view')==='okb'){setPage('okb');setOkbCompany(q.get('client'));return;}if(q.get('view')==='training'&&data.user.root_access){setSettingsTarget('training');setPage('settings');return;}if(q.get('view')==='registrations'&&data.user.role==='admin'){setSettingsTarget('registrations');setPage('settings');return;}if(q.get('view')==='approvals'&&canOpenWorkspacePage(data.user,'approvals')){setPage('approvals');return;}if(q.get('view')==='notifications'){setPage('notifications');return;}if(q.get('view')==='actions'){const bucket=q.get('queue')||'';setWorkEntry({bucket:Object.hasOwn(workLabels,bucket)?bucket as WorkBucket:'all',visit:0});setPage('actions');return;}if(q.get('view')==='analytics'&&data.analyticsAccess&&!viewingEmployee){setPage('analytics');return;}if(q.get('view')==='calendar'&&!viewingEmployee){setPage('calendar');return;}if(q.get('view')==='reports'){if(!q.get('report')&&!canOpenWorkspacePage(data.user,'reports'))return;setPage('reports');setReportOpen(q.get('report'));setReportPdf(q.get('format')==='pdf');return;}if(q.get('view')!=='tasks'){setPage(nav.find(item=>item.id===next)?.id??'overview');return;}setPage('tasks');if(q.get('compose')==='1'&&!viewingEmployee){const url=new URL(location.href);url.searchParams.delete('compose');history.replaceState(history.state,'',url);routeFromUrl.current=url.search;setEditor({task:null});}
+ if(nav.some(item=>item.id===next)&&!canOpenWorkspacePage(data.user,next as Page,data.analyticsAccess)){setPage('overview');return;}if(q.get('view')==='guide'){setPage('guide');return;}if(q.get('view')==='okb'){setPage('okb');setClientRoute(q.get('client'),q.get('deal'));return;}if(q.get('view')==='training'&&data.user.root_access){setSettingsTarget('training');setPage('settings');return;}if(q.get('view')==='registrations'&&data.user.role==='admin'){setSettingsTarget('registrations');setPage('settings');return;}if(q.get('view')==='approvals'&&canOpenWorkspacePage(data.user,'approvals')){setPage('approvals');return;}if(q.get('view')==='notifications'){setPage('notifications');return;}if(q.get('view')==='actions'){const bucket=q.get('queue')||'';setWorkEntry({bucket:Object.hasOwn(workLabels,bucket)?bucket as WorkBucket:'all',visit:0});setPage('actions');return;}if(q.get('view')==='analytics'&&data.analyticsAccess&&!viewingEmployee){setPage('analytics');return;}if(q.get('view')==='calendar'&&!viewingEmployee){setPage('calendar');return;}if(q.get('view')==='reports'){if(!q.get('report')&&!canOpenWorkspacePage(data.user,'reports'))return;setPage('reports');setReportOpen(q.get('report'));setReportPdf(q.get('format')==='pdf');return;}if(q.get('view')!=='tasks'){setPage(nav.find(item=>item.id===next)?.id??'overview');return;}setPage('tasks');if(q.get('compose')==='1'&&!viewingEmployee){const url=new URL(location.href);url.searchParams.delete('compose');history.replaceState(history.state,'',url);routeFromUrl.current=url.search;setEditor({task:null});}
  const scope=q.get('scope'),ownerParam=q.get('owner');
  if(scope==='personal'||scope==='mine'||scope==='created'||isTeamScope(scope)||scope==='company')setTaskView(scope);
  else if(ownerParam===data.user.id)setTaskView('mine');
@@ -629,7 +635,7 @@ export function App(){
    else void openTask(id,tab,true,focus);
    return;
   }
-  if(hit.kind==='company'){openCommandPage('okb',{client:hit.id});setOkbCompany(hit.id);}
+  if(hit.kind==='company'){openCommandPage('okb',{client:hit.id});setClientRoute(hit.id);}
   if(hit.kind==='report'){openCommandPage('reports',{report:hit.id});setReportOpen(hit.id);}
   if(hit.kind==='person'){
    openCommandPage('tasks',{person:hit.id});
@@ -857,7 +863,7 @@ export function App(){
    {noticeTab==='reminders'?<ReminderInbox readOnly={viewingEmployee} key={data.user.id} userId={data.user.id} open={openTask} onChange={refresh}/>:<NotificationCenter key={data.user.id} userId={data.user.id} items={data.notifications} readOnly={viewingEmployee} open={openTask} refresh={refresh}/>}
   </>}
   {page==='catalog'&&<ProductCatalog key={data.user.id} manage={canManageCatalog(data.user)}/>}
-  {page==='okb'&&canUseOkb(data.user)&&<WorkspaceSection label="Загружаем клиентов…"><Okb key={data.user.id} initialId={okbCompany} users={data.users} user={data.user} openTask={id=>{setOkbCompany(null);void openTask(id);}} createTask={companyId=>{setOkbCompany(null);setEditor({task:null,companyId});}}/></WorkspaceSection>}
+  {page==='okb'&&canUseOkb(data.user)&&<WorkspaceSection label="Загружаем клиентов…"><Okb key={data.user.id} initialId={okbCompany} initialDealId={okbDeal} users={data.users} user={data.user} openTask={id=>{setClientRoute(null);void openTask(id);}} createTask={(companyId,deal)=>{setClientRoute(null);setEditor({task:null,companyId,deal});}}/></WorkspaceSection>}
   {page==='org'&&['admin','director'].includes(data.user.role)&&<OrgWorkspace currentUser={data.user}/>}
   {page==='delegations'&&managed(data.user)&&<DelegationInbox open={openTask} delegate={id=>void openTask(id,'delegate')} refreshKey={data.lastTaskChange}/>}
   {page==='processes'&&<WorkspaceSection label="Загружаем бизнес-процессы…"><WorkDesign key={data.user.id} user={data.user} users={data.users} draft={processDraft} open={openTask} tasks={data.tasks} approvals={data.approvals} serverTime={data.serverTime}/></WorkspaceSection>}
@@ -1021,7 +1027,11 @@ export function App(){
      {detail.bitrixLinked&&!cardReadOnly&&<BitrixTaskData key={detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
      <section data-task-section="links" tabIndex={-1} className="task-card-section task-card-links" aria-label="Связи, поручения и напоминания">
       <h3>Связи и поручения</h3>
-     {!cardReadOnly&&detail.task.company_id&&canUseOkb(data.user)&&<CompanyReference key={detail.task.company_id} id={detail.task.company_id} open={id=>{go('okb');setOkbCompany(id);}}/>}
+     {!cardReadOnly&&canUseOkb(data.user)&&(detail.task.company_id?[detail.task.company_id]:detail.task.client_refs?.map(client=>client.id)??[]).map(id=><CompanyReference key={id} id={id} open={openClient}/>)}
+     {!cardReadOnly&&detail.clientDeal&&canUseOkb(data.user)&&<div className="task-company-link">
+      <span>Сделка</span> <button className="text-button" type="button" onClick={()=>openClient(detail.clientDeal!.companyId,detail.clientDeal!.id)}>{detail.clientDeal.name}</button>
+      {detail.clientDeal.archivedAt&&<small> · в архиве</small>}
+     </div>}
      {!cardReadOnly&&detail.task.client_refs?.map(client=><ClientNotes key={detail.task.id+client.id} id={client.id} name={client.name} taskId={detail.task.id}/>)}
      {!cardReadOnly&&(data.user.role==='admin'||detail.task.creator_id===data.user.id)&&<TaskGroupPicker company canCreate={data.user.role==='admin'}
       key={'company:'+detail.task.id} value={groups.companyItems[detail.task.id]??''} onChange={async epicId=>{
@@ -1113,8 +1123,8 @@ export function App(){
     if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
    }}/>}
   {commandPanel}
-  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.companyId||'new'} step={editor.step}
-   task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} canLink={canUseOkb(data.user)}
+  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.deal?.id||editor.companyId||'new'} step={editor.step}
+   task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} deal={editor.deal} canLink={canUseOkb(data.user)}
    availableTasks={data.tasks} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error}
    save={async(path,body,method,message)=>{
     const createsTask=method==='POST'&&(path==='/tasks'||!!editor.copyOf);

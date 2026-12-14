@@ -8,3 +8,24 @@
 .crm-portfolio dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:.75rem; margin-bottom:0; }
 .crm-portfolio dd { font-weight:650; font-size:1.4rem; margin:.25rem 0 0; }
 .crm-portfolio dt { overflow-wrap:anywhere; }
+
+.client-deals{display:grid;gap:.75rem;min-width:0;scroll-margin-top:.75rem}
+.client-deals h3,.client-deals h4,.client-deals p{margin:0}
+.client-deal-actions,.client-deal-filters{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem}
+.client-deal-filters button{display:flex;align-items:center;gap:.55rem;max-width:100%;padding:.45rem .65rem;border:1px solid var(--line);border-radius:.55rem;background:var(--panel);text-align:left;overflow-wrap:anywhere}
+.client-deal-filters small{color:var(--muted)}
+.client-deal-filters button[aria-pressed="true"]{border-color:var(--accent);background:var(--surface-2)}
+.client-deal-form,.client-deal-summary{padding:.8rem;border:1px solid var(--line);border-radius:.65rem}
+.client-deal-summary{display:grid;gap:.6rem;overflow-wrap:anywhere}
+.client-deal-summary h4,.client-deal-summary p+p{margin-bottom:.3rem}
+.client-deal-note{white-space:pre-wrap}
+.client-deal-archive .client-deal-filters{margin-top:.55rem}
+.client-deal-search{display:grid;gap:.25rem;max-width:24rem}
+.client-deal-task{display:flex;align-items:flex-start;gap:.7rem}
+.client-deal-task>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.client-deal-task input[type="checkbox"]{width:1.1rem;height:1.1rem;flex:none}
+.client-deal-task p{margin:.25rem 0}
+@media(max-width:600px){
+ .client-deal-tasks{display:grid;gap:.5rem}
+ .client-deal-task>button{max-width:7rem;text-align:left}
+}

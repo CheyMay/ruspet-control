@@ -1,3 +1,4 @@
+import {changeClientDeal,clientDealChange,clientDealTasks,createClientDeal,newClientDeal,setClientDealTasks} from './client-deals.js';
 import {dailyPlanFact} from './daily-plan-fact.js';
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
 import {fixedTimeInput,saveFixedTime} from './fixed-task-time.js';
@@ -16,7 +17,7 @@ import {archiveStatus} from './bitrix-archive.js';
 import {selectedPilotManagers} from './pilot-selection.js';
 import {companyResponsibility,syncCompanySnapshots} from './company-responsibility.js';
 import {myDelegations,orgDirectory,setManager,saveSubstitution,revokeSubstitution} from './org.js';
-import {companyWork,listTaskTemplates,saveTaskTemplate,removeTaskTemplate} from './task-workspace.js';
+import {companyWork,companyWorkQuery,listTaskTemplates,saveTaskTemplate,removeTaskTemplate} from './task-workspace.js';
 import {dadataConfigured,suggestCompanies} from './dadata.js';
 import {clientPeople,saveClientPerson,archiveClientPerson,listProducts,saveProduct,portfolioOverview} from './crm.js';
 import {listCompanies,saveCompany,getCompany,companyContacts,recordCompanyContact} from './okb.js';
@@ -513,7 +514,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.put('/api/catalog/:id',async(req,res)=>res.json(await saveProduct(req.actor,req.body,z.uuid().parse(req.params.id))));
  app.get('/api/analytics/clients',async(req,res)=>res.json(await portfolioOverview(req.actor)));
  app.get('/api/okb/companies/:id',async(req,res)=>res.json(await getCompany(req.actor,z.uuid().parse(req.params.id))));
- app.get('/api/okb/companies/:id/work',async(req,res)=>res.json(await companyWork(req.actor,z.uuid().parse(req.params.id))));
+ app.get('/api/okb/companies/:id/work',async(req,res)=>res.json(await companyWork(req.actor,z.uuid().parse(req.params.id),companyWorkQuery.parse(req.query))));
+ app.post('/api/okb/companies/:id/deals',async(req,res)=>taskWrite(req,res,201,()=>
+  createClientDeal(req.actor,z.uuid().parse(req.params.id),newClientDeal.parse(req.body))));
+ app.put('/api/okb/companies/:id/deals/:dealId',async(req,res)=>res.json(await changeClientDeal(req.actor,
+  z.uuid().parse(req.params.id),z.uuid().parse(req.params.dealId),clientDealChange.parse(req.body))));
+ app.put('/api/okb/companies/:id/deals/:dealId/tasks',async(req,res)=>taskWrite(req,res,200,()=>
+  setClientDealTasks(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dealId),clientDealTasks.parse(req.body))));
  app.get('/api/okb/companies/:id/contacts',async(req,res)=>res.json(await companyContacts(req.actor,z.uuid().parse(req.params.id))));
  app.post('/api/okb/companies/:id/contacts',async(req,res)=>res.status(201).json(await recordCompanyContact(req.actor,z.uuid().parse(req.params.id),req.body)));
  app.get('/api/okb/companies/:id/dialogues',async(req,res)=>res.json(await listClientDialogues(
@@ -552,7 +559,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const change=z.object({enabled:z.boolean(),expectedRevision:z.number().int().positive().optional()}).parse(req.body);
   await toggleProcess(req.actor,z.uuid().parse(req.params.id),change.enabled,change.expectedRevision);res.json({ok:true});
  });
- app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>createTask(req.actor,taskInput.extend({checklistItemId:z.uuid().optional()}).parse(req.body))));
+ app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>createTask(req.actor,taskInput.extend({checklistItemId:z.uuid().optional(),clientDealId:z.uuid().optional()}).parse(req.body))));
  app.post('/api/tasks/:id/copy',async(req,res)=>{
   const {requestId,...input}=taskInput.extend({requestId:z.uuid()}).parse(req.body);
   res.status(201).json(await createTaskCopy(req.actor,String(req.params.id),requestId,input));

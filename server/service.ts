@@ -42,7 +42,8 @@ import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {analyticsAccess,loadAnalyticsScope,type AnalyticsScope} from './analytics-scope.js';
 import {hasSplitTeams,type TeamTaskIds} from '../shared/team-scopes.js';
 import {displayTaskNumber,linkedTaskNumber,resolveTaskNumber} from './task-numbers.js';
-import {withTaskClients} from './task-clients.js';
+import {companyTaskRows,withTaskClients} from './task-clients.js';
+import {taskClientDeal} from './client-deals.js';
 import {hasPendingTaskAcceptance,pendingTaskWorkIds} from './pending-task-work.js';
 const adapters=providers();
 const planningFindings=new Set(['planned_overdue','missing_plan_start','missing_plan_end','negative_plan','long_plan','plan_after_deadline','plan_before_creation','child_plan','parent_unavailable','child_deadline','children_unavailable']);
@@ -74,7 +75,7 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
 }
 export async function config(db:Db=pool):Promise<{version:number;config:Rules}> { const row=(await db.query('SELECT * FROM rule_versions ORDER BY version DESC LIMIT 1')).rows[0];return {...row,config:{requiredPrice:true,showPlanning:false,writtenRules:[],...row.config}}; }
 export async function visibleTasksForCompany(user:User,id:string):Promise<Task[]>{
- return (await pool.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE company_id=$1 ORDER BY (status='completed'),updated_at DESC,id`,[id])).rows.filter(t=>canSee(user,t));
+ return (await companyTaskRows(id)).filter(task=>canSee(user,task));
 }
 export async function visibleTasks(user:User,db:Db=pool,analytics?:AnalyticsScope):Promise<Task[]> {
  return (await db.query<Task>(`SELECT t.*, ${linkedTaskNumber}, ${hasPendingTaskAcceptance} AS assignment_pending,
@@ -140,7 +141,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
  const available=(await db.query('SELECT * FROM tasks')).rows.filter(t=>canAccess(user,t)||taskIndex.has(t.id));
  const selection={total:available.length,included:tasks.length,checklist:available.filter(t=>exclusionReason(t)==='checklist').length,unfinishedAnalysis:available.filter(t=>exclusionReason(t)==='unfinished_analysis').length};
- const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone','task_delegated','delegation_clarification_requested','delegation_clarification_answered','fixed_time_changed','task_reviewers_changed']])).rows[0].at;
+ const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['client_deal_changed','created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone','task_delegated','delegation_clarification_requested','delegation_clarification_answered','fixed_time_changed','task_reviewers_changed']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
  const now=new Date();
  const pet=includePrivate?await ownerPetProgress(db,user,tasks,now):undefined;
@@ -207,6 +208,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   approvalObservers:(await db.query<Pick<User,'id'|'name'>>('SELECT u.id,u.name FROM task_approval_observers o JOIN users u ON u.id=o.user_id WHERE o.task_id=$1 ORDER BY u.name',[id])).rows,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
   reviewerSettings:includePrivate&&!task.workspace_read_only?await taskReviewerSettings(db,user,task):null,
+  clientDeal:includePrivate&&!task.workspace_read_only?await taskClientDeal(user,task,db):null,
   canDelegate:includePrivate&&!task.workspace_read_only&&user.role!=='employee'&&!!await actingManager(user,task,db),
   checklist:await taskChecklist(db,user,task,!includePrivate||!!task.workspace_read_only),
   approvalWatch:task.workspace_read_only?null:await approvalWatch(user,task,db),
