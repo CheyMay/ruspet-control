@@ -4,6 +4,7 @@ import {ProcessGraphEditor,seedGraph,seedMonitor} from './ProcessGraph.js';
 import {graphErrors,type ProcessGraph,type Trace} from '../shared/process-graph.js';
 import {RegistryLookup} from './Crm.js';
 import {CompanyWork} from './CompanyWork.js';
+import {DialogueImports} from './DialogueImports.js';
 import {CompanyPicker} from './TaskComposeTools.js';
 import {Fragment,useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.js';
@@ -64,6 +65,8 @@ export function Okb({initialId,users,user,openTask,createTask}:{initialId:string
    {!!rows?.length&&<div className="table-scroll"><table><thead><tr><th>Компания</th><th>ИНН</th><th>Статус</th><th>Ответственный менеджер</th><th>Контакт</th><th>Обновлена</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}>
     <td><button className="text-button" onClick={()=>{setError('');setRegistry(null);setEditor(row);}}>{row.name}</button>{row.xlsx_source?.region&&<small>{row.xlsx_source.region}</small>}</td><td>{row.tax_id||'—'}</td><td>{companyStates[row.status]}</td><td>{users.find(u=>u.id===row.manager_id)?.name||(row.manager_source==='bitrix'&&row.bitrix_manager_id?'Не сопоставлен с Битрикс24':row.xlsx_source?.manager?<>{row.xlsx_source.manager}<small>Из Excel</small></>:'Не указан')}</td><td>{row.contact||'—'}</td><td>{moscowTimestamp(row.updated_at)}</td>
    </tr>)}</tbody></table></div>}
+   {elevated&&<DialogueImports openCompany={id=>{setError('');setRegistry(null);
+    void api<Company>('/okb/companies/'+id).then(setEditor).catch(error=>setError(errorText(error)));}}/>}
   </section>
   {editor&&<div className="modal-backdrop"><div className="modal task-editor" role="dialog" aria-modal="true" aria-label="Карточка компании"><form key={company?.id||'new'} className="work-design-form" onSubmit={save}>
    <div className="panel-heading"><h2>{company?'Карточка компании':'Новая компания'}</h2><button className="text-button" type="button" disabled={busy} onClick={()=>setEditor(null)}>Закрыть</button></div>

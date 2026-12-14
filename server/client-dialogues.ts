@@ -79,6 +79,12 @@ async function fail(companyId:string,id:string,attempt:string,stage:'transcripti
 
 export async function uploadDialogueAudio(actor:User,companyId:string,id:string,mime:string,bytes:Buffer){
  const row=await checkDialogueAudio(actor,companyId,id);
+ return transcribeStoredDialogue(row,companyId,actor.id,mime,bytes);
+}
+
+export async function transcribeStoredDialogue(row:ClientDialogue,companyId:string,quotaKey:string,mime:string,bytes:Buffer,quota=12){
+ const {id}=row;
+ assert(row.kind==='call',400,'Запись можно приложить только к звонку.');
  if(row.transcript!==null)return row;
  assert(Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=clientAudioMaxBytes,400,'Выберите запись звонка до 20 МБ.');
  const extension=browserAudioFormat(mime,bytes);
@@ -86,7 +92,7 @@ export async function uploadDialogueAudio(actor:User,companyId:string,id:string,
  const attempt=await claim(companyId,id,'transcribing');
  if(!attempt)return findDialogue(companyId,id);
  try{
-  const {transcript,segments}=await withSpeechSlot(actor.id,'client-call',12,()=>transcribeClientCall(new Blob([new Uint8Array(bytes)]),extension));
+  const {transcript,segments}=await withSpeechSlot(quotaKey,'client-call',quota,()=>transcribeClientCall(new Blob([new Uint8Array(bytes)]),extension));
   await okbPool().query(`UPDATE client_dialogues SET transcript=$4,segments=$5,state='ready',attempt_id=NULL,updated_at=clock_timestamp()
    WHERE company_id=$1 AND id=$2 AND attempt_id=$3`,[companyId,id,attempt,transcript,JSON.stringify(segments)]);
  }catch(error){await fail(companyId,id,attempt,'transcription_failed',error);throw error;}
@@ -111,6 +117,12 @@ async function analysisContext(companyId:string,row:ClientDialogue):Promise<Dial
 
 export async function evaluateClientDialogue(actor:User,companyId:string,id:string){
  const row=await getClientDialogue(actor,companyId,id);
+ const imported=await okbPool().query('SELECT 1 FROM client_dialogue_imports WHERE id=$1 AND company_id=$2',[id,companyId]);
+ return analyzeStoredDialogue(row,companyId,actor.id,!!imported.rowCount);
+}
+
+export async function analyzeStoredDialogue(row:ClientDialogue,companyId:string,quotaKey:string,extractActions:boolean,quota=20){
+ const {id}=row;
  if(row.analysis)return row;
  const transcript=row.transcript;
  assert(transcript,409,'Сначала добавьте запись или текст разговора.');
@@ -119,9 +131,11 @@ export async function evaluateClientDialogue(actor:User,companyId:string,id:stri
  if(!attempt)return findDialogue(companyId,id);
  try{
   const context=await analysisContext(companyId,row);
-  const analysis=await withSpeechSlot(actor.id,'client-dialogue-analysis',20,()=>analyzeDialogue(transcript,row.segments,context));
+  const analysis=await withSpeechSlot(quotaKey,'client-dialogue-analysis',quota,()=>analyzeDialogue(transcript,row.segments,context,extractActions));
   await okbPool().query(`UPDATE client_dialogues SET analysis=$4,state='analyzed',attempt_id=NULL,updated_at=clock_timestamp()
    WHERE company_id=$1 AND id=$2 AND attempt_id=$3`,[companyId,id,attempt,JSON.stringify(analysis)]);
  }catch(error){await fail(companyId,id,attempt,'analysis_failed',error);throw error;}
  return findDialogue(companyId,id);
 }
+
+export {findDialogue as findStoredDialogue};

@@ -1,6 +1,7 @@
 import {useRef,useState,type FormEvent} from 'react';
 import {api} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
+import {DialogueTaskActions} from './DialogueTaskActions.js';
 import {
  clientAudioMaxBytes,clientAudioTypes,type ClientDialogue,type DialogueEntry,type DialogueItem,type DialogueKind,
 } from '../shared/client-dialogues.js';
@@ -36,7 +37,7 @@ function Findings({label,items}:{label:string;items:DialogueItem[]}){
  </li>)}</ul></section>;
 }
 
-export function ClientDialogues({id,user,users}:{id:string;user:User;users:User[]}){
+export function ClientDialogues({id,user,users,openTask}:{id:string;user:User;users:User[];openTask:(id:string)=>void}){
  const path='/okb/companies/'+id+'/dialogues';
  const [page,setPage]=useState<DialoguePage|null>(null);
  const [selected,setSelected]=useState<ClientDialogue|null>(null);
@@ -140,8 +141,10 @@ export function ClientDialogues({id,user,users}:{id:string;user:User;users:User[
       {item.sourceId?<><small>Из предыдущего диалога · «{item.quote}»</small><button className="text-button" type="button" disabled={!!busy}
        onClick={()=>void run('Открываем предыдущий диалог…',()=>show(item.sourceId!))}>Открыть источник</button></>:<small>Из плана разговора</small>}
      </li>)}</ul></section>}
-    {!Object.values(row.analysis).some(items=>items.length>0)&&<p className="muted">В тексте не нашлось подтверждённых пунктов для разбора.</p>}
+    {![row.analysis.discussed,row.analysis.commitments,row.analysis.openQuestions,row.analysis.check].some(items=>items.length>0)&&
+     <p className="muted">В тексте не нашлось подтверждённых пунктов для разбора.</p>}
    </div>}
+   {!!row.analysis?.actions?.length&&<DialogueTaskActions key={row.id} path={path+'/'+row.id+'/tasks'} users={users} openTask={openTask}/>}
    {row.transcript&&<details className="dialogue-transcript"><summary>{row.kind==='call'?'Расшифровка звонка':'Полный текст'}</summary>
     <div>{row.transcript}</div></details>}
   </div>;
@@ -152,7 +155,8 @@ export function ClientDialogues({id,user,users}:{id:string;user:User;users:User[
   <summary>Диалоги с клиентом</summary>
   <div className="dialogue-toolbar">
    {page&&<button type="button" className="button secondary" onClick={begin} disabled={!!busy||!!draft}>Добавить диалог</button>}
-   {!page&&error&&<button type="button" className="button secondary" onClick={()=>void run('Загружаем диалоги…',()=>load())}>Обновить</button>}
+   {(page||error)&&<button type="button" className="button secondary" disabled={!!busy}
+    onClick={()=>void run('Загружаем диалоги…',async()=>{await load();if(selected)await show(selected.id);})}>Обновить</button>}
    {busy&&<span className="muted" role="status">{busy}</span>}
   </div>
   {error&&<p className="alert error" role="alert">{error}</p>}
@@ -180,7 +184,7 @@ export function ClientDialogues({id,user,users}:{id:string;user:User;users:User[
    const row=selected?.id===entry.id?selected:null;
    return <article key={entry.id}><button className="dialogue-row" type="button" aria-expanded={!!row} disabled={!!busy}
     onClick={()=>row?setSelected(null):void run('Загружаем диалог…',()=>show(entry.id))}>
-    <span><strong>{entry.title}</strong><small>{labels[entry.kind]} · {moscowTimestamp(entry.occurred_at)} · {users.find(user=>user.id===entry.author_id)?.name??'Сотрудник'}</small></span>
+    <span><strong>{entry.title}</strong><small>{labels[entry.kind]} · {moscowTimestamp(entry.occurred_at)} · {users.find(user=>user.id===entry.author_id)?.name??(entry.author_id==='dialogue-import'?'Импорт':'Сотрудник')}</small></span>
     <span className="badge">{states[(row??entry).state]}</span>
    </button>{row&&dialogueCard(row)}</article>;
   })}</div>

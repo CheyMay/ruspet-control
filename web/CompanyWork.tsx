@@ -30,7 +30,7 @@ export function CompanyWork({id,user,users,openTask,createTask,onContact}:{id:st
  }
  return <section className="okb-related">
   <div className="automation-heading"><h3>Работа с компанией</h3><button className="button primary" type="button" onClick={createTask}>Новая задача для компании</button></div>
-  <ClientDialogues id={id} user={user} users={users}/>
+  <ClientDialogues id={id} user={user} users={users} openTask={openTask}/>
   {error&&<p role="alert" className="alert error">{error}</p>}
   {!work&&!error&&<p role="status">Загружаем задачи и контакты…</p>}
   {work&&<><p className="muted">Связанные задачи · {work.total}{work.total>50?' · показано 50':''}</p>

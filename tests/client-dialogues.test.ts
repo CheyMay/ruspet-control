@@ -1,17 +1,23 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import type {Server} from 'node:http';
 import pg from 'pg';
-import type {ClientDialogue,DialogueEntry} from '../shared/client-dialogues.js';
+import type {ClientDialogue,DialogueEntry,DialogueImportReview,DialogueTaskProposal} from '../shared/client-dialogues.js';
 
 const name='ruspet_dialogues_'+randomBytes(5).toString('hex'),okbName=name+'_okb';
 const realFetch=globalThis.fetch;
 const cookies=new Map<string,string>();
 let connection:pg.Client,server:Server,base:string,own:string,other:string;
 let db:typeof import('../server/db.js'),okb:typeof import('../server/okb.js');
+let ingest:typeof import('../server/dialogue-ingestion.js'),scratch:string;
 const requests:{route:string;body:string}[]=[];
+const sourceToken='fixture-bearer-00000000000000000001';
+const fixtureSource={id:'fixture-source',operators:{'extension-17':'anna'}};
+const sourcePath='/api/integrations/v1/dialogues';
 const item=(text:string,quote:string,segment=1)=>({text,quote,segment});
 let answer:unknown;
 const results=(output:unknown)=>Response.json({choices:[{message:{content:JSON.stringify(output)}}]});
@@ -25,6 +31,15 @@ async function request<T=ClientDialogue>(path:string,actor:string|null,method='G
  return {status:response.status,data:await response.json() as T};
 }
 const path=(company:string,id?:string)=>'/api/okb/companies/'+company+'/dialogues'+(id?'/'+id:'');
+type Receipt={id:string;status:string;reviewReason:string|null;error:string|null};
+async function sourceRequest(suffix:string,method='GET',body?:unknown,key:string|null=sourceToken){
+ const audio=body instanceof Blob?body:null;
+ const response=await realFetch(base+sourcePath+suffix,{method,headers:{
+  ...(key?{Authorization:'Bearer '+key}:{}),
+  ...(body===undefined?{}:{'content-type':audio?audio.type:'application/json'}),
+ },body:audio??(body===undefined?undefined:JSON.stringify(body))});
+ return {status:response.status,data:await response.json() as Receipt};
+}
 
 before(async()=>{
  const origin=process.env.DATABASE_URL??JSON.parse(await readFile('.local/connection.json','utf8')).url;
@@ -37,6 +52,9 @@ before(async()=>{
  url.pathname='/'+okbName;process.env.OKB_DATABASE_URL=url.href;
  process.env.DEMO_AUTH='true';
  process.env.GROQ_API_KEY='fixture_dialogues';
+ scratch=await mkdtemp(join(tmpdir(),'ruspet-dialogue-fixture-'));
+ process.env.DIALOGUE_SOURCE_CONFIG_FILE=join(scratch,'source.json');
+ await writeFile(process.env.DIALOGUE_SOURCE_CONFIG_FILE,JSON.stringify({...fixtureSource,token:sourceToken}));
  globalThis.fetch=async (input,options)=>{
   const uri=new URL(String(input));
   assert.equal(uri.hostname,'api.groq.com');
@@ -51,6 +69,7 @@ before(async()=>{
  };
  db=await import('../server/db.js');
  okb=await import('../server/okb.js');
+ ingest=await import('../server/dialogue-ingestion.js');
  await (await import('../scripts/migrate.js')).migrate();
  await okb.migrateOkb();
  const seed=await import('../scripts/seed.js');
@@ -77,6 +96,7 @@ after(async()=>{
   await connection.query('DROP DATABASE IF EXISTS '+name);
   await connection.end();
  }
+ if(scratch)await rm(scratch,{recursive:true,force:true});
 });
 
 test('OKB call keeps its transcript on failed analysis and reuses a saved result',async()=>{
@@ -134,4 +154,123 @@ test('a later dialogue uses open questions only from prior entries of that compa
  assert.equal(Object.hasOwn(listing.data.items[0],'transcript'),false);
  assert.equal((await request(path(other),'anna')).status,404);
  assert.equal((await request(path(other,firstId),'director')).status,404);
+});
+
+test('authenticated source matches a formatted number and creates one task from a grounded promise',async()=>{
+ await okb.okbPool().query("UPDATE companies SET contact='8 (999) 000-10-01' WHERE id=$1",[own]);
+ await okb.okbPool().query("INSERT INTO company_people(company_id,name,phone) VALUES($1,'Контакт 1','+7 999 000 10 01')",[own]);
+ const quote='Отправлю расчёт 18.12.2026 в 16:00.';
+ const event={externalId:'promised-quote',kind:'call',phone:'+7 (999) 000-10-01',occurredAt:'2026-12-14T11:00:00+03:00',
+  title:'Срок отправки расчёта',operatorRef:'extension-17',segments:[{text:quote,at:9,speaker:'operator'}]};
+ assert.equal((await sourceRequest('','POST',event,null)).status,401);
+ assert.equal((await sourceRequest('','POST',event,'invalid-key')).status,401);
+ const first=await sourceRequest('','POST',event);
+ const receipt=first.data;
+ assert.equal(first.status,202);
+ assert.equal(receipt.status,'queued');
+ const repeated=await sourceRequest('','POST',{...event,phone:'9990001001'});
+ assert.equal(repeated.data.id,receipt.id);
+ assert.equal((await sourceRequest('','POST',{...event,title:'Изменённый звонок'})).status,409);
+ answer={
+  discussed:[item('Отправка расчёта',quote)],
+  commitments:[item('Отправить расчёт к 16 часам',quote)],
+  openQuestions:[],missing:[],
+  actions:[{...item('Отправить расчёт',quote),kind:'commitment',operatorResponsible:true,dateMention:'18.12.2026 в 16:00'},
+   {...item('Ложное обещание','Такой фразы в записи нет.'),kind:'commitment',operatorResponsible:true,dateMention:null}],
+ };
+ assert.deepEqual((await Promise.all([ingest.runDialogueImportOnce(),ingest.runDialogueImportOnce()])).sort(),[false,true]);
+ assert.equal((await sourceRequest('/'+receipt.id)).data.status,'done');
+ assert.equal((await sourceRequest('','POST',event)).data.status,'done');
+ const stored=(await request(path(own,receipt.id),'anna')).data;
+ assert.equal(stored.analysis?.commitments[0].at,9);
+ assert.equal(stored.analysis?.actions?.length,1);
+ const taskPath=path(own,receipt.id)+'/tasks';
+ const {data:proposals}=await request<DialogueTaskProposal[]>(taskPath,'anna');
+ assert.equal(proposals.length,1);
+ const [proposal]=proposals;
+ assert.equal(proposal.created,true);
+ assert.ok(proposal.task_id);
+ const {rows:[task]}=await db.pool.query('SELECT title,deadline,assignee_id,company_id FROM tasks WHERE id=$1',[proposal.task_id]);
+ assert.deepEqual(task,{title:'Отправить расчёт',deadline:'2026-12-18T13:00:00.000Z',assignee_id:'anna',company_id:own});
+ await request(taskPath+'/'+proposal.id,'anna','POST',{assigneeId:'anna',deadline:null});
+ assert.equal((await db.pool.query("SELECT id FROM tasks WHERE company_id=$1 AND title='Отправить расчёт'",[own])).rowCount,1);
+ assert.equal((await request(taskPath,'ivan')).status,404);
+});
+
+test('unmatched and shared numbers stay on review until a lead selects the company',async()=>{
+ await okb.okbPool().query(`INSERT INTO company_people(company_id,name,phone) VALUES
+  ($1,'Контакт 2','+79990001002'),($2,'Контакт 3','8 999 000 10 02')`,[own,other]);
+ const baseEvent={kind:'call',title:'Входящий звонок',occurredAt:'2026-12-14T09:00:00Z'};
+ const unknown=(await sourceRequest('','POST',{...baseEvent,externalId:'unknown',phone:'+79990001003'})).data;
+ const shared=(await sourceRequest('','POST',{...baseEvent,externalId:'shared',phone:'+79990001002'})).data;
+ assert.equal(unknown.reviewReason,'no_match');
+ assert.equal(shared.reviewReason,'ambiguous');
+ assert.equal((await request(path(own,shared.id),'anna')).status,404);
+ const wav=new Blob(['RIFF\x00\x00\x00\x00WAVEfixture'],{type:'audio/wav'});
+ assert.equal((await sourceRequest('/'+shared.id+'/audio','PUT',wav)).status,409);
+ assert.equal((await request('/api/okb/dialogue-imports','anna')).status,403);
+ const review=(await request<DialogueImportReview[]>('/api/okb/dialogue-imports','director')).data;
+ assert.deepEqual(new Set(review.map(row=>row.id)),new Set([unknown.id,shared.id]));
+ await okb.okbPool().query("UPDATE company_people SET archived_at=now() WHERE company_id=$1 AND phone='8 999 000 10 02'",[other]);
+ const resolve=(id:string)=>'/api/okb/dialogue-imports/'+id+'/resolve';
+ assert.equal((await request<Receipt>(resolve(shared.id),'director','POST',{})).data.status,'awaiting_audio');
+ assert.equal((await request<Receipt>(resolve(unknown.id),'director','POST',{companyId:other})).data.status,'awaiting_audio');
+ assert.equal((await request(resolve(unknown.id),'director','POST',{companyId:own})).status,409);
+ assert.equal((await request(path(other,unknown.id),'ivan')).status,200);
+});
+
+test('the pull adapter imports audio and resumes analysis without a second transcription',async()=>{
+ const event={externalId:'fixture-pull',kind:'call',phone:'+79990001001',occurredAt:'2026-12-14T11:00:00Z',title:'Разговор из телефонии',
+  operatorRef:'extension-17'};
+ let audioReads=0;
+ const provider:import('../server/dialogue-ingestion.js').DialogueProvider={
+  async readPage(cursor){assert.equal(cursor,'page-1');return {events:[event],nextCursor:'page-2'};},
+  async readRecording(id){assert.equal(id,event.externalId);audioReads++;return {mime:'audio/wav',bytes:Buffer.from('RIFF\x00\x00\x00\x00WAVEfixture')};},
+ };
+ const before=requests.filter(call=>call.route==='audio').length;
+ assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,'page-1'),'page-2');
+ const receipt=(await sourceRequest('','POST',event)).data;
+ assert.equal(receipt.status,'queued');
+ assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,'page-1'),'page-2');
+ assert.equal(audioReads,1);
+ answer={unexpected:true};
+ assert.equal(await ingest.runDialogueImportOnce(),true);
+ assert.equal((await request(path(own,receipt.id),'anna')).data.state,'analysis_failed');
+ assert.equal((await sourceRequest('/'+receipt.id)).data.status,'queued');
+ await okb.okbPool().query('UPDATE client_dialogue_imports SET retry_at=now() WHERE id=$1',[receipt.id]);
+ const quote='Отправлю расчёт во вторник.';
+ answer={discussed:[],commitments:[item('Отправить расчёт во вторник',quote)],openQuestions:[],missing:[],
+  actions:[{...item('Отправить расчёт во вторник',quote),kind:'commitment',operatorResponsible:true,dateMention:'во вторник'}]};
+ assert.equal(await ingest.runDialogueImportOnce(),true);
+ assert.equal((await sourceRequest('/'+receipt.id)).data.status,'done');
+ assert.equal(requests.filter(call=>call.route==='audio').length,before+1);
+ const taskPath=path(own,receipt.id)+'/tasks';
+ const {data:[suggestion]}=await request<DialogueTaskProposal[]>(taskPath,'anna');
+ assert.equal(suggestion.created,false);
+ assert.equal(suggestion.evidence.speaker,'unknown');
+ assert.equal(suggestion.evidence.at,12.4);
+ assert.equal(suggestion.deadline,null);
+ assert.equal((await request(taskPath+'/'+suggestion.id,'anna','POST',{assigneeId:'anna',deadline:null})).status,200);
+ assert.equal((await request<DialogueTaskProposal[]>(taskPath,'anna')).data[0].created,true);
+});
+
+test('a tagged messenger request enters the same history and creates a task with no invented deadline',async()=>{
+ const quote='Пожалуйста, пришлите спецификацию.';
+ const event={externalId:'message-1',kind:'message',phone:'+79990001001',occurredAt:'2026-12-14T12:00:00Z',title:'Сообщение клиента',
+  operatorRef:'extension-17',segments:[{text:quote,speaker:'client'}]};
+ const response=await sourceRequest('','POST',event);
+ assert.equal(response.status,202);
+ assert.equal(response.data.status,'queued');
+ answer={discussed:[],commitments:[],openQuestions:[],missing:[],actions:[
+  {...item('Отправить спецификацию',quote),kind:'request',operatorResponsible:true,dateMention:null},
+ ]};
+ assert.equal(await ingest.runDialogueImportOnce(),true);
+ assert.equal((await sourceRequest('/'+response.data.id)).data.status,'done');
+ const stored=(await request(path(own,response.data.id),'anna')).data;
+ assert.equal(stored.kind,'message');
+ assert.equal(stored.transcript,quote);
+ const {data:[proposal]}=await request<DialogueTaskProposal[]>(path(own,response.data.id)+'/tasks','anna');
+ assert.equal(proposal.created,true);
+ assert.equal(proposal.deadline,null);
+ assert.equal(proposal.assignee_id,'anna');
 });

@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {assert} from './domain.js';
 import {groqRequest} from './groq.js';
-import type {DialogueAnalysis,DialogueCheck,DialogueItem,DialogueSegment} from '../shared/client-dialogues.js';
+import type {DialogueActionEvidence,DialogueAnalysis,DialogueCheck,DialogueItem,DialogueSegment} from '../shared/client-dialogues.js';
 
 const modelItem=z.strictObject({
  text:z.string().trim().min(1).max(500),
@@ -13,6 +13,11 @@ const responseSchema=z.strictObject({
  commitments:z.array(modelItem).max(15),
  openQuestions:z.array(modelItem).max(15),
  missing:z.array(z.string().max(20)).max(15),
+ actions:z.array(modelItem.extend({
+  kind:z.enum(['commitment','request']),
+  operatorResponsible:z.boolean(),
+  dateMention:z.string().trim().min(1).max(80).nullable(),
+ })).max(8).optional().default([]),
 });
 
 export function textSegments(text:string):DialogueSegment[]{
@@ -43,19 +48,28 @@ const normalized=(text:string)=>text.normalize('NFKC').replace(/\s+/gu,' ').trim
 export function groundDialogueAnalysis(payload:unknown,segments:DialogueSegment[],context:Map<string,DialogueCheck>):DialogueAnalysis{
  const result=responseSchema.safeParse(payload);
  assert(result.success,502,'Groq не сформировал разбор. Расшифровка сохранена.');
- const grounded=(items:z.infer<typeof modelItem>[]):DialogueItem[]=>items.flatMap(({text,quote,segment})=>{
+ const evidence=({text,quote,segment}:z.infer<typeof modelItem>):DialogueItem|null=>{
   const source=segments[segment-1];
-  if(!source||!normalized(source.text).includes(normalized(quote)))return [];
-  return [{text,quote,at:source.at}];
+  if(!source||!normalized(source.text).includes(normalized(quote)))return null;
+  return {text,quote,at:source.at};
+ };
+ const grounded=(items:z.infer<typeof modelItem>[]):DialogueItem[]=>items.flatMap(item=>{const proof=evidence(item);return proof?[proof]:[];});
+ const actions:DialogueActionEvidence[]=result.data.actions.flatMap(item=>{
+  const proof=evidence(item);
+  if(!proof||item.text.length<3)return [];
+  const speaker=segments[item.segment-1].speaker??'unknown';
+  return [{...proof,kind:item.kind,operatorResponsible:item.operatorResponsible,speaker,dateMention:item.dateMention}];
  });
  return {discussed:grounded(result.data.discussed),commitments:grounded(result.data.commitments),
   openQuestions:grounded(result.data.openQuestions),
-  check:[...new Set(result.data.missing)].flatMap(key=>{const item=context.get(key);return item?[item]:[];})};
+  check:[...new Set(result.data.missing)].flatMap(key=>{const item=context.get(key);return item?[item]:[];}),
+  ...(actions.length?{actions}:{}),
+ };
 }
 
-export async function analyzeDialogue(transcript:string,segments:DialogueSegment[],items:DialogueCheck[]){
+export async function analyzeDialogue(transcript:string,segments:DialogueSegment[],items:DialogueCheck[],extractActions=false){
  const context=new Map(items.map((item,index)=>['p'+(index+1),item]));
- const fragments=segments.map((segment,index)=>({id:index+1,text:segment.text}));
+ const fragments=segments.map((segment,index)=>({id:index+1,text:segment.text,speaker:segment.speaker}));
  const content=JSON.stringify({
   ...(normalized(segments.map(segment=>segment.text).join(' '))===normalized(transcript)?{}:{transcript}),
   fragments,
@@ -71,6 +85,12 @@ export async function analyzeDialogue(transcript:string,segments:DialogueSegment
   'Различай вопрос, предложение и договорённость. Не определяй менеджера или клиента по порядку реплик. Указывай имя или роль, если их можно установить из текста.',
   'Поле missing содержит только id из context. Включай тему только если она явно планировалась или осталась открытой ранее и по текущему тексту нет ясности, обсуждалась ли она.',
   'Учитывай смысл и синонимы. Если тему затронули, она не должна быть в missing. Не добавляй выдуманные темы, причины или оценки сотрудника.',
+  ...(extractActions?[
+   'Дополнительно верни actions, до 8 разных действий. Каждый элемент имеет поля text (название задачи как действие), segment, quote, kind, operatorResponsible, dateMention.',
+   'kind равен commitment для явного обещания сотрудника клиенту или request для прямой просьбы клиента выполнить конкретное действие либо прямой просьбы сотрудника поставить ему задачу. Вопрос, предложение, отказ и условное действие не являются задачей.',
+   'operatorResponsible=true только если выполнение явно относится к сотруднику, который вёл этот диалог. Исключи действия, которые должен выполнять клиент. Не угадывай ответственного по порядку реплик.',
+   'dateMention — дословная оговорка о сроке из той же цитаты либо null. Названия задач не дублируй и ничего не додумывай.',
+  ]:[]),
  ].join(' ');
  const data=await groqRequest<{choices?:{message?:{content?:unknown}}[]}|null>('summary',JSON.stringify({
   model:process.env.GROQ_CALL_ANALYSIS_MODEL||process.env.GROQ_MEETING_MODEL||'openai/gpt-oss-20b',

@@ -46,6 +46,9 @@ import {taskGroups,createTaskGroup,groupTask,groupCompanyTask} from './task-grou
 import {clientNotes,addClientNote} from './client-notes.js';
 import {checkDialogueAudio,createClientDialogue,evaluateClientDialogue,getClientDialogue,listClientDialogues,uploadDialogueAudio} from './client-dialogues.js';
 import {clientAudioMaxBytes} from '../shared/client-dialogues.js';
+import {dialogueSourceRouter} from './dialogue-source-api.js';
+import {listDialogueImportReview,resolveDialogueImport} from './dialogue-ingestion.js';
+import {createDialogueTask,listDialogueTasks} from './client-dialogue-tasks.js';
 import {parseVoiceIntent} from './voice-intent.js';
 import {parseMoscowInput,resolveAssignee} from './bot-voice-actions.js';
 import {browserAudioFormat,transcribeAudio,voiceEnabled} from './transcription.js';
@@ -130,6 +133,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   req.actor=user;
   next();
  });
+ app.use('/api/integrations/v1/dialogues',dialogueSourceRouter());
  app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'})); app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});
  const loginAttempts=new AuthAttempts(),credentialChanges=new AuthAttempts();
@@ -501,6 +505,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.post('/api/okb/companies/:id/contacts',async(req,res)=>res.status(201).json(await recordCompanyContact(req.actor,z.uuid().parse(req.params.id),req.body)));
  app.get('/api/okb/companies/:id/dialogues',async(req,res)=>res.json(await listClientDialogues(
   req.actor,z.uuid().parse(req.params.id),z.uuid().optional().parse(req.query.before))));
+ app.get('/api/okb/dialogue-imports',async(req,res)=>res.json(await listDialogueImportReview(req.actor)));
+ app.post('/api/okb/dialogue-imports/:id/resolve',async(req,res)=>res.json(await resolveDialogueImport(
+  req.actor,z.uuid().parse(req.params.id),z.strictObject({companyId:z.uuid().optional()}).parse(req.body).companyId)));
  app.route('/api/okb/companies/:id/dialogues/:dialogue')
   .get(async(req,res)=>res.json(await getClientDialogue(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue))))
   .put(async(req,res)=>res.json(await createClientDialogue(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue),req.body)));
@@ -512,6 +519,10 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/okb/companies/:id/dialogues/:dialogue/analysis',async(req,res)=>res.json(await evaluateClientDialogue(
   req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue))));
+ app.get('/api/okb/companies/:id/dialogues/:dialogue/tasks',async(req,res)=>res.json(await listDialogueTasks(
+  req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue))));
+ app.post('/api/okb/companies/:id/dialogues/:dialogue/tasks/:proposal',async(req,res)=>res.json(await createDialogueTask(
+  req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dialogue),z.uuid().parse(req.params.proposal),req.body)));
  app.get('/api/task-templates',async(req,res)=>res.json(await listTaskTemplates(req.actor)));
  app.post('/api/task-templates',async(req,res)=>res.status(201).json(await saveTaskTemplate(req.actor,req.body)));
  app.delete('/api/task-templates/:id',async(req,res)=>{await removeTaskTemplate(req.actor,z.uuid().parse(req.params.id));res.json({ok:true});});

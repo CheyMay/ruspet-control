@@ -82,6 +82,41 @@ CREATE TABLE IF NOT EXISTS company_people (
 );
 CREATE INDEX IF NOT EXISTS company_people_by_company ON company_people(company_id,name) WHERE archived_at IS NULL;
 
+CREATE OR REPLACE FUNCTION okb_dialogue_phone(raw text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+ WITH phone AS (SELECT regexp_replace(raw,'[^0-9]','','g') AS digits)
+ SELECT CASE
+  WHEN btrim(raw) !~ '^\+?[0-9 .()-]+$' THEN NULL
+  WHEN left(btrim(raw),1)='+' AND digits ~ '^[1-9][0-9]{7,14}$' AND (left(digits,1)<>'7' OR length(digits)=11) THEN digits
+  WHEN digits ~ '^[78][0-9]{10}$' AND left(btrim(raw),1)<>'+' THEN '7'||right(digits,10)
+  WHEN digits ~ '^[3489][0-9]{9}$' AND left(btrim(raw),1)<>'+' THEN '7'||digits
+ END FROM phone;
+$$;
+CREATE INDEX IF NOT EXISTS company_people_dialogue_phone ON company_people(okb_dialogue_phone(phone)) WHERE archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS companies_dialogue_phone ON companies(okb_dialogue_phone(contact)) WHERE bitrix_deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS client_dialogue_imports (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ source text NOT NULL,
+ external_id text NOT NULL,
+ fingerprint text NOT NULL,
+ phone text NOT NULL,
+ event jsonb NOT NULL,
+ operator_id text,
+ company_id uuid REFERENCES companies(id) ON DELETE CASCADE,
+ review_reason text CHECK (review_reason IN ('no_match','ambiguous')),
+ attempts integer NOT NULL DEFAULT 0,
+ retry_at timestamptz,
+ lease_id uuid,
+ leased_until timestamptz,
+ finished_at timestamptz,
+ error text,
+ received_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(source,external_id),
+ CHECK ((lease_id IS NULL) = (leased_until IS NULL))
+);
+CREATE INDEX IF NOT EXISTS client_dialogue_imports_queue ON client_dialogue_imports(retry_at) WHERE finished_at IS NULL AND retry_at IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS product_catalog (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  sku text NOT NULL UNIQUE,
