@@ -144,13 +144,17 @@ test('live audit compares linked tasks without refreshing the cache or queuing t
  const task=await makeLinked('9797'),missing=await makeLinked('9796');
  const portalTask=remote.get('9797')!;
  await db.pool.query("UPDATE tasks SET bitrix_task_control=true WHERE id=$1",[task.id]);
+ await db.pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id,state,error)
+  VALUES('fixture.bitrix24.ru','task','9797','blocked','Ошибка тестовой привязки')`);
+ await db.pool.query(`INSERT INTO bitrix_event_inbox(portal,dedupe_key,event,data,occurred_at)
+  VALUES('fixture.bitrix24.ru','fixture-audit-event','ONTASKUPDATE','{"taskId":"9797"}','2026-12-10T12:00:00Z')`);
  const snapshot=async()=>(await db.pool.query(`SELECT t.version,s.raw,l.checked_at,
   (SELECT count(*) FROM bitrix_operations WHERE task_id=t.id) AS outbound,
   (SELECT count(*) FROM bitrix_refresh_queue WHERE external_id=l.external_id::text) AS inbound
   FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id JOIN bitrix_task_snapshots s USING(external_id)
   WHERE t.id=$1`,[task.id])).rows[0];
  const before=await snapshot();
- Object.assign(portalTask,{responsibleId:'203',deadline:'2026-12-10T18:00:00+03:00'});
+ Object.assign(portalTask,{responsibleId:'203',deadline:'2026-12-10T18:00:00+03:00',changedDate:'2026-12-10T15:00:00+03:00'});
  delete portalTask.createdBy;
  remote.delete('9796');
  const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any)=>{
@@ -161,19 +165,28 @@ test('live audit compares linked tasks without refreshing the cache or queuing t
  },{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
  try{
   const single=await auditBitrixTasks(request,'9797','UF_PRICE');
-  assert(single.findings);
+  assert('findings' in single);
   assert.deepEqual(single.findings[0].differences,['assignee']);
   assert.deepEqual(single.findings[0].unknown,['creator']);
+  assert.equal(single.findings[0].inboundState,'blocked');
+  assert.equal(single.findings[0].inboundError,'Ошибка тестовой привязки');
+  assert.equal(single.findings[0].outboundState,null);
+  assert.equal(single.findings[0].bitrixChangedAt,'2026-12-10T12:00:00.000Z');
+  assert.equal(single.recentEvents?.[0]?.event,'ONTASKUPDATE');
   assert.deepEqual(single.findings[0].fields?.find(field=>field.field==='assignee'),
    {field:'assignee',local:'202',bitrix:'203',state:'different'});
   const bulk=await auditBitrixTasks(request,undefined,'UF_PRICE');
-  assert(bulk.summary&&bulk.findings);
+  assert('findings' in bulk);
   assert(bulk.summary.withDifferences>=1);
+  assert(bulk.summary.byInboundState.blocked>=1);
+  assert(bulk.summary.byOutboundState.none>=1);
   assert.deepEqual(bulk.findings.find(row=>row.id==='9797')?.differences,['assignee']);
   assert.equal(bulk.findings.find(row=>row.id==='9796')?.bitrixAvailable,false);
   assert.deepEqual(await auditBitrixTasks(request,'9795'),{id:'9795',linked:false});
   assert.deepEqual(await snapshot(),before);
  }finally{
+  await db.pool.query("DELETE FROM bitrix_refresh_queue WHERE portal='fixture.bitrix24.ru' AND external_id='9797'");
+  await db.pool.query("DELETE FROM bitrix_event_inbox WHERE dedupe_key='fixture-audit-event'");
   await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=ANY($1)',[[task.id,missing.id]]);
  }
 });

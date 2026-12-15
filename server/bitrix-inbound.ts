@@ -271,7 +271,7 @@ export async function backfillInboundTasks(request:BitrixRequest,taskIds:string[
  return {restored,alreadyPresent,ignored,inaccessible,failed};
 }
 
-export async function reconcileInboundTasks(request:BitrixRequest){
+export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches?:()=>Promise<void>){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal,409,'Нужен входящий вебхук Битрикс24.');
  const tracked=(await pool.query<{id:string;raw:Record<string,unknown>|null}>(`SELECT coalesce(l.external_id::text,t.id) id,s.raw FROM tasks t
@@ -286,7 +286,7 @@ export async function reconcileInboundTasks(request:BitrixRequest){
  for(let offset=0;offset<tracked.length;offset+=40){
   const batch=tracked.slice(offset,offset+40),ids=batch.map(task=>task.id);
   const result=await request<{tasks:Record<string,unknown>[]}>('tasks.task.list',{
-   filter:{ID:ids},select:['ID','CHANGED_DATE','DEADLINE'],order:{ID:'asc'}
+   filter:{ID:ids},select:['ID','CHANGED_DATE','DEADLINE','RESPONSIBLE_ID','CREATED_BY'],order:{ID:'asc'}
   });
   assert(Array.isArray(result.tasks),502,'Битрикс24 не вернул список задач для сверки.');
   const seen=new Map<string,Record<string,unknown>>();
@@ -298,16 +298,21 @@ export async function reconcileInboundTasks(request:BitrixRequest){
   const changed=batch.filter(task=>{
    const remote=seen.get(task.id);
    if(!task.raw||!remote)return true;
+   const snapshot=task.raw;
    const observed=readDate(remote,'CHANGED_DATE');
-   return !observed||observed!==readDate(task.raw,'CHANGED_DATE')||
-    fieldValue(remote,'DEADLINE')!==undefined&&readDate(remote,'DEADLINE')!==readDate(task.raw,'DEADLINE');
+   return !observed||observed!==readDate(snapshot,'CHANGED_DATE')||
+    fieldValue(remote,'DEADLINE')!==undefined&&readDate(remote,'DEADLINE')!==readDate(snapshot,'DEADLINE')||
+    ['RESPONSIBLE_ID','CREATED_BY'].some(field=>{
+     const current=bitrixId(fieldValue(remote,field));
+     return current!==null&&current!==bitrixId(fieldValue(snapshot,field));
+    });
   }).map(task=>task.id);
-  if(!changed.length)continue;
-  queued+=(await pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id)
+  if(changed.length)queued+=(await pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id)
    SELECT $1,$2,id FROM unnest($3::text[]) AS x(id)
    ON CONFLICT(portal,resource,external_id) DO UPDATE SET generation=bitrix_refresh_queue.generation+1,
     state='pending',error=NULL,retry_at=NULL,updated_at=now()
    WHERE bitrix_refresh_queue.state IN ('done','blocked')`,[portal,taskResource,changed])).rowCount??0;
+  await betweenBatches?.();
  }
  return {tracked:tracked.length,queued};
 }

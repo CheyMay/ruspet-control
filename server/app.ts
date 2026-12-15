@@ -32,7 +32,7 @@ import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions} from 
 import {ownerControls} from './owner-controls.js';
 import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,removeMeeting} from './meetings.js';
 import {meetingMaxParts} from '../shared/meetings.js';
-import {requestTaskReconciliation,taskIntegration} from './bitrix-fields.js';
+import {requestTaskReconciliation,taskIntegration,taskReconciliationStatus} from './bitrix-fields.js';
 import {bitrixTaskDetails} from './bitrix-task-details.js';
 import {taskBitrixFile} from './bitrix-task-files.js';
 import {readResultFile,removeResultFileDraft,resultFileIds,resultFileName,uploadResultFile} from './task-result-files.js';
@@ -298,6 +298,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/integration/refresh',async(req,res)=>{
   res.status(202).json(await requestTaskReconciliation(req.actor,String(req.params.id)));
+ });
+ app.get('/api/tasks/:id/integration/refresh',async(req,res)=>{
+  res.json(await taskReconciliationStatus(req.actor,String(req.params.id)));
  });
  app.get('/api/pilot/monitoring',async(req,res)=>res.json(await pilotMonitoring(req.actor,z.iso.date().optional().parse(req.query.day))));
  app.get('/api/pilot/monitoring/exchange',async(req,res)=>{

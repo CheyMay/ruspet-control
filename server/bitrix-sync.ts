@@ -19,10 +19,15 @@ export function bitrixId(value:unknown){
 }
 export function remoteTask(value:Record<string,unknown>):Remote{
  const id=bitrixId(value.id),deadline=date(value.deadline);
- if(!id||typeof value.title!=='string'||!value.title.trim()||typeof value.description!=='string'||!Object.hasOwn(value,'deadline')||(value.deadline&&!deadline)){
-  throw new BitrixError('Ответ Битрикс24 не содержит обязательных полей задачи.');
+ const title=value.title,description=value.description;
+ const validDeadline=Object.hasOwn(value,'deadline')&&(!value.deadline||!!deadline);
+ const validTitle=typeof title==='string'&&!!title.trim();
+ const validDescription=typeof description==='string';
+ if(!id||!validTitle||!validDescription||!validDeadline){
+  const fields=[!id&&'ID',!validTitle&&'TITLE',!validDescription&&'DESCRIPTION',!validDeadline&&'DEADLINE'].filter(Boolean);
+  throw new BitrixError('В ответе Битрикс24 отсутствуют или некорректны поля: '+fields.join(', ')+'.');
  }
- return {id,title:value.title,description:stripRuspetTaskReference(value.description),deadline,status:value.status==null?null:String(value.status),
+ return {id,title,description:stripRuspetTaskReference(description),deadline,status:value.status==null?null:String(value.status),
   responsibleId:bitrixId(value.responsibleId),createdBy:bitrixId(value.createdBy),chatId:bitrixId(value.chatId)};
 }
 export function planFields(base:Values,local:Values,remote:Values){

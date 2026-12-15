@@ -15,6 +15,8 @@ type LocalTask=Pick<Task,'id'|'title'|'description'|'deadline'|'status'|'creator
  checked_at:string|null;
  conflict:string|null;
  inbound_state:string|null;
+ inbound_error:string|null;
+ inbound_updated_at:string|null;
  outbound_state:string|null;
 };
 type FieldValue=string|number|boolean|null;
@@ -65,19 +67,29 @@ export async function auditBitrixTasks(request:BitrixRequest,id?:string,priceFie
  const {rows:tasks}=await pool.query<LocalTask>(`SELECT t.id,t.title,t.description,t.deadline,t.status,t.creator_id,t.assignee_id,
   t.price,t.source_fields,t.bitrix_task_control,t.acceptance_required,
   l.external_id::text,l.checked_at,l.conflict,l.baseline#>>'{inbound,status}' AS previous_status,
-  incoming.state AS inbound_state,outgoing.state AS outbound_state
+  incoming.state AS inbound_state,incoming.error AS inbound_error,incoming.updated_at AS inbound_updated_at,
+  outgoing.state AS outbound_state
   FROM bitrix_task_links l JOIN tasks t ON t.id=l.task_id
-  LEFT JOIN bitrix_refresh_queue incoming ON incoming.portal=$1 AND incoming.resource='task_inbound' AND incoming.external_id=l.external_id::text
+  LEFT JOIN LATERAL (
+   SELECT state,error,updated_at FROM bitrix_refresh_queue
+   WHERE portal=$1 AND external_id=l.external_id::text
+   AND (l.live_enabled AND resource='task' OR NOT l.live_enabled AND resource IN ('task_inbound','task_inbound_new'))
+   ORDER BY updated_at DESC,resource LIMIT 1
+  ) incoming ON true
   LEFT JOIN LATERAL (
    SELECT state FROM bitrix_operations WHERE task_id=t.id AND state NOT IN ('sent','canceled') ORDER BY sequence LIMIT 1
   ) outgoing ON true
   WHERE $2::bigint IS NULL OR l.external_id=$2::bigint ORDER BY l.external_id`,[request.portal,id??null]);
  if(id&&!tasks.length)return {id,linked:false};
+ const recentEvents=id?(await pool.query(`SELECT event,occurred_at AS "occurredAt",received_at AS "receivedAt" FROM bitrix_event_inbox
+  WHERE portal=$1 AND data->>'taskId'=$2 ORDER BY received_at DESC,id DESC LIMIT 5`,[request.portal,id])).rows:undefined;
  const people=await bitrixUserIds([...new Set(tasks.flatMap(task=>[task.assignee_id,task.creator_id]))]);
- const selection=[...taskFields,'TASK_CONTROL',...(priceField?[priceField]:[])];
+ const selection=[...taskFields,'CHANGED_DATE','TASK_CONTROL',...(priceField?[priceField]:[])];
  const findings=[];
  const byField:Record<string,number>={};
- const summary={linked:tasks.length,checked:0,withDifferences:0,withUnknownFields:0,withLocalPolicy:0,missing:0,byField};
+ const byInboundState:Record<string,number>={},byOutboundState:Record<string,number>={};
+ const summary={linked:tasks.length,checked:0,withDifferences:0,withUnknownFields:0,withLocalPolicy:0,missing:0,
+  byField,byInboundState,byOutboundState};
  for(let offset=0;offset<tasks.length;offset+=40){
   const batch=tasks.slice(offset,offset+40);
   const ids=new Set(batch.map(task=>task.external_id));
@@ -109,19 +121,26 @@ export async function auditBitrixTasks(request:BitrixRequest,id?:string,priceFie
    const localPolicy=fields.filter(field=>field.state==='local_policy');
    if(remote)summary.checked++;
    else summary.missing++;
-   if(differences.length)summary.withDifferences++;
+   if(differences.length){
+    summary.withDifferences++;
+    const incoming=task.inbound_state??'none',outgoing=task.outbound_state??'none';
+    byInboundState[incoming]=(byInboundState[incoming]??0)+1;
+    byOutboundState[outgoing]=(byOutboundState[outgoing]??0)+1;
+   }
    if(unknown.length)summary.withUnknownFields++;
    if(localPolicy.length)summary.withLocalPolicy++;
    for(const field of differences)byField[field.field]=(byField[field.field]??0)+1;
    if(id||!remote||differences.length||unknown.length){
     findings.push({
      id:task.external_id,taskId:task.id,bitrixAvailable:!!remote,lastSync:task.checked_at,
-     inboundState:task.inbound_state,outboundState:task.outbound_state,hasSyncConflict:!!task.conflict,
+     bitrixChangedAt:remote?date(fieldValue(remote,'CHANGED_DATE'))??null:null,
+     inboundState:task.inbound_state,inboundError:task.inbound_error,inboundUpdatedAt:task.inbound_updated_at,
+     outboundState:task.outbound_state,hasSyncConflict:!!task.conflict,
      differences:differences.map(field=>field.field),unknown:unknown.map(field=>field.field),
      ...(id?{fields:fields.map(field=>field.field==='description'?{field:field.field,state:field.state}:field)}:{})
     });
    }
   }
  }
- return {summary,findings};
+ return {summary,findings,...(id?{recentEvents}:{})};
 }

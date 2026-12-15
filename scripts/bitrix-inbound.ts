@@ -9,6 +9,7 @@ import {bitrixId} from '../server/bitrix-sync.js';
 import {readEventToken,taskWebhookEvents} from '../server/bitrix-events.js';
 import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconcileInboundTasks,tickInboundTasks} from '../server/bitrix-inbound.js';
 import {auditBitrixTasks} from '../server/bitrix-audit.js';
+import {inboundExchangeFailures} from '../server/bitrix-monitoring.js';
 
 let stopped=false;
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;});
@@ -16,17 +17,18 @@ try{
  const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'}}});
  const [command]=positionals;
  const id=values.id;
- assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status, inspect --id ID, audit [--id ID], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
+ assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status [--id ID], inspect --id ID, audit [--id ID], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
  const portal=process.env.BITRIX_PORTAL;
  assert(portal,400,'Укажите BITRIX_PORTAL.');
  if(command==='status'){
   const capture=(await pool.query('SELECT enabled,portal,verified_at FROM bitrix_event_capture WHERE id=1')).rows[0];
   const queue=(await pool.query(`SELECT resource,state,count(*)::int AS tasks FROM bitrix_refresh_queue
    WHERE portal=$1 AND resource IN ('task_inbound','task_inbound_new','task_inbound_comments','task_inbound_results') GROUP BY resource,state ORDER BY resource,state`,[portal])).rows;
-  const issues=(await pool.query(`SELECT external_id AS id,resource,error FROM bitrix_refresh_queue
-   WHERE portal=$1 AND resource IN ('task_inbound','task_inbound_new','task_inbound_comments','task_inbound_results') AND state IN ('failed','blocked') ORDER BY updated_at LIMIT 20`,[portal])).rows;
+  const issues=(await pool.query(`SELECT external_id AS id,resource,state,error,updated_at AS "updatedAt" FROM bitrix_refresh_queue
+   WHERE portal=$1 AND resource LIKE 'task_inbound%' AND state IN ('failed','blocked')
+   AND ($2::text IS NULL OR split_part(external_id,':',1)=$2) ORDER BY updated_at LIMIT 20`,[portal,id??null])).rows;
   const conflicts=(await pool.query("SELECT count(*)::int AS n FROM bitrix_task_links WHERE NOT live_enabled AND conflict IS NOT NULL")).rows[0].n;
-  console.log(JSON.stringify({capture,queue,issues,conflicts},null,2));
+  console.log(JSON.stringify({capture,queue,issues,conflicts,failures:await inboundExchangeFailures(portal)},null,2));
  }else{
   assert(process.env.BITRIX_INBOUND_TASKS==='true'&&process.env.BITRIX_WRITE_ENABLED==='false'&&
    inboundTransportAllowed(process.env.BITRIX_TRANSPORT),409,'Включите чтение задач по согласованному маршруту и отключите запись в этом обработчике.');
@@ -73,7 +75,11 @@ try{
    while(!stopped){
     if(Date.now()>=nextSnapshot){
      try{
-      console.log(JSON.stringify({reconciliation:await reconcileInboundTasks(request)}));
+      console.log(JSON.stringify({reconciliation:await reconcileInboundTasks(request,async()=>{
+       if(stopped)return;
+       const result=await tickInboundTasks(request);
+       if(result)console.log(JSON.stringify(result));
+      })}));
       if(process.env.BITRIX_INBOUND_NEW_TASKS==='true'){
        const since=new Date(Date.now()-2*86400000).toISOString();
        console.log(JSON.stringify({discovery:await discoverInboundTasks(request,since,undefined,'changed')}));

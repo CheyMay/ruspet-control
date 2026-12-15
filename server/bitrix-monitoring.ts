@@ -12,6 +12,20 @@ type Row={key:string;task_id:string|null;title:string|null;external_id:string|nu
 const pageSize=30;
 const access=(actor:User)=>assert(actor.role==='admin',403,'Очередь обмена доступна администратору.');
 
+export async function inboundExchangeFailures(portal?:string){
+ type Reason={resource:string;state:string;error:string|null;count:number};
+ const {rows:[result]}=await pool.query<{operations:number;tasks:number;reasons:Reason[]}>(`WITH failures AS (
+  SELECT resource,external_id,state,error FROM bitrix_refresh_queue
+  WHERE resource LIKE 'task_inbound%' AND state IN ('failed','blocked') AND ($1::text IS NULL OR portal=$1)
+ ), reasons AS (
+  SELECT resource,state,error,count(*)::int AS count FROM failures GROUP BY resource,state,error
+ )
+ SELECT count(*)::int AS operations,count(DISTINCT split_part(external_id,':',1))::int AS tasks,
+  (SELECT coalesce(jsonb_agg(reasons ORDER BY count DESC,resource,state,error),'[]'::jsonb) FROM reasons) AS reasons
+ FROM failures`,[portal??null]);
+ return result;
+}
+
 export async function exchangeOperations(actor:User,queue:ExchangeQueue,page:number){
  access(actor);
  const inbound=queue==='inboundWaiting'||queue==='inboundErrors';
@@ -32,7 +46,8 @@ export async function exchangeOperations(actor:User,queue:ExchangeQueue,page:num
    WHERE o.state=ANY($1) ORDER BY o.sequence`;
  const {rows}=queue==='conflicts'?await pool.query<Row>(query+' LIMIT $1 OFFSET $2',[pageSize+1,page*pageSize]):
   await pool.query<Row>(query+' LIMIT $2 OFFSET $3',[states,pageSize+1,page*pageSize]);
- return {more:rows.length>pageSize,rows:rows.slice(0,pageSize).map(row=>({...row,number:row.task_id?
+ const failures=queue==='inboundErrors'?await inboundExchangeFailures():undefined;
+ return {more:rows.length>pageSize,failures,rows:rows.slice(0,pageSize).map(row=>({...row,number:row.task_id?
   taskNumber({id:row.task_id,bitrix_id:row.external_id,local_number:row.local_number}):row.external_id}))};
 }
 

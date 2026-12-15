@@ -100,13 +100,27 @@ export async function taskIntegration(actor:User,id:string,includeFields=true){
  return {linked:true,enabled,changes,confirmedAt,canRefresh:actor.role==='admin',operationId:op?.event_id||null,paused:enabled&&!cfg.enabled,state:op?.state||(enabled?(link.conflict?'blocked':cfg.enabled?'synced':'paused'):'read_only'),error:op?.error||link.conflict||null,checkedAt:link.checked_at,fetchedAt:source?.fetched_at,externalId:String(link.external_id),fields};
 }
 
-export async function requestTaskReconciliation(actor:User,id:string){
+async function taskReconciliationLink(actor:User,id:string){
  assert(actor.role==='admin',403,'Запуск сверки доступен администратору.');
- const link=(await pool.query(`SELECT t.id,l.live_enabled,l.external_id::text,
+ const link=(await pool.query<{live_enabled:boolean;external_id:string;pending_deadline:boolean;portal:string;
+  state:string|null;error:string|null;conflict:string|null}>(`SELECT l.live_enabled,l.external_id::text,l.conflict,q.state,q.error,
   EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL) AS pending_deadline,
   coalesce(c.portal,g.portal) AS portal FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id
-  CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g WHERE t.id=$1 AND c.id=1 AND g.id=1`,[id])).rows[0];
+  CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g
+  LEFT JOIN bitrix_refresh_queue q ON q.portal=coalesce(c.portal,g.portal) AND q.external_id=l.external_id::text
+   AND q.resource=CASE WHEN l.live_enabled THEN 'task' ELSE 'task_inbound' END
+  WHERE t.id=$1 AND c.id=1 AND g.id=1`,[id])).rows[0];
  assert(link?.portal,409,'Для задачи нужно подтвердить связь с порталом Битрикс24.');
+ return link;
+}
+
+export async function taskReconciliationStatus(actor:User,id:string){
+ const {state,error,conflict}=await taskReconciliationLink(actor,id);
+ return {state,error:error??(state==='done'?conflict:null)};
+}
+
+export async function requestTaskReconciliation(actor:User,id:string){
+ const link=await taskReconciliationLink(actor,id);
  await queueRefresh(pool,link.portal,link.live_enabled?'task':'task_inbound',link.external_id);
  if(!link.live_enabled&&link.pending_deadline)await queueRefresh(pool,link.portal,deadlineHistoryResource,link.external_id);
  return {queued:true};

@@ -15,4 +15,10 @@
 .bitrix-exchange-queue .table-scroll{margin-block:.65rem}
 .bitrix-exchange-queue td{max-width:38ch;white-space:normal;overflow-wrap:anywhere}
 .bitrix-exchange-queue td>.text-button,.bitrix-exchange-queue td>small{display:block;margin-top:.25rem}
+.bitrix-exchange-queue .exchange-task-link{max-width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.bitrix-exchange-queue .exchange-notice{margin:0 0 .65rem;padding:.55rem .75rem;border-left:2px solid var(--theme-accent);background:var(--theme-surface-soft)}
+.exchange-failure-reasons summary{cursor:pointer;padding:.5rem 0;font-weight:600}
+.exchange-failure-reasons ul{margin:.25rem 0 .75rem;padding-inline-start:1.35rem}
+.exchange-failure-reasons li{margin:.25rem 0;overflow-wrap:anywhere}
+.exchange-failure-reasons small{color:var(--theme-text-secondary)}
 .exchange-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}

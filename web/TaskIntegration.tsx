@@ -1,18 +1,20 @@
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 import {integrationLabels} from '../shared/integration-status.js';
+import {useBitrixReconciliation} from './bitrix-reconciliation.js';
 type Comparison={field:string;local:unknown;remote:unknown;matched:boolean;checkedAt:string|null;action:string};
 type Integration={changes?:Comparison[];checkedAt?:string;confirmedAt?:string;operationId?:string|null;canRefresh?:boolean;linked:boolean;state:string;error:string|null;externalId?:string;paused?:boolean;fetchedAt?:string;fields:{code:string;title:string;value:unknown}[]};
 const timestamp=(value?:string|null)=>value?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК':'—';
 const showValue=(value:unknown)=>value===null||value===undefined?'—':typeof value==='boolean'?value?'Да':'Нет':String(value);
 export function TaskIntegration({id,version}:{id:string;version:number}){
- const [requestPending,setRequestPending]=useState(false),[requestMessage,setRequestMessage]=useState('');
+ const {reconcile,busy:requestPending,message:requestMessage}=useBitrixReconciliation();
+ const [reload,setReload]=useState(0);
  const [value,setValue]=useState<Integration|null>(null),[error,setError]=useState('');
  useEffect(()=>{
   let active=true,pending=false;setValue(null);setError('');
   async function refresh(){if(pending)return;pending=true;try{const result=await api<Integration>('/tasks/'+encodeURIComponent(id)+'/integration');if(active){setValue(result);setError('');}}catch(e){if(active)setError((e as Error).message);}finally{pending=false;}}
   void refresh();const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh()},15000);return()=>{active=false;clearInterval(timer)};
- },[id,version]);
+ },[id,version,reload]);
  if(error)return <p className="source-banner" role="alert">Не удалось проверить обмен: {error}</p>;
  if(!value)return <p className="muted">Проверяем состояние обмена…</p>;
  return <section className="task-integration" aria-label="Обмен с Битрикс24"><strong role="status">{integrationLabels[value.state]||value.state}{value.externalId&&' · № '+value.externalId}</strong>{value.paused&&value.state!=='paused'&&<p>Отправка приостановлена.</p>}{value.error&&<p className="alert error">{value.error}</p>}
@@ -20,11 +22,8 @@ export function TaskIntegration({id,version}:{id:string;version:number}){
   <small>Последнее чтение · {timestamp(value.fetchedAt)}. Последняя подтверждённая отправка · {timestamp(value.confirmedAt)}.</small>
   {value.operationId&&<small>Операция · {value.operationId}</small>}
   {value.canRefresh&&<button type="button" className="button secondary" disabled={requestPending} onClick={async()=>{
-   setRequestPending(true);setRequestMessage('');
-   try{await api('/tasks/'+encodeURIComponent(id)+'/integration/refresh','POST');setRequestMessage('Сверка поставлена в очередь.');}
-   catch(error){setRequestMessage((error as Error).message);}
-   finally{setRequestPending(false);}
-  }}>Запросить сверку</button>}
+   await reconcile(id);setReload(value=>value+1);
+  }}>{requestPending?'Проверяем…':'Запросить сверку'}</button>}
   {requestMessage&&<p role="status">{requestMessage}</p>}
  </div>}
  {!!value.changes?.length&&<details><summary>Сверить значения РУСПЭТ и Битрикса</summary>
