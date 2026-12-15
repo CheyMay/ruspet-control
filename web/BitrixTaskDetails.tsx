@@ -67,10 +67,10 @@ function Checklist({items,state}:{items:BitrixChecklistItem[];state:BitrixTaskDe
  for(const item of children.get(null)??[])visit(item,0);
  for(const item of items)visit(item,0);
  const steps=ordered.filter(row=>!row.heading);
- if(!items.length)return <p className="muted">{state==='pending'?'Загружаем чек-листы…':
-  state==='unavailable'?'Чек-листы из Битрикс24 пока недоступны.':'Чек-листов нет.'}</p>;
+ if(!items.length)return <p className="muted">{state==='pending'?'Загружаем чек-листы Битрикс24…':
+  state==='unavailable'?'Чек-листы из Битрикс24 пока недоступны.':'В Битрикс24 чек-листов нет.'}</p>;
  return <section aria-label="Чек-листы Битрикс24">
-  <h4>Чек-листы · {steps.filter(row=>row.item.done).length} из {steps.length}</h4>
+  <h4>Битрикс24 <small>{steps.filter(row=>row.item.done).length} из {steps.length}</small></h4>
   <ul className="bitrix-detail-checklist">{ordered.map(({item,level,heading})=><li key={item.id} style={{paddingInlineStart:Math.min(level,4)*14}}>
    {heading?<strong>{item.title}</strong>:<><span aria-label={item.done?'Выполнено':'Открыто'}>{item.done?'✓':'○'}</span> {item.title}</>}
    {item.deadline&&<small> · {date.format(new Date(item.deadline))} МСК</small>}
@@ -78,17 +78,18 @@ function Checklist({items,state}:{items:BitrixChecklistItem[];state:BitrixTaskDe
  </section>;
 }
 
-export function BitrixTaskData({id,version,openTask}:{id:string;version:number;openTask:(id:string)=>void}){
- const [value,setValue]=useState<BitrixTaskDetails|null>(null),[expanded,setExpanded]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[loading,setLoading]=useState(false);
+export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:string;version:number;openTask:(id:string)=>void;checklistOnly?:boolean}){
+ const [value,setValue]=useState<BitrixTaskDetails|null>(null),[expanded,setExpanded]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[loading,setLoading]=useState(true);
+ const loadExpanded=expanded||checklistOnly;
  useEffect(()=>{
   let active=true,timer:ReturnType<typeof setTimeout>;
   const until=Date.now()+60000;
   async function load(){
    try{
-    const data=await api<BitrixTaskDetails|null>('/tasks/'+encodeURIComponent(id)+'/bitrix-details'+(expanded?'?expanded=1':''),'GET',undefined,{timeout:8000});
+    const data=await api<BitrixTaskDetails|null>('/tasks/'+encodeURIComponent(id)+'/bitrix-details'+(loadExpanded?'?expanded=1':''),'GET',undefined,{timeout:8000});
     if(active){
      setValue(data);setError('');
-     if(expanded&&data?.pending&&Date.now()<until)timer=setTimeout(load,5000);
+     if((checklistOnly?data?.checklist.state==='pending':loadExpanded&&data?.pending)&&Date.now()<until)timer=setTimeout(load,5000);
     }
    }catch(e){if(active)setError(e instanceof Error?e.message:'Не получилось загрузить данные.');}
    finally{if(active)setLoading(false);}
@@ -96,7 +97,12 @@ export function BitrixTaskData({id,version,openTask}:{id:string;version:number;o
   setLoading(true);
   void load();
   return()=>{active=false;clearTimeout(timer);};
- },[id,version,expanded,reload]);
+ },[id,version,loadExpanded,checklistOnly,reload]);
+ if(checklistOnly)return <div className="task-native-checklist">
+  {error?<p role="status" className="muted">Не удалось загрузить чек-листы Битрикс24. <button type="button" className="text-button" onClick={()=>setReload(n=>n+1)}>Повторить</button></p>:
+   value?<Checklist items={value.checklist.items} state={value.checklist.state}/>:
+   <p role="status" className="muted">{loading?'Загружаем чек-листы Битрикс24…':'Чек-листы из Битрикс24 пока недоступны.'}</p>}
+ </div>;
  const people=(role:'auditor'|'accomplice')=>value?.people.filter(person=>person.role===role).map(person=>person.name).join(', ');
  return <>
   {!!value?.files.length&&<section className="task-card-section" aria-label="Файлы задачи"><h3>Файлы задачи</h3>
@@ -117,7 +123,6 @@ export function BitrixTaskData({id,version,openTask}:{id:string;version:number;o
      <ListReferences label="Зависит от задач в Битрикс24" rows={value.references.related} open={openTask}/>
      {[...value.settings,...value.customFields].map((item,i)=><div key={item.label+i}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>
-    <Checklist items={value.checklist.items} state={value.checklist.state}/>
     {value.checkedAt&&<small className="muted">Последнее чтение · {date.format(new Date(value.checkedAt))} МСК</small>}
    </>}
   </div>}

@@ -161,7 +161,7 @@ input::placeholder,textarea::placeholder { color:var(--theme-text-muted); opacit
  ) {
   background-color:var(--wallpaper-panel-active);
  }
- :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.drawer,.modal) {
+ :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.drawer:not(.task-card),.modal) {
   background-color:var(--wallpaper-dialog);
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.topbar,.mobile-workspace-header) {

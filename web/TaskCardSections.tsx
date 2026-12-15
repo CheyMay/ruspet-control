@@ -1,5 +1,5 @@
-import {TaskId} from './TaskId.js';
 import {useState,type ReactNode} from 'react';
+import {ChevronRight,GitPullRequest} from 'lucide-react';
 import {ResultFileLinks} from './TaskWorkflow.js';
 import {activeTaskApproval} from '../shared/actions.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
@@ -8,6 +8,26 @@ import type {TaskEditAccess} from '../shared/task-edit.js';
 import {unassignedBranch} from '../shared/branches.js';
 
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
+
+export function taskCardPage(section:string){
+ switch(section){
+  case 'decisions':case 'approvals':case 'result':case 'result-review':case 'edit-approval':return 'decisions';
+  case 'discussion':return 'discussion';
+  case 'history':return 'history';
+  case 'details':case 'links':case 'delegate':case 'fields':case 'exchange':case 'branch-notice':return 'details';
+  default:return 'info';
+ }
+}
+
+export function TaskDecisionSummary({title,summary,open}:{title:string;summary?:string|null;open?:()=>void}){
+ const content=<>
+  <GitPullRequest size={17} aria-hidden="true"/>
+  <span><strong>{title}</strong>{summary&&<small>{summary}</small>}</span>
+  {open&&<ChevronRight size={17} aria-hidden="true"/>}
+ </>;
+ return open?<button type="button" className="task-decision-link" onClick={open}>{content}</button>:
+  <div className="task-decision-link">{content}</div>;
+}
 
 export function TaskCardDisclosure({section,label,children,initiallyOpen=false}:{section?:string;label:ReactNode;children:ReactNode;initiallyOpen?:boolean}){
  const [open,setOpen]=useState(initiallyOpen);
@@ -104,13 +124,13 @@ export function TaskEditPanel({task,access,users,busy,act}:{task:Task;access:Tas
 }
 
 const flag=(value:boolean|null)=>value===null?'Не указано':value?'Да':'Нет';
-export function TaskCardFields({task,showPlanning,date}:{task:Task;showPlanning:boolean;date:(value:string|null,full?:boolean)=>string}){
+export function TaskCardFields({task,showPlanning,date,facts}:{task:Task;showPlanning:boolean;date:(value:string|null,full?:boolean)=>string;facts?:ReactNode}){
  const source=Object.entries(task.source_fields??{}).filter(([key])=>showPlanning||!/план/iu.test(key));
  const {letter,sales}=taskApprovalPolicy(task);
  return <>
   <section className="task-card-section">
-   <h3>Параметры</h3>
    <dl className="task-card-fields">
+    {facts}
     <div><dt>Важная задача</dt><dd>{flag(task.important)}</dd></div>
     {(letter||sales)&&<div><dt>Перенос срока и закрытие</dt><dd>{letter==='П'?
      sales?'Постановщик → руководитель продаж':'Постановщик':sales?'Руководитель продаж':'Исполнитель'}{!letter&&' участвует в согласовании'}</dd></div>}
@@ -118,7 +138,6 @@ export function TaskCardFields({task,showPlanning,date}:{task:Task;showPlanning:
      <label><input type="checkbox" aria-label="Приёмка результата постановщиком" checked={task.bitrix_task_control} disabled/> {task.bitrix_task_control?'Требуется по Битрикс24':'Выключена в Битрикс24'}</label>}
      {task.delegated_from_id&&task.bitrix_task_control===false&&<small>Поручение принимает руководитель.</small>}</dd></div>}
     <div><dt>Риск потери клиента</dt><dd>{flag(task.customer_risk)}</dd></div>
-    <div><dt>Родительская задача</dt><dd>{task.parent_id?<TaskId number={task.parent_id}/>: 'Не указана'}</dd></div>
     <div><dt>Первоначальный крайний срок</dt><dd>{date(task.original_deadline,true)}</dd></div>
     {showPlanning&&<><div><dt>Плановое начало · МСК</dt><dd>{date(task.planned_start??null,true)}</dd></div>
      <div><dt>Плановое окончание · МСК</dt><dd>{date(task.planned_end,true)}</dd></div></>}

@@ -22,6 +22,7 @@ const bitrixTags=/\[(USER|URL|B|I|U|S|QUOTE)(?:=([^\]\r\n]+))?\]([\s\S]*?)\[\/\1
 
 function bitrixText(body:string,origin:string|null,depth=0):ReactNode{
  if(depth>=4)return body;
+ if(depth===0)body=body.replace(/\[\/p\]\s*\[p\]/gi,'\n\n').replace(/\[\/?p\]/gi,'').trim();
  const parts:ReactNode[]=[];
  let offset=0;
  for(const match of body.matchAll(bitrixTags)){
