@@ -10,7 +10,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
-import {retainOwnerTaskParties} from './bitrix-people.js';
+import {missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
@@ -56,7 +56,7 @@ async function peopleFor(request:BitrixRequest,raw:Record<string,unknown>,db:Db=
  const candidates=(await db.query(`SELECT DISTINCT s.bitrix_id::text,s.user_id,u.name FROM staff_directory s
   JOIN users u ON u.id=s.user_id WHERE s.enabled AND NOT u.root_access AND s.bitrix_id=ANY($1::text[])
   AND NOT EXISTS(SELECT 1 FROM bitrix_user_links b WHERE b.user_id=s.user_id)`,[missing])).rows;
- for(const id of missing)assert(candidates.filter(row=>row.bitrix_id===id).length===1,409,`Сопоставьте сотрудника Битрикс24 #${id} со справочником РУСПЭТ.`);
+ for(const id of missing)assert(candidates.filter(row=>row.bitrix_id===id).length===1,409,missingBitrixStaff(id!));
  const people=await request<Person[]>('user.get',{FILTER:{ID:missing},select:['ID','NAME','LAST_NAME','SECOND_NAME']});
  assert(Array.isArray(people),409,'Битрикс24 не вернул профили участников задачи.');
  for(const id of missing){

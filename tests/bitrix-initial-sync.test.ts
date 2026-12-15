@@ -614,3 +614,59 @@ test('Bitrix task control follows incoming events and direct completion cannot a
   await db.pool.query('DELETE FROM bitrix_refresh_queue WHERE portal=$1 AND external_id=$2',[portal,id]);
  }
 });
+
+test('Bitrix staff sync adds confirmed identities without changing established profiles or opening logins',async()=>{
+ const {syncBitrixStaff}=await import('../server/bitrix-staff.js');
+ const {missingBitrixStaff}=await import('../server/bitrix-people.js');
+ await db.pool.query(`INSERT INTO users(id,name,role,branch_id,position) VALUES
+  ('staff-linked-fixture','Сотрудник Связанный','branch_manager','Тестовый филиал','Тестовая должность'),
+  ('staff-directory-fixture','Сотрудник Справочный','employee','Тестовый филиал','Тестовая должность'),
+  ('staff-contested-fixture','Сотрудник Спорный','employee','Тестовый филиал','Тестовая должность'),
+  ('staff-homonym-fixture','Сотрудник Одноимённый','employee','Тестовый филиал','Тестовая должность')`);
+ await db.pool.query("INSERT INTO bitrix_user_links(user_id,external_id) VALUES('staff-linked-fixture',7001)");
+ await db.pool.query(`INSERT INTO staff_directory(id,source_key,name,name_key,organisation,department,emails,phones,bitrix_id,user_id)
+  VALUES($1,'staff-sync-test','Сотрудник Справочный','сотрудник справочный','Тест','Тест','{}','{}','7002','staff-directory-fixture'),
+        ($2,'staff-sync-test-a','Сотрудник Спорный','сотрудник спорный','Тест','Тест','{}','{}','7007','staff-contested-fixture'),
+        ($3,'staff-sync-test-b','Сотрудник Спорный','сотрудник спорный','Тест','Тест','{}','{}','7008','staff-contested-fixture')`,
+  [randomUUID(),randomUUID(),randomUUID()]);
+ await db.pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id,state,error)
+  VALUES($1,'task_inbound','7020','blocked',$2),($1,'task_inbound_new','7021','blocked',$3),
+   ($1,'task_inbound','7022','blocked',$4),($1,'task_inbound','7023','blocked','Ошибка доступа')`,
+  [portal,missingBitrixStaff('7003'),missingBitrixStaff('7002'),missingBitrixStaff('7004')]);
+ const person=(id:number,name:string)=>({ID:String(id),NAME:name,LAST_NAME:'Сотрудник',ACTIVE:'Y',UF_DEPARTMENT:['1'],USER_TYPE:'employee'});
+ // Force a second page while keeping the fixture roster small.
+ const external=Array.from({length:50},(_,i)=>({...person(6951+i,'Гость '+i),USER_TYPE:'extranet'}));
+ const rows=[...external,person(7001,'Изменённый'),person(7002,'Справочный'),person(7003,'Новый'),person(7004,'Одноименный'),
+  {...person(7005,'Уволенный'),ACTIVE:false},{...person(7006,'Без подразделения'),UF_DEPARTMENT:[]},person(7007,'Спорный')];
+ let repeatPage=false;
+ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any)=>{
+  assert.equal(method,'user.get');
+  const cursor=params.FILTER['>ID'];
+  assert.equal(params.FILTER.ACTIVE,'Y');
+  if(repeatPage&&cursor!=='0')return [rows[0]] as T;
+  return rows.filter(row=>Number(row.ID)>Number(cursor)).slice(0,50) as T;
+ },{portal,mode:'webhook' as const});
+ const oldProfiles=()=>db.pool.query("SELECT * FROM users WHERE id LIKE 'staff-%-fixture' ORDER BY id").then(r=>r.rows);
+ const before=await oldProfiles();
+ const preview=await syncBitrixStaff(request);
+ assert.equal(preview.applied,false);
+ assert.deepEqual(preview.added.map(item=>item.id),['7002','7003']);
+ assert.deepEqual(preview.review.map(item=>item.id),['7004','7007']);
+ assert.equal((await db.pool.query("SELECT id FROM users WHERE id='bitrix-7003'")).rowCount,0);
+ repeatPage=true;
+ await assert.rejects(syncBitrixStaff(request,true),/вне порядка/);
+ assert.equal((await db.pool.query("SELECT id FROM users WHERE id='bitrix-7003'")).rowCount,0);
+ repeatPage=false;
+ const result=await syncBitrixStaff(request,true);
+ assert.deepEqual(result.summary,{existing:1,created:1,linkedExisting:1,needsReview:2,skipped:52,requeued:2});
+ assert.deepEqual(await oldProfiles(),before);
+ const profile=(await db.pool.query(`SELECT u.role,u.root_access,u.branch_id,u.name,l.external_id::text,
+  EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id) AS login,
+  EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id) AS telegram
+  FROM users u JOIN bitrix_user_links l ON l.user_id=u.id WHERE u.id='bitrix-7003'`)).rows[0];
+ assert.deepEqual(profile,{role:'employee',root_access:false,branch_id:'Не указан',name:'Сотрудник Новый',external_id:'7003',login:false,telegram:false});
+ assert.deepEqual((await db.pool.query("SELECT state FROM bitrix_refresh_queue WHERE portal=$1 AND external_id BETWEEN '7020' AND '7023' ORDER BY external_id",[portal])).rows,
+  [{state:'pending'},{state:'pending'},{state:'blocked'},{state:'blocked'}]);
+ const repeated=await syncBitrixStaff(request,true);
+ assert.deepEqual(repeated.summary,{existing:3,created:0,linkedExisting:0,needsReview:2,skipped:52,requeued:0});
+});

@@ -10,14 +10,15 @@ import {readEventToken,taskWebhookEvents} from '../server/bitrix-events.js';
 import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconcileInboundTasks,tickInboundTasks} from '../server/bitrix-inbound.js';
 import {auditBitrixTasks} from '../server/bitrix-audit.js';
 import {inboundExchangeFailures} from '../server/bitrix-monitoring.js';
+import {syncBitrixStaff} from '../server/bitrix-staff.js';
 
 let stopped=false;
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;});
 try{
- const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'}}});
+ const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'},apply:{type:'boolean'}}});
  const [command]=positionals;
  const id=values.id;
- assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status [--id ID], inspect --id ID, audit [--id ID], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
+ assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status [--id ID], inspect --id ID, audit [--id ID], sync-staff [--apply], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
  const portal=process.env.BITRIX_PORTAL;
  assert(portal,400,'Укажите BITRIX_PORTAL.');
  if(command==='status'){
@@ -36,7 +37,9 @@ try{
   assert(!field||/^UF_[A-Z0-9_]+$/.test(field),400,'Для цены нужен точный код UF-поля.');
   const request=await bitrixClient();
   assert(request.mode==='webhook',409,'Нужен входящий вебхук Битрикс24 для чтения.');
-  if(command==='audit'){
+  if(command==='sync-staff'){
+   console.log(JSON.stringify(await syncBitrixStaff(request,values.apply),null,2));
+  }else if(command==='audit'){
    console.log(JSON.stringify(await auditBitrixTasks(request,id,field),null,2));
   }else if(command==='inspect'){
    assert(id,400,'Укажите --id задачи Битрикс24.');
@@ -72,7 +75,18 @@ try{
    console.log(JSON.stringify(await backfillInboundTasks(request,values.ids.split(','))));
   }else if(command==='watch'){
    let nextSnapshot=Date.now()+10*60*1000;
+   let nextStaffSync=Date.now();
    while(!stopped){
+    if(Date.now()>=nextStaffSync){
+     try{
+      const {summary}=await syncBitrixStaff(request,true);
+      console.log(JSON.stringify({staffSync:summary}));
+      nextStaffSync=Date.now()+60*60*1000;
+     }catch(error){
+      console.error(error instanceof AppError||error instanceof BitrixError?error.message:'Не удалось сверить сотрудников Битрикс24.');
+      nextStaffSync=Date.now()+5*60*1000;
+     }
+    }
     if(Date.now()>=nextSnapshot){
      try{
       console.log(JSON.stringify({reconciliation:await reconcileInboundTasks(request,async()=>{

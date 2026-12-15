@@ -2,6 +2,8 @@ import {pool,type Db} from './db.js';
 
 type Parties={creator_id:string;assignee_id:string};
 
+export const missingBitrixStaff=(id:string)=>`Сопоставьте сотрудника Битрикс24 #${id} со справочником РУСПЭТ.`;
+
 export async function bitrixUserIds(userIds:string[],db:Db=pool){
  const {rows}=await db.query<{id:string;external_id:string|null}>(`SELECT u.id,coalesce(direct.external_id,profile.external_id)::text AS external_id
   FROM users u LEFT JOIN bitrix_user_links direct ON direct.user_id=u.id
