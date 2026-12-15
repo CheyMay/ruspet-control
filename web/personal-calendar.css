@@ -49,5 +49,14 @@
 .assignment-queue .assignment-title { text-align:left; min-width:0; overflow-wrap:anywhere; }
 .assignment-queue .assignment-description { margin:4px 0 0; overflow-wrap:anywhere; }
 .personal-task-plan.awaiting-acceptance { margin-bottom:1rem; border:1px solid var(--theme-accent); }
+.planning-queue { --planning-inset:clamp(12px,2.4vw,22px); margin-block-end:16px; min-inline-size:0; }
+.planning-queue > .panel-heading { padding-inline:var(--planning-inset); }
+.planning-queue > .panel-heading .button { white-space:normal; }
+.planning-queue-tabs { padding:0 var(--planning-inset) 12px; }
+.planning-queue-tabs .button { text-align:left; white-space:normal; }
+.planning-queue-content { padding:0 var(--planning-inset) 14px; }
+.planning-queue-empty { color:var(--theme-text-secondary); }
+.planning-queue .work-row { padding-inline:0; overflow-wrap:anywhere; }
+.planning-queue .work-row-content .text-button { text-align:left; }
 
 .bulk-review{padding:.65rem 0}

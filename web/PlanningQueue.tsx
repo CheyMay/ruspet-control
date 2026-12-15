@@ -53,16 +53,17 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,in
  }
  if(compact&&!Object.values(queue).some(tasks=>tasks.length)&&!message)return null;
  const link=(task:CalendarTask)=><button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title}</button>;
- return <section className="panel personal-task-plan" aria-label="Очередь планирования">
+ return <section className="panel personal-task-plan planning-queue" aria-label="Очередь планирования">
   <div className="panel-heading"><h2>Планирование задач</h2>
    <button type="button" className="button secondary" disabled={busy} onClick={()=>{setMulti(!multi);setSelected([]);setBlocked([]);}}>
     {multi?'По одной задаче':'Выбрать несколько'}</button>
   </div>
-  <div className="calendar-actions" role="group" aria-label="Задачи для планирования">
+  <div className="calendar-actions planning-queue-tabs" role="group" aria-label="Задачи для планирования">
    {(Object.keys(labels) as Bucket[]).map(key=><button type="button" className={bucket===key?'button primary':'button secondary'}
     disabled={busy} key={key} aria-pressed={bucket===key} onClick={()=>pick(key)}>{labels[key]} · {queue[key].length}</button>)}
   </div>
-  {!current&&<p className="muted">В этой очереди задач нет.</p>}
+  <div className="planning-queue-content">
+  {!current&&<p className="planning-queue-empty">В этой очереди задач нет.</p>}
   {multi&&rows.length>0&&<ul className="calendar-task-list">{rows.map(task=><li key={task.id}>
    <label><input type="checkbox" aria-label={task.title} checked={selected.includes(task.id)}
     disabled={busy||selected.length>=30&&!selected.includes(task.id)}
@@ -85,5 +86,6 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,in
   {!!blocked.length&&multi&&<ul className="calendar-task-list">{blocked.map(task=><li key={task.id}>{link(task)}
    <button type="button" className="text-button" disabled={busy} onClick={()=>deadline(task.id,day)}>Запросить перенос срока</button>
   </li>)}</ul>}
+  </div>
  </section>;
 }

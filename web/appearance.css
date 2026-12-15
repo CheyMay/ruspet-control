@@ -135,17 +135,21 @@ input::placeholder,textarea::placeholder { color:var(--theme-text-muted); opacit
 :root[data-wallpaper]:not([data-wallpaper="plain"]) body {isolation:isolate}
 :root[data-wallpaper]:not([data-wallpaper="plain"]) body::before {
  content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+ inline-size:100vw;
+ block-size:100lvh;
  background:linear-gradient(var(--wallpaper-shade) 44%,var(--wallpaper-edge-shade)),var(--wallpaper-image) center / cover no-repeat;
 }
 :root[data-wallpaper]:not([data-wallpaper="plain"]) .mobile-workspace {background-color:transparent}
 
 @media screen {
+ html {scrollbar-gutter:stable}
  :root[data-wallpaper]:not([data-wallpaper="plain"]) {
-  --wallpaper-panel:color-mix(in srgb,var(--theme-surface) 65%,transparent);
-  --wallpaper-panel-active:color-mix(in srgb,var(--theme-surface-raised) 65%,transparent);
+  --wallpaper-panel:color-mix(in srgb,var(--theme-surface) 88%,transparent);
+  --wallpaper-panel-active:color-mix(in srgb,var(--theme-surface-raised) 93%,transparent);
+  --wallpaper-dialog:color-mix(in srgb,var(--theme-surface) 96%,transparent);
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(
-  .sidebar,.topbar,.mobile-workspace-header,.panel,.drawer,.modal,
+  .panel,
   .queue-card,.work-card,.personal-metrics > button,.kanban-toolbar,.kanban-lane-header,.kanban-card,
   .mobile-device-notifications
  ) {
@@ -153,21 +157,25 @@ input::placeholder,textarea::placeholder { color:var(--theme-text-muted); opacit
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(
   .queue-card:hover,.work-card[aria-pressed="true"],.personal-metrics > button:hover,
-  .personal-metrics > button:focus-visible,.kanban-card:hover,.sidebar nav button:hover,.sidebar nav button.active
+  .personal-metrics > button:focus-visible,.kanban-card:hover
  ) {
   background-color:var(--wallpaper-panel-active);
  }
- :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.topbar,.mobile-workspace-header,.drawer,.modal) {
-  backdrop-filter:blur(8px);
+ :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.drawer,.modal) {
+  background-color:var(--wallpaper-dialog);
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) :is(.topbar,.mobile-workspace-header) {
-  background-color:color-mix(in srgb,var(--theme-chrome) 65%,transparent);
+  background-color:color-mix(in srgb,var(--theme-chrome) 88%,transparent);
+  backdrop-filter:blur(8px);
+ }
+ :root[data-wallpaper]:not([data-wallpaper="plain"]) .sidebar {
+  background-color:color-mix(in srgb,var(--theme-surface) 65%,transparent);
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) .panel :is(.panel-footer,.chart-footer,.focus-task) {
   background-color:transparent;
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) .panel .focus-task:hover {
-  background-color:color-mix(in srgb,var(--theme-surface-raised) 35%,transparent);
+  background-color:color-mix(in srgb,var(--theme-surface-raised) 58%,transparent);
  }
  :root[data-wallpaper]:not([data-wallpaper="plain"]) .kanban-lane {
   background-color:color-mix(in srgb,var(--theme-surface-soft) 18%,transparent);

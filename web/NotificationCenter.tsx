@@ -35,7 +35,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh}:{items:N
    <summary>Push и звук</summary>
    {setup&&<><DeviceNotifications install userId={userId}/><NotificationSound userId={userId}/></>}
   </details>}
-  <div className="tabs" aria-label="Фильтр уведомлений">
+  <div className="tabs notice-filters" role="group" aria-label="Фильтр уведомлений">
    {(['new','important','all'] as const).map(key=><button key={key} className={filter===key?'selected':''}
     onClick={()=>setFilter(key)} aria-pressed={filter===key}>{{new:'Новые',important:'Важные',all:'Все'}[key]}</button>)}
   </div>
