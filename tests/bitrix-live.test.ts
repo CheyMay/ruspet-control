@@ -130,10 +130,51 @@ test('a root task blocked before creation uses the linked employee and keeps the
   const refreshed=(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
   assert.equal(refreshed.title,'Название изменилось в Битрикс24');
   assert.equal(refreshed.creator_id,root.id);
+  const integration=await fields.taskIntegration(root,id);
+  assert.equal(integration.changes?.find(row=>row.field==='Постановщик')?.matched,true);
   assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM bitrix_user_links WHERE external_id=201")).rows[0].n,1);
  }finally{
   await db.pool.query("UPDATE bitrix_operations SET state='canceled' WHERE task_id=$1 AND state<>'sent'",[id]);
   await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+ }
+});
+
+test('live audit compares linked tasks without refreshing the cache or queuing task changes',async()=>{
+ const {auditBitrixTasks}=await import('../server/bitrix-audit.js');
+ const task=await makeLinked('9797'),missing=await makeLinked('9796');
+ const portalTask=remote.get('9797')!;
+ await db.pool.query("UPDATE tasks SET bitrix_task_control=true WHERE id=$1",[task.id]);
+ const snapshot=async()=>(await db.pool.query(`SELECT t.version,s.raw,l.checked_at,
+  (SELECT count(*) FROM bitrix_operations WHERE task_id=t.id) AS outbound,
+  (SELECT count(*) FROM bitrix_refresh_queue WHERE external_id=l.external_id::text) AS inbound
+  FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id JOIN bitrix_task_snapshots s USING(external_id)
+  WHERE t.id=$1`,[task.id])).rows[0];
+ const before=await snapshot();
+ Object.assign(portalTask,{responsibleId:'203',deadline:'2026-12-10T18:00:00+03:00'});
+ delete portalTask.createdBy;
+ remote.delete('9796');
+ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any)=>{
+  if(method==='tasks.task.get')return {task:remote.get(params.taskId)} as T;
+  assert.equal(method,'tasks.task.list');
+  assert(params.filter.ID.length<=40);
+  return {tasks:params.filter.ID.flatMap((id:string)=>remote.has(id)?[remote.get(id)]:[])} as T;
+ },{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ try{
+  const single=await auditBitrixTasks(request,'9797','UF_PRICE');
+  assert(single.findings);
+  assert.deepEqual(single.findings[0].differences,['assignee']);
+  assert.deepEqual(single.findings[0].unknown,['creator']);
+  assert.deepEqual(single.findings[0].fields?.find(field=>field.field==='assignee'),
+   {field:'assignee',local:'202',bitrix:'203',state:'different'});
+  const bulk=await auditBitrixTasks(request,undefined,'UF_PRICE');
+  assert(bulk.summary&&bulk.findings);
+  assert(bulk.summary.withDifferences>=1);
+  assert.deepEqual(bulk.findings.find(row=>row.id==='9797')?.differences,['assignee']);
+  assert.equal(bulk.findings.find(row=>row.id==='9796')?.bitrixAvailable,false);
+  assert.deepEqual(await auditBitrixTasks(request,'9795'),{id:'9795',linked:false});
+  assert.deepEqual(await snapshot(),before);
+ }finally{
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=ANY($1)',[[task.id,missing.id]]);
  }
 });
 

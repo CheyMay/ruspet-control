@@ -7,6 +7,7 @@ import {assert,canSee} from './domain.js';
 import type {User,Task} from '../shared/types.js';
 import type {BitrixRequest} from './bitrix-rest.js';
 import {bitrixId} from './bitrix-sync.js';
+import {bitrixUserIds} from './bitrix-people.js';
 export function fieldValue(raw:Record<string,unknown>,code:string):unknown {
  if(Object.hasOwn(raw,code))return raw[code];
  const canonical=code.replaceAll('_','').toLowerCase();
@@ -78,7 +79,8 @@ export async function taskIntegration(actor:User,id:string,includeFields=true){
   `SELECT u.id,u.name,l.external_id::text FROM users u LEFT JOIN bitrix_user_links l ON l.user_id=u.id
    WHERE u.id=ANY($1) OR l.external_id::text=ANY($2)`,[[task.creator_id,task.assignee_id],[snapshot?.createdBy,snapshot?.responsibleId].filter(Boolean)]):null;
  const person=(value:string|undefined,external=false)=>value?(pairs?.rows.find(row=>row[external?'external_id':'id']===value)?.name??value):null;
- const linkedId=(userId:string)=>pairs?.rows.find(row=>row.id===userId)?.external_id;
+ const linkedIds=pairs?await bitrixUserIds([task.creator_id,task.assignee_id]):null;
+ const linkedId=(userId:string)=>linkedIds?.get(userId);
  const statuses:Record<string,string>={active:'В работе',review:'На приёмке',completed:'Завершена',canceled:'Отменена в РУСПЭТ'};
  const bitrixStatus:Record<string,string>={'1':'В работе','2':'В работе','3':'В работе','4':'На приёмке','5':'Завершена','6':'Отложена','7':'В работе'};
  const types=(local:unknown,remote:unknown,field:string,action:string,matched=JSON.stringify(local)===JSON.stringify(remote))=>({field,local,remote,

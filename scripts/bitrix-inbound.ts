@@ -8,6 +8,7 @@ import {fieldValue,readTaskControl} from '../server/bitrix-fields.js';
 import {bitrixId} from '../server/bitrix-sync.js';
 import {readEventToken,taskWebhookEvents} from '../server/bitrix-events.js';
 import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconcileInboundTasks,tickInboundTasks} from '../server/bitrix-inbound.js';
+import {auditBitrixTasks} from '../server/bitrix-audit.js';
 
 let stopped=false;
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;});
@@ -15,7 +16,7 @@ try{
  const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'}}});
  const [command]=positionals;
  const id=values.id;
- assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status, inspect --id ID, prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
+ assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status, inspect --id ID, audit [--id ID], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
  const portal=process.env.BITRIX_PORTAL;
  assert(portal,400,'Укажите BITRIX_PORTAL.');
  if(command==='status'){
@@ -33,7 +34,9 @@ try{
   assert(!field||/^UF_[A-Z0-9_]+$/.test(field),400,'Для цены нужен точный код UF-поля.');
   const request=await bitrixClient();
   assert(request.mode==='webhook',409,'Нужен входящий вебхук Битрикс24 для чтения.');
-  if(command==='inspect'){
+  if(command==='audit'){
+   console.log(JSON.stringify(await auditBitrixTasks(request,id,field),null,2));
+  }else if(command==='inspect'){
    assert(id,400,'Укажите --id задачи Битрикс24.');
    const {task}=await request<{task?:Record<string,unknown>}>('tasks.task.get',{taskId:id,select:['ID','STATUS','TASK_CONTROL']});
    assert(task&&bitrixId(fieldValue(task,'ID'))===id,409,'Битрикс24 не подтвердил номер запрошенной задачи.');
