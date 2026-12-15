@@ -11,6 +11,7 @@ type Props={
  createSubtask?:(item?:TaskChecklistItem)=>void;
  delegateStep?:(item:TaskChecklistItem)=>void;
  openTask?:(id:string)=>void;
+ showHeading?:boolean;
 };
 
 function entry(form:HTMLFormElement){
@@ -18,7 +19,7 @@ function entry(form:HTMLFormElement){
  return {title:String(data.get('title')).trim(),dueDay:String(data.get('dueDay')||'')||null};
 }
 
-export function TaskChecklist({taskId,checklist,deadline,busy,act,createSubtask,delegateStep,openTask}:Props){
+export function TaskChecklist({taskId,checklist,deadline,busy,act,createSubtask,delegateStep,openTask,showHeading=true}:Props){
  const [adding,setAdding]=useState(false),[editing,setEditing]=useState<string|null>(null);
  const [removing,setRemoving]=useState<string|null>(null);
  const [steps,setSteps]=useState<{key:string;title:string;dueDay:string}[]>([]);
@@ -50,7 +51,7 @@ export function TaskChecklist({taskId,checklist,deadline,busy,act,createSubtask,
   </div>
  </form>;
  return <section className="task-card-section task-checklist">
-  <div className="checklist-header"><h3>Чек-лист</h3>{items.length>0&&<span>{done} из {items.length} выполнено</span>}</div>
+  {showHeading&&<div className="checklist-header"><h3>Чек-лист</h3>{items.length>0&&<span>{done} из {items.length} выполнено</span>}</div>}
   {items.length>0&&<progress value={done} max={items.length} aria-label="Выполнение чек-листа"/>}
   {items.length>0&&<ul className="checklist-items">{items.map(item=><li key={item.id}>
    {editable&&editing===item.id?itemForm(item):<div className="checklist-row">

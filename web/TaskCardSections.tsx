@@ -1,6 +1,5 @@
 import {TaskId} from './TaskId.js';
 import {useState,type ReactNode} from 'react';
-import {TaskIntegration} from './TaskIntegration.js';
 import {ResultFileLinks} from './TaskWorkflow.js';
 import {activeTaskApproval} from '../shared/actions.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
@@ -10,9 +9,9 @@ import {unassignedBranch} from '../shared/branches.js';
 
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 
-export function TaskCardDisclosure({section,label,children}:{section?:string;label:ReactNode;children:ReactNode}){
- const [open,setOpen]=useState(false);
- return <details className="card-disclosure" data-task-section={section} onToggle={event=>setOpen(event.currentTarget.open)}>
+export function TaskCardDisclosure({section,label,children,initiallyOpen=false}:{section?:string;label:ReactNode;children:ReactNode;initiallyOpen?:boolean}){
+ const [open,setOpen]=useState(initiallyOpen);
+ return <details className="card-disclosure" data-task-section={section} open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
   <summary>{label}</summary>
   {open&&<div className="card-disclosure-content">{children}</div>}
  </details>;
@@ -132,6 +131,5 @@ export function TaskCardFields({task,showPlanning,date}:{task:Task;showPlanning:
   {source.length>0&&<details className="task-card-section source-fields"><summary>Исходные поля выгрузки</summary>
    <dl className="task-card-fields">{source.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value===null||value===''?'Не заполнено':String(value)}</dd></div>)}</dl>
   </details>}
-  <TaskIntegration id={task.id} version={task.version}/>
  </>;
 }

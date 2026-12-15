@@ -430,10 +430,14 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    await refreshTaskFindings(db,after,user);
   }
   const approvalId=randomUUID();
+  const portalDeadline=input.type==='deadline'?(await db.query<{deadline:string|null}>(`SELECT s.snapshot->>'deadline' AS deadline
+   FROM bitrix_task_links l JOIN bitrix_task_snapshots s USING(external_id)
+   WHERE l.task_id=$1 AND s.snapshot ? 'deadline'`,[id])).rows[0]:undefined;
   await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,additional_reviewers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,after.version,JSON.stringify(route),cfg.version,additional]);
   if(planningIntent)await db.query('UPDATE approvals SET planning_intent=$2 WHERE id=$1',[approvalId,JSON.stringify(planningIntent)]);
   await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND read_at IS NULL AND withdrawn_at IS NULL AND (dedupe_key LIKE 'control:%' OR dedupe_key LIKE 'remind:%')",[id]);
-  await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,version:after.version,reason:input.reason,...(plan?{plan}:{}),route});
+  await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,
+   ...(portalDeadline?{portalDeadlineAtRequest:portalDeadline.deadline}:{}),version:after.version,reason:input.reason,...(plan?{plan}:{}),route});
   await queueDeadlineHistories(db,[id]);
   if(route[0].userId!==user.id)
    await notify(db,id,route[0].userId,`Требуется решение по задаче #${id}: ${input.reason}`,`approval:${approvalId}:0`);

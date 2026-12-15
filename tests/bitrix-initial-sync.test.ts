@@ -75,13 +75,14 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
  if(tokenStat)syncBuiltinESMExports();
  const methods:BitrixMethod[]=[];
  let reassigned=false;
+ let revisedDeadline:string|null=null;
  const inboundRequest:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any):Promise<T>=>{
   methods.push(method);
   if(method==='user.get')return [{ID:'202',NAME:employee.name},{ID:'201',NAME:admin.name}] as T;
   if(method==='im.dialog.messages.get')return {messages:[{id:1234,date:baseline.created_at,text:'Обсуждение переназначенной задачи'}],users:[]} as T;
   if(method==='tasks.task.list'){
    if(params.filter.ID?.includes('9007'))return {tasks:[{...task('9007'),status:'2',createdDate:baseline.created_at}]} as T;
-   if(params.filter.ID)return {tasks:[{id,changedDate:baseline.created_at}]} as T;
+   if(params.filter.ID)return {tasks:[{id,changedDate:baseline.created_at,deadline:revisedDeadline}]} as T;
    if(params.filter['>=CHANGED_DATE']){
     assert.equal(params.filter['>=CHANGED_DATE'],'2026-11-02T00:00:00Z');
     return {tasks:[{id:'9006',responsibleId:'202',createdDate:baseline.created_at,changedDate:'2026-11-03T10:00:00Z'}]} as T;
@@ -90,7 +91,7 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
   }
   assert.equal(method,'tasks.task.get');
   return {task:{...task(params.taskId),responsibleId:params.taskId==='9004'&&!reassigned?'999999':'202',
-   title:'Актуальная задача',description:'Из Битрикс24',createdDate:baseline.created_at,changedDate:baseline.created_at}} as T;
+   title:'Актуальная задача',description:'Из Битрикс24',createdDate:baseline.created_at,changedDate:baseline.created_at,deadline:revisedDeadline}} as T;
  },{portal,mode:'webhook' as const});
  process.env.BITRIX_INBOUND_TASKS='true';
  try{
@@ -132,6 +133,10 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
   await inbound.tickInboundTasks(inboundRequest);
   assert.equal((await db.pool.query('SELECT version FROM tasks WHERE id=$1',[id])).rows[0].version,3);
   assert.deepEqual(await inbound.reconcileInboundTasks(inboundRequest),{tracked:1,queued:0});
+  revisedDeadline='2026-11-18T15:00:00.000Z';
+  assert.deepEqual(await inbound.reconcileInboundTasks(inboundRequest),{tracked:1,queued:1});
+  assert.equal((await inbound.tickInboundTasks(inboundRequest,id))?.id,id);
+  assert.equal((await db.pool.query('SELECT deadline FROM tasks WHERE id=$1',[id])).rows[0].deadline,revisedDeadline);
   process.env.BITRIX_INBOUND_NEW_TASKS='true';
   assert.deepEqual(await inbound.discoverInboundTasks(inboundRequest,'2026-11-01T00:00:00Z'),{owners:2,queued:1});
   assert.equal((await inbound.tickInboundTasks(inboundRequest))?.id,'9002');

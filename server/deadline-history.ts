@@ -1,5 +1,7 @@
 import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
+import {cancelMismatchedBitrixDeadline} from './approval-updates.js';
+import {lockDelegationChain} from './delegation-lock.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {bitrixId,syncActivity} from './bitrix-sync.js';
 import {resultsResource} from './bitrix-results.js';
@@ -114,12 +116,20 @@ export async function refreshDeadlineHistory(request:BitrixRequest,externalId:st
  const rows=result.list.flatMap(fromBitrix).map(row=>({external_id:row.id.slice(7),occurred_at:row.occurredAt,
   from_deadline:row.from,to_deadline:row.to,author:row.author}));
  await transaction(async db=>{
+  await lockDelegationChain(db,link.task_id);
+  await db.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[link.task_id]);
   const current=await db.query('SELECT 1 FROM bitrix_task_links WHERE task_id=$1 AND external_id=$2 FOR SHARE',[link.task_id,externalId]);
   assert(current.rowCount,409,'Связь с задачей изменилась во время чтения истории.');
   await db.query(`INSERT INTO bitrix_deadline_history(task_id,external_id,occurred_at,from_deadline,to_deadline,author)
    SELECT $1,external_id,occurred_at,from_deadline,to_deadline,author
    FROM jsonb_to_recordset($2::jsonb) AS x(external_id bigint,occurred_at timestamptz,from_deadline timestamptz,to_deadline timestamptz,author text)
    ON CONFLICT DO NOTHING`,[link.task_id,JSON.stringify(rows)]);
+  const snapshot=(await db.query<{deadline:string|null}>(`SELECT s.snapshot->>'deadline' AS deadline FROM bitrix_task_snapshots s
+   CROSS JOIN LATERAL (SELECT h.to_deadline FROM bitrix_deadline_history h WHERE h.task_id=$2
+    ORDER BY h.occurred_at DESC,h.external_id DESC LIMIT 1) latest
+   WHERE s.external_id=$1 AND s.snapshot ? 'deadline'
+    AND (s.snapshot->>'deadline')::timestamptz IS NOT DISTINCT FROM latest.to_deadline`,[externalId,link.task_id])).rows[0];
+  if(snapshot)await cancelMismatchedBitrixDeadline(db,link.task_id,snapshot.deadline,snapshot.deadline,true);
  });
  if(rows.length)await queueTransferDiscussion(pool,[link.task_id]);
  return {deadlineChanges:rows.length};

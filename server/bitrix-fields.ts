@@ -1,6 +1,7 @@
 import {parsePrice,taskPrice} from '../shared/pricing.js';
 import {taskAcceptanceSetting} from '../shared/actions.js';
 import {queueRefresh} from './bitrix-events.js';
+import {deadlineHistoryResource} from './deadline-history.js';
 import {pool,type Db} from './db.js';
 import {assert,canSee} from './domain.js';
 import type {User,Task} from '../shared/types.js';
@@ -100,9 +101,11 @@ export async function taskIntegration(actor:User,id:string,includeFields=true){
 export async function requestTaskReconciliation(actor:User,id:string){
  assert(actor.role==='admin',403,'Запуск сверки доступен администратору.');
  const link=(await pool.query(`SELECT t.id,l.live_enabled,l.external_id::text,
+  EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL) AS pending_deadline,
   coalesce(c.portal,g.portal) AS portal FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id
   CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g WHERE t.id=$1 AND c.id=1 AND g.id=1`,[id])).rows[0];
  assert(link?.portal,409,'Для задачи нужно подтвердить связь с порталом Битрикс24.');
  await queueRefresh(pool,link.portal,link.live_enabled?'task':'task_inbound',link.external_id);
+ if(!link.live_enabled&&link.pending_deadline)await queueRefresh(pool,link.portal,deadlineHistoryResource,link.external_id);
  return {queued:true};
 }

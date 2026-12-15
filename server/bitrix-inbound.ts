@@ -183,7 +183,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    (protectedFields.has(key)&&!(key==='status'&&localReview)||!linkedExchange&&!equal(next[key],base[key])&&!changed.includes(key)));
   if(link&&fieldValue(raw,'DEADLINE')!==undefined){
    const previousDeadline=previousRaw&&fieldValue(previousRaw,'DEADLINE')!==undefined?readDate(previousRaw,'DEADLINE'):base.deadline;
-   await cancelMismatchedBitrixDeadline(db,id,previousDeadline,next.deadline);
+   await cancelMismatchedBitrixDeadline(db,id,previousDeadline,next.deadline,true);
   }
   const merged={...local,...Object.fromEntries(changed.map(key=>[key,next[key]]))};
   const owner=(await db.query<User>('SELECT * FROM users WHERE id=$1',[merged.assignee_id])).rows[0];
@@ -277,22 +277,31 @@ export async function reconcileInboundTasks(request:BitrixRequest){
  const tracked=(await pool.query<{id:string;raw:Record<string,unknown>|null}>(`SELECT coalesce(l.external_id::text,t.id) id,s.raw FROM tasks t
   LEFT JOIN bitrix_task_links l ON l.task_id=t.id
   LEFT JOIN bitrix_task_snapshots s ON s.external_id=l.external_id
-  WHERE t.id ~ '^[1-9][0-9]{0,17}$' AND t.source_fields->>'ID'=t.id AND NOT coalesce(l.live_enabled,false)
+  WHERE NOT coalesce(l.live_enabled,false) AND
+   (t.id ~ '^[1-9][0-9]{0,17}$' AND t.source_fields->>'ID'=t.id OR l.task_id IS NOT NULL AND EXISTS(
+    SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL
+   ))
   ORDER BY t.id`)).rows;
  let queued=0;
  for(let offset=0;offset<tracked.length;offset+=40){
   const batch=tracked.slice(offset,offset+40),ids=batch.map(task=>task.id);
   const result=await request<{tasks:Record<string,unknown>[]}>('tasks.task.list',{
-   filter:{ID:ids},select:['ID','CHANGED_DATE'],order:{ID:'asc'}
+   filter:{ID:ids},select:['ID','CHANGED_DATE','DEADLINE'],order:{ID:'asc'}
   });
   assert(Array.isArray(result.tasks),502,'Битрикс24 не вернул список задач для сверки.');
-  const seen=new Map<string,string|null>();
+  const seen=new Map<string,Record<string,unknown>>();
   for(const remote of result.tasks){
    const id=bitrixId(fieldValue(remote,'ID'));
    assert(id&&ids.includes(id)&&!seen.has(id),502,'Битрикс24 вернул неожиданный ID при сверке.');
-   seen.set(id,readDate(remote,'CHANGED_DATE'));
+   seen.set(id,remote);
   }
-  const changed=batch.filter(task=>!task.raw||!seen.get(task.id)||seen.get(task.id)!==readDate(task.raw,'CHANGED_DATE')).map(task=>task.id);
+  const changed=batch.filter(task=>{
+   const remote=seen.get(task.id);
+   if(!task.raw||!remote)return true;
+   const observed=readDate(remote,'CHANGED_DATE');
+   return !observed||observed!==readDate(task.raw,'CHANGED_DATE')||
+    fieldValue(remote,'DEADLINE')!==undefined&&readDate(remote,'DEADLINE')!==readDate(task.raw,'DEADLINE');
+  }).map(task=>task.id);
   if(!changed.length)continue;
   queued+=(await pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id)
    SELECT $1,$2,id FROM unnest($3::text[]) AS x(id)

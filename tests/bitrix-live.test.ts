@@ -445,8 +445,35 @@ test('a different deadline received from Bitrix withdraws the approval, while th
   assert.ok(withdrawn?.canceled_at);
   assert.ok(detail.events.some(event=>event.kind==='approval_canceled'&&event.data.approvalId===id));
   assert.equal((await db.pool.query("SELECT count(*)::int AS active FROM outbox WHERE dedupe_key LIKE $1 AND withdrawn_at IS NULL",['approval:'+id+':%'])).rows[0].active,0);
+  await db.pool.query('UPDATE tasks SET deadline_reviewers=$2 WHERE id=$1',[externalId,['admin']]);
   const next=await propose(detail.task.version,deadlineInDays(6));
   assert.equal((await refresh(other)).approvals.find(approval=>approval.id===next.id)?.state,'pending');
+  // Another exchange can cache the newer portal snapshot before the task event is processed.
+  const cachedDeadline=deadlineInDays(5);
+  await db.pool.query(`UPDATE bitrix_task_snapshots SET snapshot=jsonb_set(snapshot,'{deadline}',to_jsonb($2::text)),
+   raw=jsonb_set(raw,'{deadline}',to_jsonb($2::text)) WHERE external_id=$1`,[externalId,cachedDeadline]);
+  remote.get(externalId)!.description='В Битриксе изменили срок и уточнили описание';
+  const cached=await refresh(cachedDeadline);
+  assert.equal(cached.task.deadline,other);
+  assert.equal(cached.approvals.find(approval=>approval.id===next.id)?.state,'stale');
+  assert.equal(cached.events.filter(event=>event.kind==='approval_canceled'&&event.data.approvalId===next.id).length,1);
+  assert.equal(cached.events.some(event=>event.kind==='approval_task_changed'&&event.data.approvalId===next.id),false);
+
+  const {rows:[legacy]}=await db.pool.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,created_at)
+   SELECT gen_random_uuid(),$1,$2,'deadline','Проверяем старый запрос','',$3,$4,'pending',$5,version,now()-interval '2 seconds'
+   FROM rule_versions ORDER BY version DESC LIMIT 1 RETURNING id,created_at`,
+   [externalId,anna.id,deadlineInDays(7),cached.task.version,JSON.stringify([{userId:director.id,label:'Постановщик'}])]);
+  remote.get(externalId)!.deadlineHistory=[{id:'9755',field:'DEADLINE',
+   createdDate:new Date(Date.parse(legacy.created_at)+1000).toISOString(),value:{from:other,to:cachedDeadline}}];
+  const {refreshDeadlineHistory}=await import('../server/deadline-history.js');
+  await refreshDeadlineHistory(request,externalId);
+  await refreshDeadlineHistory(request,externalId);
+  const repaired=await service.detail(anna,externalId);
+  assert.equal(repaired.approvals.find(approval=>approval.id===legacy.id)?.state,'stale');
+  assert.equal(repaired.events.filter(event=>event.kind==='approval_canceled'&&event.data.approvalId===legacy.id).length,1);
+  // A new request opened after the portal change stays open on repeat reads.
+  const newer=await propose(repaired.task.version,deadlineInDays(8));
+  assert.equal((await refresh(cachedDeadline)).approvals.find(approval=>approval.id===newer.id)?.state,'pending');
  }finally{
   await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
  }

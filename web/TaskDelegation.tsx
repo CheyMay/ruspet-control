@@ -36,6 +36,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   }).catch(e=>{if(active)setLinkError(e.message);});
   return()=>{active=false;};
  },[task.id,task.version,updated]);
+ useEffect(()=>{if(openInitially)setShow(true);},[openInitially]);
  useEffect(()=>{
   if(!step||step.id===stepId)return;
   setStepId(step.id);setMode('parts');setError('');

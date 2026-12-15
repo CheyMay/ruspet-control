@@ -2,7 +2,7 @@ import {acceptsBitrixReviewDecision,canSendReviewToBitrix,recordBitrixReviewDeci
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
 import {bitrixUserIds,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
-import {keepTaskApprovals} from './approval-updates.js';
+import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updates.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
@@ -97,6 +97,7 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
   'Участники изменились в Битрикс24 вместе с решением о приёмке. Сначала сверьте задачу.');
  assert(!((task.fixed_start||task.deadline_reviewers?.length)&&!same(localValues(task).deadline,next.deadline)),409,
   'Крайний срок меняется через настройки времени или согласование в РУСПЭТ.');
+ if(!initial)await cancelMismatchedBitrixDeadline(db,task.id,previous?previous.deadline:task.deadline,next.deadline,true);
  if(next.status!==task.status&&next.status==='review')await requireAcceptedDelegations(db,task.id);
  const owner=(await db.query('SELECT branch_id FROM users WHERE id=$1',[next.assignee_id])).rows[0];
  const changed:string[]=[...changeFields,'creator_id' as const].filter(k=>!same(localValues(task)[k],next[k]));

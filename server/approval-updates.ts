@@ -37,14 +37,28 @@ export async function cancelTaskApproval(db:Db,approval:Approval,actorId:string|
  await event(db,approval.task_id,actorId,'approval_canceled',reason,{...context,approvalId:approval.id});
 }
 
-// Call under the task lock, only for a newly observed portal deadline.
-export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previousDeadline:string|null,deadline:string|null){
+// Call under the task lock. Confirmed portal reads also check the request's original baseline.
+export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previousDeadline:string|null,deadline:string|null,recheck=false){
  const timestamp=(value:string|null)=>value===null?null:Date.parse(value);
- if(timestamp(previousDeadline)===timestamp(deadline))return;
- const {rows}=await db.query<Approval>(`SELECT * FROM approvals WHERE task_id=$1
-  AND state='pending' AND canceled_at IS NULL AND type='deadline' FOR UPDATE`,[taskId]);
+ const newlyObserved=timestamp(previousDeadline)!==timestamp(deadline);
+ if(!newlyObserved&&!recheck)return;
+ const {rows}=await db.query<Approval&{portalDeadlineAtRequest:string|null;hasPortalBaseline:boolean;confirmedChange:boolean}>(`SELECT a.*,
+  request.data->>'portalDeadlineAtRequest' AS "portalDeadlineAtRequest",
+  coalesce(request.data ? 'portalDeadlineAtRequest',false) AS "hasPortalBaseline",
+  EXISTS(SELECT 1 FROM (
+   SELECT h.occurred_at,h.to_deadline FROM bitrix_deadline_history h WHERE h.task_id=a.task_id
+   ORDER BY h.occurred_at DESC,h.external_id DESC LIMIT 1
+  ) latest WHERE latest.occurred_at>=a.created_at AND latest.to_deadline IS NOT DISTINCT FROM $2::timestamptz) AS "confirmedChange"
+  FROM approvals a LEFT JOIN LATERAL (
+   SELECT e.data FROM task_events e WHERE e.task_id=a.task_id AND e.kind='approval_requested'
+    AND e.data->>'approvalId'=a.id::text ORDER BY e.created_at DESC LIMIT 1
+  ) request ON true WHERE a.task_id=$1 AND a.state='pending' AND a.canceled_at IS NULL AND a.type='deadline'
+  FOR UPDATE OF a`,[taskId,deadline]);
  for(const approval of rows){
   if(deadline!==null&&timestamp(deadline)===timestamp(approval.approved_deadline??approval.proposed_deadline))continue;
+  const changedSinceRequest=approval.hasPortalBaseline?
+   timestamp(approval.portalDeadlineAtRequest)!==timestamp(deadline):approval.confirmedChange;
+  if(!newlyObserved&&!changedSinceRequest)continue;
   await cancelTaskApproval(db,approval,null,'Запрос на перенос снят: в Битрикс24 изменён крайний срок',
    {source:'bitrix',previousDeadline,deadline,proposedDeadline:approval.proposed_deadline});
   await notify(db,taskId,approval.requester_id,'Запрос снят: в Битрикс24 уже изменён крайний срок задачи.',
