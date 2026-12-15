@@ -658,7 +658,7 @@ test('Bitrix staff sync adds confirmed identities without changing established p
  assert.equal((await db.pool.query("SELECT id FROM users WHERE id='bitrix-7003'")).rowCount,0);
  repeatPage=false;
  const result=await syncBitrixStaff(request,true);
- assert.deepEqual(result.summary,{existing:1,created:1,linkedExisting:1,needsReview:2,skipped:52,requeued:2});
+ assert.deepEqual(result.summary,{existing:1,created:1,linkedExisting:1,needsReview:2,skipped:52,requeued:2,excluded:0});
  assert.deepEqual(await oldProfiles(),before);
  const profile=(await db.pool.query(`SELECT u.role,u.root_access,u.branch_id,u.name,l.external_id::text,
   EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id) AS login,
@@ -668,5 +668,54 @@ test('Bitrix staff sync adds confirmed identities without changing established p
  assert.deepEqual((await db.pool.query("SELECT state FROM bitrix_refresh_queue WHERE portal=$1 AND external_id BETWEEN '7020' AND '7023' ORDER BY external_id",[portal])).rows,
   [{state:'pending'},{state:'pending'},{state:'blocked'},{state:'blocked'}]);
  const repeated=await syncBitrixStaff(request,true);
- assert.deepEqual(repeated.summary,{existing:3,created:0,linkedExisting:0,needsReview:2,skipped:52,requeued:0});
+ assert.deepEqual(repeated.summary,{existing:3,created:0,linkedExisting:0,needsReview:2,skipped:52,requeued:0,excluded:0});
+});
+
+test('excluded Bitrix staff stay out of staff sync, task import and active directory, with old tasks retained',async()=>{
+ const {configureBitrixStaffExclusions,missingBitrixStaff}=await import('../server/bitrix-people.js');
+ const {syncBitrixStaff}=await import('../server/bitrix-staff.js');
+ const {backfillInboundTasks}=await import('../server/bitrix-inbound.js');
+ const {createTask,newTaskAssignees}=await import('../server/workflow.js');
+ const former='bitrix-7101';
+ await db.pool.query("INSERT INTO users(id,name,role,branch_id,position) VALUES($1,'Сотрудник другого отдела','employee','Москва','Фикстура')",[former]);
+ await db.pool.query('INSERT INTO bitrix_user_links(user_id,external_id) VALUES($1,7101)',[former]);
+ const oldTask=await createTask(admin,{title:'Архивная задача для проверки состава',description:'Фикстура',
+  assigneeId:former,price:1000,deadline:new Date(Date.now()+86400000).toISOString(),
+  important:false,customerRisk:false,plannedStart:null,plannedEnd:null,parentId:null});
+ const session=await fetch(base+'/api/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:former})});
+ assert.equal(session.status,200);
+ const previousCookie=session.headers.get('set-cookie')!.split(';')[0];
+ await db.pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id,state,error)
+  VALUES($1,'task_inbound','97112','blocked',$2),($1,'task_inbound','97113','blocked',$3)`,
+  [portal,missingBitrixStaff('7102'),missingBitrixStaff('7103')]);
+ const preview=await configureBitrixStaffExclusions(['7101','7102']);
+ assert.deepEqual({excluded:preview.excluded,linked:preview.alreadyImported},{excluded:0,linked:1});
+ const applied=await configureBitrixStaffExclusions(['7101','7102','7102'],true);
+ assert.deepEqual({excluded:applied.excluded,inserted:applied.inserted},{excluded:2,inserted:2});
+ assert.equal((await configureBitrixStaffExclusions(['7101','7102'],true)).inserted,0);
+
+ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod)=>{
+  if(method==='user.get')return ['7101','7102','7103'].map(id=>({ID:id,NAME:'Фикстура',LAST_NAME:id,ACTIVE:'Y',UF_DEPARTMENT:['1']})) as T;
+  assert.equal(method,'tasks.task.list');
+  return {tasks:[{...task('97114'),responsibleId:'7102',createdDate:'2026-11-15T10:00:00Z'}]} as T;
+ },{portal,mode:'webhook' as const});
+ const sync=await syncBitrixStaff(request,true);
+ assert.deepEqual(sync.added.map(person=>person.id),['7103']);
+ assert.equal(sync.summary.excluded,2);
+ assert.equal(sync.summary.requeued,1);
+ const backfill=await backfillInboundTasks(request,['97114']);
+ assert.equal(backfill.ignored,1);
+ assert.equal(backfill.restored,0);
+ assert.equal(backfill.failed.length,0);
+ assert.deepEqual((await db.pool.query("SELECT external_id,state FROM bitrix_refresh_queue WHERE portal=$1 AND external_id IN ('97112','97113') ORDER BY external_id",[portal])).rows,
+  [{external_id:'97112',state:'ignored'},{external_id:'97113',state:'pending'}]);
+
+ assert(!(await newTaskAssignees(admin)).some(person=>person.id===former));
+ assert(!(await api(admin,'/bootstrap')).body.users.some((person:User)=>person.id===former));
+ assert.equal((await fetch(base+'/api/auth/me',{headers:{Cookie:previousCookie}})).status,401);
+ const detail=await api(admin,'/tasks/'+oldTask.id);
+ assert.equal(detail.status,200);
+ assert.equal(detail.body.task.assignee_id,former);
+ assert.equal(detail.body.participants.find((person:User)=>person.id===former).name,'Сотрудник другого отдела');
+ assert.equal((await db.pool.query('SELECT external_id::text FROM bitrix_user_links WHERE user_id=$1',[former])).rows[0].external_id,'7101');
 });

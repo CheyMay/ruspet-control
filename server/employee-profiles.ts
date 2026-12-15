@@ -16,7 +16,7 @@ export async function createEmployeeProfile(actor:User,body:unknown){
  assert(actor.root_access||!protectedStaffRole(value.role),403,'Руководящие права такого уровня назначает владелец.');
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431008)');
-  const staff=value.staffId?(await db.query('SELECT * FROM staff_directory WHERE id=$1 AND enabled FOR UPDATE',[value.staffId])).rows[0]:null;
+  const staff=value.staffId?(await db.query('SELECT s.* FROM staff_directory s JOIN ruspet_active_staff_directory a USING(id) WHERE s.id=$1 FOR UPDATE OF s',[value.staffId])).rows[0]:null;
   assert(!value.staffId||staff&&!staff.user_id&&namesMatch(staff.name,value.name),409,'Проверьте имя и связь со справочником.');
   const people=(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users ORDER BY id')).rows;
   assert(!people.some(person=>namesMatch(person.name,value.name)||person.name.toLocaleLowerCase('ru-RU')===value.name.toLocaleLowerCase('ru-RU')),
@@ -35,8 +35,8 @@ export async function linkStaffProfile(actor:User,staffId:string,userId:string){
  assert(actor.role==='admin',403,'Справочник настраивает администратор.');
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431008)');
-  const staff=(await db.query('SELECT name,user_id FROM staff_directory WHERE id=$1 AND enabled FOR UPDATE',[staffId])).rows[0];
-  const user=(await db.query<User>('SELECT * FROM users WHERE id=$1',[userId])).rows[0];
+  const staff=(await db.query('SELECT s.name,s.user_id FROM staff_directory s JOIN ruspet_active_staff_directory a USING(id) WHERE s.id=$1 FOR UPDATE OF s',[staffId])).rows[0];
+  const user=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff a USING(id) WHERE u.id=$1',[userId])).rows[0];
   assert(staff&&!staff.user_id&&user&&namesMatch(staff.name,user.name),409,'Проверьте имя или обновите справочник.');
   assert(mayManageStaffIdentity(actor,user),403,'Этот профиль настраивает владелец.');
   await db.query('UPDATE staff_directory SET user_id=$2,updated_at=now() WHERE id=$1',[staffId,userId]);

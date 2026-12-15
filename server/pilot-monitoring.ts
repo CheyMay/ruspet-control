@@ -76,7 +76,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
     AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
     ORDER BY e.actor_id,e.created_at DESC,e.id DESC
   ) SELECT u.id,u.name,u.branch_id AS branch,a.created_at AS "lastAt",a.kind AS "lastKind"
-  FROM users u LEFT JOIN actions a ON a.actor_id=u.id WHERE u.role='employee'
+  FROM users u JOIN ruspet_active_staff s USING(id) LEFT JOIN actions a ON a.actor_id=u.id WHERE u.role='employee'
   ORDER BY u.branch_id,u.name,u.id`,[Object.keys(activity)]),
   pool.query<DelegationRow>(`WITH sources AS (
    SELECT t.id,t.branch_id,t.assignee_id,t.created_at,t.status FROM tasks t JOIN users u ON u.id=t.creator_id

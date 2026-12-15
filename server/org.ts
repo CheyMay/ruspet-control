@@ -12,7 +12,7 @@ function requireOrgAdmin(actor:User){
 export async function orgDirectory(actor:User){
  requireOrgAdmin(actor);
  const [people,substitutions]=await Promise.all([
-  pool.query('SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id FROM users u LEFT JOIN org_reporting r ON r.employee_id=u.id WHERE NOT u.root_access ORDER BY u.name,u.id'),
+  pool.query('SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN org_reporting r ON r.employee_id=u.id WHERE NOT u.root_access ORDER BY u.name,u.id'),
   pool.query('SELECT * FROM org_substitutions WHERE revoked_at IS NULL AND ends_at>now() ORDER BY starts_at,id LIMIT 100')
  ]);
  return {people:people.rows,substitutions:substitutions.rows};
@@ -69,7 +69,7 @@ export async function actingManager(actor:User,task:Task,db:Db=pool):Promise<Use
   AND u.role<>'employee' LIMIT 1`,[task.assignee_id,actor.id])).rows[0]??null;
 }
 export async function delegatesFor(manager:User,db:Db=pool){
- const people=(await db.query<User&{manager_id:string|null}>(`SELECT u.*,r.manager_id FROM users u
+ const people=(await db.query<User&{manager_id:string|null}>(`SELECT u.*,r.manager_id FROM users u JOIN ruspet_active_staff a USING(id)
   LEFT JOIN org_reporting r ON r.employee_id=u.id ORDER BY u.name,u.id`)).rows;
  const hasReports=people.some(p=>p.manager_id===manager.id);
  return people.filter(p=>{
@@ -91,7 +91,7 @@ export async function teamMemberIds(manager:User,db:Db=pool):Promise<string[]>{
   UNION SELECT t.assignee_id FROM tasks t JOIN users employee ON employee.id=t.assignee_id
    WHERE $2 AND (t.branch_id=$3 OR starts_with(t.branch_id,$3 || ' / '))
    AND NOT (employee.branch_id=$3 OR starts_with(employee.branch_id,$3 || ' / '))
- ) SELECT m.id FROM members m JOIN users u ON u.id=m.id WHERE m.id<>$1 AND NOT u.root_access`,
+ ) SELECT m.id FROM members m JOIN users u ON u.id=m.id JOIN ruspet_active_staff a ON a.id=u.id WHERE m.id<>$1 AND NOT u.root_access`,
   [manager.id,manager.role==='branch_manager'&&!manager.company_branch_access&&!!manager.branch_id&&manager.branch_id!==unassignedBranch,manager.branch_id])).rows;
  const delegates=await delegatesFor(manager,db);
  return [...new Set([...rows.map(row=>row.id),...delegates.map(user=>user.id)])];

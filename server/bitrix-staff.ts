@@ -1,7 +1,7 @@
 import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
 import {fieldValue} from './bitrix-fields.js';
-import {missingBitrixStaff} from './bitrix-people.js';
+import {excludedBitrixIds,missingBitrixStaff} from './bitrix-people.js';
 import {bitrixId} from './bitrix-sync.js';
 import {nameKey,namesMatch} from './staff-import.js';
 import {unassignedBranch} from '../shared/branches.js';
@@ -40,9 +40,11 @@ async function readStaff(request:BitrixRequest){
 }
 
 async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,apply:boolean){
+ const excluded=await excludedBitrixIds(undefined,db);
+ const eligible=people.filter(person=>!excluded.has(person.id));
  const {rows:profiles}=await db.query<Profile>(`SELECT u.id,u.name,u.root_access,b.external_id::text
   FROM users u LEFT JOIN bitrix_user_links b ON b.user_id=u.id`);
- const linked=new Set(profiles.flatMap(profile=>profile.external_id?[profile.external_id]:[]));
+ const linked=new Set(profiles.flatMap(profile=>profile.external_id&&!excluded.has(profile.external_id)?[profile.external_id]:[]));
  const profilesById=new Map(profiles.map(profile=>[profile.id,profile]));
  const {rows:directory}=await db.query<{bitrix_id:string;user_id:string}>(`SELECT DISTINCT bitrix_id,user_id FROM staff_directory
   WHERE enabled AND user_id IS NOT NULL AND bitrix_id IS NOT NULL`);
@@ -53,10 +55,10 @@ async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,a
   if(profile)directProfiles.set(row.bitrix_id,[...(directProfiles.get(row.bitrix_id)??[]),profile]);
   directoryIdsByProfile.set(row.user_id,[...(directoryIdsByProfile.get(row.user_id)??[]),row.bitrix_id]);
  }
- const summary={existing:0,created:0,linkedExisting:0,needsReview:0,skipped,requeued:0};
+ const summary={existing:0,created:0,linkedExisting:0,needsReview:0,skipped,requeued:0,excluded:people.length-eligible.length};
  const review:{id:string;name:string;reason:string}[]=[];
  const added:{id:string;userId:string;name:string}[]=[];
- for(const person of people){
+ for(const person of eligible){
   if(linked.has(person.id)){summary.existing++;continue;}
   const matches=directProfiles.get(person.id)??[];
   const [candidate]=matches;
@@ -65,8 +67,8 @@ async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,a
   const newId='bitrix-'+person.id;
   let reason:string|undefined;
   if(matches.length&&!confirmed)reason='В справочнике нет единственной подтверждённой пары для этого ID.';
-  else if(!confirmed&&(profilesById.has(newId)||profiles.some(profile=>sameName(profile.name,person.name))||
-   people.some(other=>other.id!==person.id&&sameName(other.name,person.name))))reason='Найдены совпадающие имена. Требуется сверка ID.';
+  else if(!confirmed&&(profilesById.has(newId)||profiles.some(profile=>!excluded.has(profile.external_id??'')&&sameName(profile.name,person.name))||
+   eligible.some(other=>other.id!==person.id&&sameName(other.name,person.name))))reason='Найдены совпадающие имена. Требуется сверка ID.';
   if(reason){
    summary.needsReview++;
    review.push({id:person.id,name:person.name,reason});

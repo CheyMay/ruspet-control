@@ -17,7 +17,7 @@ const canAddTaskReviewers=(actor:User,task:Task)=>canConfigureTaskReviewers(acto
 const keepObserver=(db:Db,taskId:string,userId:string)=>db.query('INSERT INTO task_approval_observers(task_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[taskId,userId]);
 
 export async function reviewerCandidates(db:Db,task:Task){
- return (await db.query<User>(`SELECT u.* FROM users u WHERE NOT u.root_access
+ return (await db.query<User>(`SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access
   AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    OR (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
     AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id))) ORDER BY u.name,u.id`)).rows.filter(u=>canSee(u,task)||canManage(u));

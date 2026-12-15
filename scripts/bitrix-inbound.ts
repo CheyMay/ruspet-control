@@ -11,6 +11,7 @@ import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconci
 import {auditBitrixTasks} from '../server/bitrix-audit.js';
 import {inboundExchangeFailures} from '../server/bitrix-monitoring.js';
 import {syncBitrixStaff} from '../server/bitrix-staff.js';
+import {configureBitrixStaffExclusions} from '../server/bitrix-people.js';
 
 let stopped=false;
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;});
@@ -18,10 +19,12 @@ try{
  const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'},apply:{type:'boolean'}}});
  const [command]=positionals;
  const id=values.id;
- assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status [--id ID], inspect --id ID, audit [--id ID], sync-staff [--apply], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
+ assert(positionals.length===1&&(!id||bitrixId(id)),400,'Команды: status [--id ID], inspect --id ID, audit [--id ID], sync-staff [--apply], exclude-staff --ids ID,ID [--apply], prepare, verify --id ID, enqueue [--id ID], discover --since DATE [--changed], backfill --ids ID,ID, watch.');
  const portal=process.env.BITRIX_PORTAL;
  assert(portal,400,'Укажите BITRIX_PORTAL.');
- if(command==='status'){
+ if(command==='exclude-staff'){
+  console.log(JSON.stringify(await configureBitrixStaffExclusions(values.ids?.split(',')??[],values.apply),null,2));
+ }else if(command==='status'){
   const capture=(await pool.query('SELECT enabled,portal,verified_at FROM bitrix_event_capture WHERE id=1')).rows[0];
   const queue=(await pool.query(`SELECT resource,state,count(*)::int AS tasks FROM bitrix_refresh_queue
    WHERE portal=$1 AND resource IN ('task_inbound','task_inbound_new','task_inbound_comments','task_inbound_results') GROUP BY resource,state ORDER BY resource,state`,[portal])).rows;

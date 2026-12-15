@@ -66,4 +66,4 @@ export async function importStaff(actor:User,data:Buffer,expected?:string){
    rows:plan.rows.map(r=>({name:r.name,organisation:r.organisation,department:r.department,hasPhone:!!r.phones.length,matched:!!r.userId,ambiguous:r.ambiguous}))};
  });
 }
-export async function staffSummary(actor:User){assert(actor.role==='admin',403,'Справочник доступен администратору.');return (await pool.query('SELECT count(*)::int total,count(*) FILTER(WHERE cardinality(phones)>0)::int with_phone FROM staff_directory WHERE enabled')).rows[0];}
+export async function staffSummary(actor:User){assert(actor.role==='admin',403,'Справочник доступен администратору.');return (await pool.query('SELECT count(*)::int total,count(*) FILTER(WHERE cardinality(s.phones)>0)::int with_phone FROM staff_directory s JOIN ruspet_active_staff_directory a USING(id)')).rows[0];}

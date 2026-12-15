@@ -24,7 +24,7 @@ export async function generatePushInvitations(now:Date){
  const hour=new Date(+now+3*3600000).getUTCHours();
  if(hour<10||hour>=19)return;
  await pool.query(`INSERT INTO outbox(id,recipient_id,body,dedupe_key,created_at)
-  SELECT gen_random_uuid(),u.id,$2,'enable-push:'||$1||':'||u.id,$3 FROM users u
+  SELECT gen_random_uuid(),u.id,$2,'enable-push:'||$1||':'||u.id,$3 FROM users u JOIN ruspet_active_staff s USING(id)
   WHERE (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    OR EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id) AND NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id))
    AND ${needsPush('u.id')}

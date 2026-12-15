@@ -16,7 +16,7 @@ export const sessionCookieOptions=()=>({httpOnly:true,sameSite:'strict' as const
 const browserOptions=()=>({...sessionCookieOptions(),path:'/api/auth',maxAge:10*60*1000});
 export const readCookie=(req:express.Request,name:string)=>req.headers.cookie?.split(/;\s*/).find(v=>v.startsWith(name+'='))?.slice(name.length+1);
 export async function sessionUser(token:string,allowDemo=false){
- return (await pool.query(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+ return (await pool.query(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id JOIN ruspet_active_staff active ON active.id=u.id
   WHERE s.token_hash=$1 AND s.expires_at>now()
    AND (s.auth_method<>'demo' OR $2)
    AND ((NOT u.root_access AND NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id))
@@ -86,7 +86,7 @@ export function telegramLoginRouter(){
    await db.query('SELECT pg_advisory_xact_lock(431008)');
    const row=await browserRequest(db,requestId.parse(req.params.id),req,true);
    assert(terminal(row)==='approved',409,'Вход ещё не подтверждён или QR-код уже использован.');
-   const u=(await db.query(`SELECT u.* FROM users u JOIN telegram_binding b ON b.user_id=u.id
+   const u=(await db.query(`SELECT u.* FROM users u JOIN telegram_binding b ON b.user_id=u.id JOIN ruspet_active_staff active ON active.id=u.id
     WHERE b.id=$1 AND u.id=$2 AND EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
     AND EXISTS(SELECT 1 FROM telegram_settings WHERE id=1 AND enabled)`,[row.binding_id,row.user_id])).rows[0];
    assert(u,403,'Доступ отключён или Telegram отвязан. Обратитесь к администратору.');
@@ -112,7 +112,7 @@ export async function telegramLoginScreen(approval:string,telegramId:string,deci
   const binding=(await db.query(`SELECT b.*,u.name,u.root_access,
    EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id) AS has_account,
    EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled) AS account_active
-   FROM telegram_binding b JOIN users u ON u.id=b.user_id WHERE b.chat_id=$1
+   FROM telegram_binding b JOIN users u ON u.id=b.user_id JOIN ruspet_active_staff active ON active.id=u.id WHERE b.chat_id=$1
    AND EXISTS(SELECT 1 FROM telegram_settings WHERE id=1 AND enabled)`,[telegramId])).rows[0];
   assert(binding,403,'Telegram не подключён к учётной записи. Отправьте /start или обратитесь к администратору.');
   assert(binding.account_active||(!binding.has_account&&!binding.root_access),403,'Вход для этой учётной записи недоступен. Обратитесь к администратору.');

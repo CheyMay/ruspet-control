@@ -133,7 +133,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const branchLeads=await branchApprovalLeads(db);
  const people=new Set([...tasks.flatMap(t=>[t.assignee_id,t.creator_id]),...approvals.flatMap((a:Approval)=>a.route.map(step=>step.userId))]);
  for(const binding of branchLeads)if(binding.userId&&tasks.some(task=>branchCovers(binding.branchId,task.branch_id)))people.add(binding.userId);
- const users=(await db.query<User>('SELECT * FROM users ORDER BY name')).rows.filter(u=>globalAccess(user)||branchCovers(user.branch_id,u.branch_id)||u.id===user.id||people.has(u.id)||
+ const users=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff a USING(id) ORDER BY u.name')).rows.filter(u=>globalAccess(user)||branchCovers(user.branch_id,u.branch_id)||u.id===user.id||people.has(u.id)||
   canApproveBranch(u)&&tasks.some(task=>branchCovers(u.branch_id,task.branch_id)));
  const teamIds=await teamMemberIds(user,db);
  const pendingAssignmentIds=includePrivate?await pendingAssignmentTasks(user,ids,db):[];
@@ -201,9 +201,8 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
  const bitrixTaskUrl=imported.bitrixId&&/^[1-9]\d*$/.test(imported.bitrixUserId??'')&&portal&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+bitrix24\.[a-z]{2,6}$/i.test(portal)?
   'https://'+portal+'/company/personal/user/'+imported.bitrixUserId+'/tasks/task/view/'+imported.bitrixId+'/':null;
  return {
-  participants:task.workspace_read_only||task.completion_reviewer_id?
-   (await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',
-    [[task.assignee_id,task.creator_id,task.completion_reviewer_id].filter(Boolean)])).rows:[],
+  participants:(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',
+    [[task.assignee_id,task.creator_id,task.completion_reviewer_id].filter(Boolean)])).rows,
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,...assignment,deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
   approvalObservers:(await db.query<Pick<User,'id'|'name'>>('SELECT u.id,u.name FROM task_approval_observers o JOIN users u ON u.id=o.user_id WHERE o.task_id=$1 ORDER BY u.name',[id])).rows,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),

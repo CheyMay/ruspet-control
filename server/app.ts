@@ -129,7 +129,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   let id:string;
   try{id=decodeURIComponent(target);}catch{throw new AppError(400,'Некорректный ID сотрудника.');}
   assert(id.length>0&&id.length<=100,400,'Некорректный ID сотрудника.');
-  const user=(await pool.query<User>('SELECT * FROM users WHERE id=$1',[id])).rows[0];
+  const user=(await pool.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE u.id=$1',[id])).rows[0];
   assert(user,404,'Сотрудник не найден.');
   assert(!user.root_access,403,'Для доступа владельца нужен отдельный вход.');
   req.actor=user;
@@ -144,10 +144,10 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/health',async(_req,res)=>{await pool.query('SELECT 1');res.json({ok:true,database:'postgresql',taskProvider:'mock',telegram:(await pool.query('SELECT enabled FROM telegram_settings WHERE id=1')).rows[0]?.enabled?'personal-pilot':'disabled'});});
  app.get('/api/auth/mode',(req,res)=>res.json({demo:allowDemo(req)}));
  app.use('/api/auth/qr',telegramLoginRouter());
- app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT * FROM users WHERE NOT root_access ORDER BY id')).rows);});
+ app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access ORDER BY u.id')).rows);});
  app.post('/api/demo/login',async(req,res)=>{
   assert(allowDemo(req),403,'Демонстрационный вход отключён.');
-  const {userId}=z.object({userId:text}).parse(req.body);const user=(await pool.query('SELECT * FROM users WHERE id=$1',[userId])).rows[0];assert(user,400,'Пользователь не найден.');
+  const {userId}=z.object({userId:text}).parse(req.body);const user=(await pool.query('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE u.id=$1',[userId])).rows[0];assert(user,400,'Пользователь не найден.');
   assert(!user.root_access,403,'Для доступа владельца нужен отдельный вход.');
   const old=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(old)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(old)]);
   const token=randomBytes(32).toString('hex');await pool.query("INSERT INTO sessions(token_hash,user_id,expires_at,auth_method) VALUES($1,$2,now()+$3::interval,'demo')",[hash(token),userId,sessionIdleInterval]);
@@ -164,7 +164,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   }
   let account:(User&{password_hash:string})|undefined,failed=false;
   try{
-   account=(await pool.query<User&{password_hash:string}>('SELECT a.password_hash,u.* FROM login_accounts a JOIN users u ON u.id=a.user_id WHERE a.username=$1 AND a.enabled AND a.password_login',[username])).rows[0];
+   account=(await pool.query<User&{password_hash:string}>('SELECT a.password_hash,u.* FROM login_accounts a JOIN users u ON u.id=a.user_id JOIN ruspet_active_staff s ON s.id=u.id WHERE a.username=$1 AND a.enabled AND a.password_login',[username])).rows[0];
    const verified=await verifyPassword(password,account?.password_hash??missingAccountHash);
    failed=!account||!verified;
   }finally{attempt.finish(failed);}
@@ -173,7 +173,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const token=randomBytes(32).toString('hex');
   const session=await pool.query(`INSERT INTO sessions(token_hash,user_id,expires_at)
    SELECT $1,user_id,now()+$3::interval FROM login_accounts
-   WHERE user_id=$2 AND username=$4 AND password_hash=$5 AND enabled AND password_login FOR SHARE`,[hash(token),user.id,sessionIdleInterval,username,storedHash]);
+   WHERE user_id=$2 AND username=$4 AND password_hash=$5 AND enabled AND password_login
+   AND EXISTS(SELECT 1 FROM ruspet_active_staff s WHERE s.id=user_id) FOR SHARE`,[hash(token),user.id,sessionIdleInterval,username,storedHash]);
   assert(session.rowCount,401,'Данные входа изменились. Войдите снова.');
   res.cookie('ruspet_session',token,sessionCookieOptions());
   await clearBrowserLogin(req,res);

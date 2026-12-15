@@ -1,6 +1,6 @@
 import {acceptsBitrixReviewDecision,canSendReviewToBitrix,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
-import {bitrixUserIds,retainOwnerTaskParties} from './bitrix-people.js';
+import {bitrixUserIds,excludedBitrixIds,excludedBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
 import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updates.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
@@ -78,7 +78,9 @@ async function remoteValues(raw:Record<string,unknown>,cfg:Config,local?:Pick<Ta
  const price=parsePrice(amount?amount[0]:priceRaw);
  assert(cfg.sync_linked_tasks&&(priceRaw==null||priceRaw==='')||price!==null,409,'В Битрикс24 отсутствует корректная обязательная цена задачи.');
  const assignee=String(fieldValue(raw,'RESPONSIBLE_ID')),creator=String(fieldValue(raw,'CREATED_BY'));
- const people=(await pool.query('SELECT user_id,external_id FROM bitrix_user_links WHERE external_id=ANY($1::bigint[])',[[assignee,creator].filter(id=>bitrixId(id))])).rows;
+ const ids=[assignee,creator].filter(id=>bitrixId(id));
+ assert(!(await excludedBitrixIds(ids)).size,409,excludedBitrixStaff);
+ const people=(await pool.query('SELECT user_id,external_id FROM bitrix_user_links WHERE external_id=ANY($1::bigint[])',[ids])).rows;
  const owner=people.find(p=>String(p.external_id)===assignee),author=people.find(p=>String(p.external_id)===creator);
  assert(owner&&author,409,'Не сопоставлен исполнитель или постановщик с пользователем Битрикс24.');
  if(!cfg.sync_linked_tasks){
@@ -244,6 +246,7 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
   if(key==='assignee_id'){
    const externalId=(await bitrixUserIds([next.assignee_id])).get(next.assignee_id);
    assert(externalId,409,'Новый исполнитель не сопоставлен с Битрикс24.');
+   assert(!(await excludedBitrixIds([externalId])).size,409,excludedBitrixStaff);
    if(externalId!==bitrixId(fieldValue(raw,'RESPONSIBLE_ID')))fields.RESPONSIBLE_ID=externalId;
   }else if(key==='bitrix_task_control')fields.TASK_CONTROL=next.bitrix_task_control?'Y':'N';
   else if(key==='result_required')fields.SE_PARAMETER=[{CODE:3,VALUE:next.result_required?'Y':'N'}];

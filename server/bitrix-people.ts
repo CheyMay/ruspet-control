@@ -1,8 +1,42 @@
-import {pool,type Db} from './db.js';
+import {pool,transaction,type Db} from './db.js';
+import {assert} from './domain.js';
 
 type Parties={creator_id:string;assignee_id:string};
 
 export const missingBitrixStaff=(id:string)=>`Сопоставьте сотрудника Битрикс24 #${id} со справочником РУСПЭТ.`;
+export const excludedBitrixStaff='Участник задачи относится к подразделению, исключённому из обмена.';
+
+export async function excludedBitrixIds(ids?:string[],db:Db=pool){
+ const {rows}=await db.query<{id:string}>(`SELECT external_id::text id FROM bitrix_staff_exclusions
+  WHERE $1::bigint[] IS NULL OR external_id=ANY($1)`,[ids??null]);
+ return new Set(rows.map(row=>row.id));
+}
+
+export async function configureBitrixStaffExclusions(ids:string[],apply=false){
+ assert(ids.length>0&&ids.every(id=>/^[1-9]\d{0,17}$/.test(id)),400,'Укажите числовые ID сотрудников Битрикс24.');
+ const unique=[...new Set(ids)];
+ return transaction(async db=>{
+  if(apply)await db.query('SELECT pg_advisory_xact_lock(431008)');
+  const {rows:profiles}=await db.query<{id:string;userId:string;protected:boolean}>(`SELECT
+   l.external_id::text AS id,l.user_id AS "userId",
+   (u.root_access OR EXISTS(SELECT 1 FROM users owner WHERE owner.root_access AND owner.owner_work_profile_id=u.id)) AS protected
+   FROM bitrix_user_links l JOIN users u ON u.id=l.user_id
+   WHERE l.external_id=ANY($1::bigint[]) ORDER BY l.external_id`,[unique]);
+  const protectedIds=profiles.filter(profile=>profile.protected).map(profile=>profile.id);
+  assert(!apply||!protectedIds.length,409,'Среди указанных ID есть рабочий профиль владельца: '+protectedIds.join(', ')+'.');
+  let inserted=0;
+  if(apply){
+   inserted=(await db.query(`INSERT INTO bitrix_staff_exclusions(external_id)
+    SELECT id FROM unnest($1::bigint[]) id ON CONFLICT DO NOTHING`,[unique])).rowCount??0;
+   await db.query(`UPDATE bitrix_refresh_queue SET state='ignored',done_generation=generation,
+    error=$2,retry_at=NULL,updated_at=now() WHERE resource IN ('task_inbound','task_inbound_new')
+    AND state='blocked' AND error=ANY($1)`,[unique.map(missingBitrixStaff),excludedBitrixStaff]);
+  }
+  const existing=await excludedBitrixIds(unique,db);
+  return {applied:apply,requested:unique.length,excluded:existing.size,inserted,alreadyImported:profiles.length,protectedIds,
+   ids:unique.map(id=>({id,excluded:existing.has(id),userId:profiles.find(profile=>profile.id===id)?.userId??null}))};
+ });
+}
 
 export async function bitrixUserIds(userIds:string[],db:Db=pool){
  const {rows}=await db.query<{id:string;external_id:string|null}>(`SELECT u.id,coalesce(direct.external_id,profile.external_id)::text AS external_id

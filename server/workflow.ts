@@ -37,6 +37,7 @@ import type {TaskInput} from './task-input.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 export type {TaskInput} from './task-input.js';
 const provider=new MockTaskProvider();
+const activeStaff='EXISTS(SELECT 1 FROM ruspet_active_staff a WHERE a.id=u.id)';
 const newAssigneeAllowed=`(u.id=$1 OR NOT u.root_access AND (
  EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
  OR NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id))
@@ -45,13 +46,14 @@ const newAssigneeAllowed=`(u.id=$1 OR NOT u.root_access AND (
 
 export async function newTaskAssignees(actor:User,db:Db=pool){
  return (await db.query<User>(`SELECT u.id,u.name,u.role,u.branch_id,u.position FROM users u
-  WHERE ${newAssigneeAllowed} ORDER BY u.name,u.id`,[actor.id])).rows;
+  WHERE ${activeStaff} AND ${newAssigneeAllowed} ORDER BY u.name,u.id`,[actor.id])).rows;
 }
 
 export async function validateTaskAssignment(db:Db,u:User,input:TaskInput,id?:string,currentOwner?:string,creator?:string){
- const owner=(await db.query<User&{canAssignNew:boolean}>(`SELECT u.*, ${newAssigneeAllowed} AS "canAssignNew" FROM users u WHERE u.id=$2`,
+ const owner=(await db.query<User&{canAssignNew:boolean;active:boolean}>(`SELECT u.*, ${activeStaff} AS active, ${newAssigneeAllowed} AS "canAssignNew" FROM users u WHERE u.id=$2`,
   [u.id,input.assigneeId])).rows[0];
  assert(owner,400,'Исполнитель не найден.');
+ assert(owner.id===currentOwner||owner.active,403,'Этот сотрудник недоступен для назначения. Выберите другого исполнителя.');
  if(id)assert(owner.id===currentOwner||creator===u.id||globalAccess(u)||owner.id===u.id||(u.role==='branch_manager'&&branchCovers(u.branch_id,owner.branch_id)),403,'Этот исполнитель вне вашей области доступа.');
  else assert(owner.canAssignNew,403,'Этот сотрудник недоступен для назначения. Выберите другого исполнителя.');
  if(input.plannedStart&&input.plannedEnd)assert(new Date(input.plannedEnd)>=new Date(input.plannedStart),400,'Плановое окончание раньше начала.');
@@ -455,7 +457,8 @@ export async function taskAssignees(u:User,id:string,db:Db=pool){
  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
  assert(task&&canSee(u,task),404,'Задача недоступна.');
  assert((await taskEditAccess(u,task,db)).canEdit,403,'Нет права редактировать задачу.');
- return (await db.query<User>('SELECT id,name,role,branch_id,position FROM users ORDER BY name')).rows
+ return (await db.query<User>(`SELECT u.id,u.name,u.role,u.branch_id,u.position FROM users u
+  WHERE ${activeStaff} OR u.id=$1 ORDER BY u.name`,[task.assignee_id])).rows
   .filter(person=>u.id===task.creator_id||globalAccess(u)||person.id===task.assignee_id||person.id===u.id||u.role==='branch_manager'&&branchCovers(u.branch_id,person.branch_id));
 }
 

@@ -64,7 +64,7 @@ export async function staffAccounts(actor:User){
  assert(mayManageStaffAccounts(actor),403,'Входы сотрудников настраивает владелец или уполномоченный сотрудник.');
  const {rows}=await pool.query<{id:string;name:string;accounts:Account[]}>(`SELECT u.id,u.name,COALESCE((SELECT json_agg(a ORDER BY a.username) FROM
   (SELECT username,enabled,password_login FROM login_accounts WHERE user_id=u.id) a),'[]'::json) AS accounts
-  FROM users u WHERE NOT u.root_access AND u.id<>$1 ORDER BY u.name,u.id`,[actor.id]);
+  FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access AND u.id<>$1 ORDER BY u.name,u.id`,[actor.id]);
  return rows.map(user=>({...user,suggestedLogin:suggestedLogin(user.id)}));
 }
 async function insertAccount(db:Db,user:User,username:string,actorId:string|null):Promise<NewAccount>{
@@ -81,7 +81,7 @@ export async function createUserAccount(actor:User,userId:string,username:string
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431008)');
   await db.query('SELECT pg_advisory_xact_lock($1)',[accountLock]);
-  const user=(await db.query<User>('SELECT * FROM users WHERE id=$1 FOR UPDATE',[userId])).rows[0];
+  const user=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE u.id=$1 FOR UPDATE OF u',[userId])).rows[0];
   assert(user,404,'Сотрудник не найден.');
   assert(!user.root_access,403,'Вход владельца доступен в его личных настройках.');
   const current=(await db.query('SELECT * FROM login_accounts WHERE user_id=$1',[user.id])).rows;
@@ -127,9 +127,9 @@ export async function changeUserAccount(actor:User,userId:string,username:string
 }
 async function accountPlan(db:Db,total:number){
  assert(Number.isInteger(total)&&total>=1&&total<=1000,400,'Число пользователей должно быть от 1 до 1000.');
- const active=Number((await db.query('SELECT count(DISTINCT user_id)::int n FROM login_accounts WHERE enabled')).rows[0].n),required=Math.max(0,total-active);
+ const active=Number((await db.query('SELECT count(DISTINCT a.user_id)::int n FROM login_accounts a JOIN ruspet_active_staff s ON s.id=a.user_id WHERE a.enabled')).rows[0].n),required=Math.max(0,total-active);
  // Disabled accounts stay disabled. Roles and employee records are never changed.
- const candidates=(await db.query<User>(`SELECT u.* FROM users u
+ const candidates=(await db.query<User>(`SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id)
  WHERE NOT u.root_access AND NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
  AND (u.role IN ('admin','director') OR u.role='employee' AND EXISTS(SELECT 1 FROM tasks t WHERE t.assignee_id=u.id))
  ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'director' THEN 1 ELSE 2 END,

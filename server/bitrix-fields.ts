@@ -7,7 +7,7 @@ import {assert,canSee} from './domain.js';
 import type {User,Task} from '../shared/types.js';
 import type {BitrixRequest} from './bitrix-rest.js';
 import {bitrixId} from './bitrix-sync.js';
-import {bitrixUserIds} from './bitrix-people.js';
+import {bitrixUserIds,excludedBitrixIds,excludedBitrixStaff} from './bitrix-people.js';
 export function fieldValue(raw:Record<string,unknown>,code:string):unknown {
  if(Object.hasOwn(raw,code))return raw[code];
  const canonical=code.replaceAll('_','').toLowerCase();
@@ -50,6 +50,7 @@ export async function fullSelection(db:Db=pool){return ['*',...(await db.query("
 export async function mapBitrixUser(request:BitrixRequest,userId:string,externalId:string,confirmed:boolean){
  const local=(await pool.query('SELECT id,name,role FROM users WHERE id=$1',[userId])).rows[0];assert(local,404,'Локальный пользователь не найден.');
  assert(bitrixId(externalId),400,'Нужен числовой ID пользователя Битрикс24.');
+ assert(!(await excludedBitrixIds([externalId])).size,409,excludedBitrixStaff);
  const remote=await request<Record<string,unknown>[]>('user.get',{FILTER:{ID:externalId},select:['ID','NAME','LAST_NAME','ACTIVE','UF_DEPARTMENT']});
  assert(Array.isArray(remote)&&remote.length===1&&String(remote[0].ID)===externalId,400,'Битрикс24 не подтвердил пользователя.');
  assert(remote[0].ACTIVE===true||remote[0].ACTIVE==='Y',400,'Пользователь Битрикс24 не активен.');

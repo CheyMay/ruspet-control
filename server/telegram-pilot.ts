@@ -120,8 +120,9 @@ export async function handlePilotUpdate(update:any){
   });
   if(error){await reply(chat,{text:error,buttons:[]},started);return;}
  }
- const u=(await pool.query(`SELECT u.*,NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
-  OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled) AS account_active
+ const u=(await pool.query(`SELECT u.*,EXISTS(SELECT 1 FROM ruspet_active_staff s WHERE s.id=u.id)
+  AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
+  OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)) AS account_active
   FROM telegram_binding b JOIN users u ON u.id=b.user_id WHERE b.chat_id=$1`,[chat])).rows[0] as (User&{account_active:boolean})|undefined;
  if(u&&!u.account_active){if(c)await call('answerCallbackQuery',{callback_query_id:c.id,text:'Вход приостановлен администратором.'});return;}
  if(!u){
@@ -216,7 +217,7 @@ export async function deliver(now=new Date()){
  const bindings=(await pool.query(`SELECT b.*,u.name,u.role,u.branch_id,u.position,u.company_branch_access,COALESCE(p.telegram_digest,true) AS telegram_digest,
   ${topicOn('telegram','updates')} AS updates_enabled,${topicOn('telegram','reminders')} AS reminders_enabled,
   ${topicOn('telegram','approvals')} AS approvals_enabled
-  FROM telegram_binding b JOIN users u ON u.id=b.user_id LEFT JOIN notification_preferences p ON p.user_id=u.id
+  FROM telegram_binding b JOIN users u ON u.id=b.user_id JOIN ruspet_active_staff s ON s.id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id
   CROSS JOIN (SELECT staff_work_ids() ids) scope
   WHERE ($1 OR u.role IN ('admin','branch_manager','sales_head','director') OR EXISTS(
     SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.read_at IS NULL AND o.withdrawn_at IS NULL
@@ -280,7 +281,7 @@ async function deliverPushInvitations(now:Date){
  const hour=new Date(+now+3*3600000).getUTCHours();
  if(hour<10||hour>=19)return;
  const rows=(await pool.query<{id:string;chat_id:string;body:string}>(`SELECT o.id,b.chat_id,o.body
-  FROM outbox o JOIN telegram_binding b ON b.user_id=o.recipient_id
+  FROM outbox o JOIN telegram_binding b ON b.user_id=o.recipient_id JOIN ruspet_active_staff s ON s.id=o.recipient_id
   LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
   WHERE o.dedupe_key LIKE $1 AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${needsPush('o.recipient_id')}
    AND COALESCE(p.telegram_digest,true) AND ${topicOn('telegram','updates')}
@@ -294,7 +295,7 @@ async function deliverPushInvitations(now:Date){
    await db.query('SELECT 1 FROM outbox WHERE id=$1 FOR UPDATE',[row.id]);
    return (await db.query(`INSERT INTO telegram_delivery(id,chat_id,outbox_ids,state,created_at)
     SELECT $1,b.chat_id,jsonb_build_array(o.id::text),'sending',$4
-    FROM outbox o JOIN telegram_binding b ON b.user_id=o.recipient_id AND b.chat_id=$2
+    FROM outbox o JOIN telegram_binding b ON b.user_id=o.recipient_id AND b.chat_id=$2 JOIN ruspet_active_staff s ON s.id=o.recipient_id
     LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
     WHERE o.id=$3 AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${needsPush('o.recipient_id')}
      AND COALESCE(p.telegram_digest,true) AND ${topicOn('telegram','updates')}

@@ -5,7 +5,7 @@ import {lockDelegationChain} from './delegation-lock.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {bitrixId,remoteTask,stage} from './bitrix-sync.js';
 import {fieldValue,fullSelection} from './bitrix-fields.js';
-import {bitrixUserIds} from './bitrix-people.js';
+import {bitrixUserIds,excludedBitrixIds,excludedBitrixStaff} from './bitrix-people.js';
 import {queueRefresh} from './bitrix-events.js';
 import {ruspetTaskReference,withRuspetTaskReference} from './bitrix-task-reference.js';
 import {taskPrice} from '../shared/pricing.js';
@@ -20,6 +20,7 @@ async function createFields(task:Task,cfg:Configuration){
  const ids=await bitrixUserIds([task.creator_id,task.assignee_id]);
  const creator=ids.get(task.creator_id),assignee=ids.get(task.assignee_id);
  assert(creator&&assignee,409,'Для создания в Битрикс24 свяжите профили постановщика и исполнителя.');
+ assert(!(await excludedBitrixIds([creator,assignee])).size,409,excludedBitrixStaff);
  const {letter,sales}=taskApprovalPolicy(task);
  const control=sales||letter==='П'||(letter!=='З'&&(task.acceptance_required??(creator!==assignee)));
  const fields:Record<string,unknown>={TITLE:task.title,DESCRIPTION:withRuspetTaskReference(task.description,task.id),

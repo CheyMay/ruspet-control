@@ -10,7 +10,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
-import {missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
+import {excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
@@ -71,6 +71,8 @@ async function peopleFor(request:BitrixRequest,raw:Record<string,unknown>,db:Db=
 }
 async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=false,historical=false){
  const remote=remoteTask(raw);
+ const parties=[remote.responsibleId,remote.createdBy].filter((id):id is string=>!!id);
+ if((await excludedBitrixIds(parties)).size)return {ignored:excludedBitrixStaff};
  if(await linkCreatedTaskFromEvent(request.portal!,raw))return {changed:false,conflict:false,linkedCreation:true};
  if(adopt&&remote.responsibleId){
   const scope=await pool.query(`SELECT 1 FROM bitrix_user_links WHERE external_id=$1::text::bigint
@@ -91,6 +93,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
  const price=parsePrice(number);
  assert(amount==null||amount===''||price!==null,409,'Поле цены в Битрикс24 требует проверки.');
  return transaction(async db=>{
+  await db.query('SELECT pg_advisory_xact_lock_shared(431008)');
+  if((await excludedBitrixIds(parties,db)).size)return {ignored:excludedBitrixStaff};
   const linked=(await db.query('SELECT task_id FROM bitrix_task_links WHERE external_id=$1',[remote.id])).rows[0];
   const id=linked?.task_id??remote.id;
   await lockDelegationChain(db,id);
@@ -274,6 +278,7 @@ export async function backfillInboundTasks(request:BitrixRequest,taskIds:string[
 export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches?:()=>Promise<void>){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal,409,'Нужен входящий вебхук Битрикс24.');
+ const excluded=await excludedBitrixIds();
  const tracked=(await pool.query<{id:string;raw:Record<string,unknown>|null}>(`SELECT coalesce(l.external_id::text,t.id) id,s.raw FROM tasks t
   LEFT JOIN bitrix_task_links l ON l.task_id=t.id
   LEFT JOIN bitrix_task_snapshots s ON s.external_id=l.external_id
@@ -297,6 +302,7 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
   }
   const changed=batch.filter(task=>{
    const remote=seen.get(task.id);
+   if(remote&&['RESPONSIBLE_ID','CREATED_BY'].some(field=>excluded.has(bitrixId(fieldValue(remote,field))??'')))return false;
    if(!task.raw||!remote)return true;
    const snapshot=task.raw;
    const observed=readDate(remote,'CHANGED_DATE');
@@ -311,7 +317,8 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
    SELECT $1,$2,id FROM unnest($3::text[]) AS x(id)
    ON CONFLICT(portal,resource,external_id) DO UPDATE SET generation=bitrix_refresh_queue.generation+1,
     state='pending',error=NULL,retry_at=NULL,updated_at=now()
-   WHERE bitrix_refresh_queue.state IN ('done','blocked')`,[portal,taskResource,changed])).rowCount??0;
+   WHERE bitrix_refresh_queue.state IN ('done','blocked')
+   OR bitrix_refresh_queue.state='ignored' AND bitrix_refresh_queue.error=$4`,[portal,taskResource,changed,excludedBitrixStaff])).rowCount??0;
   await betweenBatches?.();
  }
  return {tracked:tracked.length,queued};
@@ -320,9 +327,10 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
 export async function discoverInboundTasks(request:BitrixRequest,since:string,ownerId?:string,by:'created'|'changed'='created'){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal&&Number.isFinite(Date.parse(since)),400,'Укажите дату начала сверки и входящий вебхук.');
- const people=(await pool.query<{id:string}>(`SELECT external_id::text id FROM bitrix_user_links
+ const people=(await pool.query<{id:string}>(`SELECT id FROM (
+  SELECT external_id::text id FROM bitrix_user_links
   UNION SELECT bitrix_id id FROM staff_directory WHERE enabled AND user_id IS NOT NULL AND bitrix_id ~ '^[1-9][0-9]{0,17}$'
-  ORDER BY id`)).rows.map(person=>person.id);
+ ) roster WHERE NOT EXISTS(SELECT 1 FROM bitrix_staff_exclusions x WHERE x.external_id::text=roster.id) ORDER BY id`)).rows.map(person=>person.id);
  if(ownerId)assert(people.includes(ownerId),409,'Сначала подтвердите связь сотрудника с Битрикс24.');
  const selected=ownerId?[ownerId]:people;
  const timestampField=by==='changed'?'CHANGED_DATE':'CREATED_DATE';
