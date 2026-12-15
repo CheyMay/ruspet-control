@@ -649,13 +649,13 @@ export function App(){
   ...[{id:'notifications',label:'Уведомления'},...nav].filter(item=>commandPageAllowed(item.id as Page))
    .map(item=>({id:'page:'+item.id,label:item.label,keywords:'перейти открыть раздел',run:()=>openCommandPage(item.id as Page)}))
  ];
- const commandPanel=commandOpen&&!tour&&<CommandPanel key={data.user.id} userId={data.user.id} commands={commands}
+ const commandPanel=commandOpen&&!tour&&<CommandPanel key={'commands:'+data.user.id} userId={data.user.id} commands={commands}
   branches={[...new Set(data.tasks.map(task=>task.branch_id).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))}
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
  const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'?data.pet:undefined;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
-   {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+   {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} home={false} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('actions',{queue:'overdue'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
    {commandPanel}</TaskNumbers>;
@@ -780,8 +780,8 @@ export function App(){
    approve={viewingEmployee?undefined:(_task,approval,forward)=>{void act('/approvals/'+approval.id+'/decision',{
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
-  {page==='bot'&&<BotConversation key={accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
-  {privatePet&&<OwnerPet key={data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
+  {page==='bot'&&<BotConversation key={'bot:'+accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
+  {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue} home={page==='overview'}
    obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
    openPage={area=>area==='overdue'?go('actions',undefined,undefined,'overdue'):
     area==='plan'?go('calendar',undefined,undefined,'all',true,{plan:'today'}):go(area)}/>}
