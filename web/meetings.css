@@ -9,4 +9,7 @@
 .meeting-drafts ul{list-style:none;padding:0}
 .meeting-drafts li{border:1px solid var(--border);border-radius:8px;padding:12px;margin-block:8px}
 .meeting-drafts li>small{display:block;color:var(--muted)}
-@media(max-width:700px){.topbar .meeting-trigger span{display:none}}
+@media(max-width:1100px){
+ .topbar .meeting-trigger {padding-inline:9px}
+ .topbar .meeting-trigger span {display:none}
+}

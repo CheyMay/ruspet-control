@@ -35,7 +35,7 @@ after(async()=>{
  if(master){await master.query(`DROP DATABASE IF EXISTS ${database}`);await master.end();}
 });
 
-test('owner can change company analytics and create a private meeting with an ordered transcript',async()=>{
+test('staff and the owner can record private meetings, with recording controlled by the owner',async()=>{
  const owner='fixture-owner';
  const session=randomBytes(32).toString('hex');
  await db.pool.query("INSERT INTO users(id,name,role,branch_id,position,root_access) VALUES($1,'Владелец','admin','Офис','Владелец',true)",[owner]);
@@ -45,7 +45,14 @@ test('owner can change company analytics and create a private meeting with an or
  const ownerRequest=(route:string,method='GET',body?:unknown)=>realFetch(site+route,{method,
   headers:{Cookie:'ruspet_session='+session,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
  const scope='/api/owner';
- assert.equal((await request(scope+'/meetings')).status,403);
+ const meetings=scope+'/meetings';
+ const unauthenticated=await realFetch(site+meetings);
+ assert.equal(unauthenticated.status,401);
+ const staffList=await request(meetings);
+ assert.equal(staffList.status,200);
+ assert.deepEqual(await staffList.json(),{items:[],enabled:true});
+ const viewAs=await realFetch(site+meetings,{headers:{Cookie:'ruspet_session='+session,'X-Ruspet-View-As':'anna'}});
+ assert.equal(viewAs.status,403);
  assert.equal((await request(scope+'/controls')).status,403);
  const admin=(await db.pool.query("SELECT * FROM users WHERE id='admin'")).rows[0];
  const access=await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'company',undo:true});
@@ -54,9 +61,11 @@ test('owner can change company analytics and create a private meeting with an or
  assert.equal(await analyticsAccess(await access.json(),db.pool),'company');
  assert.equal((await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'role',undo:false})).status,409);
 
- const root=scope+'/meetings',id=randomUUID(),meeting=root+'/'+id;
- assert.equal((await ownerRequest(root,'POST',{id,title:'План работы',ownerId:'another-owner'})).status,403);
- assert.equal((await ownerRequest(root,'POST',{id,title:'План работы',ownerId:owner})).status,201);
+ const id=randomUUID(),meeting=meetings+'/'+id;
+ assert.equal((await ownerRequest(meetings,'POST',{id,title:'План работы',ownerId:'another-owner'})).status,403);
+ assert.equal((await ownerRequest(meetings,'POST',{id,title:'План работы',ownerId:owner})).status,201);
+ assert.equal((await request(meetings,'POST',{id,title:'Чужая запись',ownerId:owner})).status,403);
+ assert.equal((await request(meetings,'POST',{id,title:'Совпавший черновик',ownerId:'anna'})).status,404);
  const sent:string[]=[];
  let providerUnavailable=true;
  let transcript='Обсудили отчёт.';
@@ -69,9 +78,14 @@ test('owner can change company analytics and create a private meeting with an or
   assert.equal(JSON.parse(String(options?.body)).response_format.type,'json_object');
   return Response.json({choices:[{message:{content:summary}}]});
  };
- const part=(n:number,path=meeting)=>realFetch(site+path+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
-  headers:{Cookie:'ruspet_session='+session,'Content-Type':'audio/wav'}});
+ const part=(n:number,path=meeting,accountCookie='ruspet_session='+session)=>realFetch(site+path+'/parts/'+n,{method:'PUT',body:new Uint8Array(wav),
+  headers:{Cookie:accountCookie,'Content-Type':'audio/wav'}});
  try{
+  assert.equal((await request(meeting)).status,404);
+  assert.equal((await part(0,meeting,cookie)).status,404);
+  assert.equal((await request(meeting+'/finish','POST',{parts:1})).status,404);
+  assert.equal((await request(meeting+'/summary','POST',{})).status,404);
+  assert.equal((await request(meeting,'DELETE')).status,404);
   assert.equal((await part(1)).status,409);
   assert.equal((await ownerRequest(meeting+'/finish','POST',{parts:2})).status,409);
   assert.equal((await part(0)).status,502);
@@ -80,7 +94,7 @@ test('owner can change company analytics and create a private meeting with an or
   assert.equal((await part(0)).status,200);
   assert.equal((await part(0)).status,200);
   assert.equal(sent.length,2);
-  assert.equal((await request(meeting)).status,403);
+  assert.equal((await request(meeting)).status,404);
   const finished=await ownerRequest(meeting+'/finish','POST',{parts:1});
   assert.equal(finished.status,200);assert.equal((await finished.json()).transcript,'Обсудили отчёт.');
   assert.equal((await ownerRequest(meeting+'/summary','POST',{})).status,502);
@@ -90,9 +104,9 @@ test('owner can change company analytics and create a private meeting with an or
   summary=JSON.stringify({discussed:['Отчёт.'],decisions:[],actions:[]});
   assert.equal((await (await ownerRequest(meeting+'/summary','POST',{})).json()).summary,'Обсудили\n• Отчёт.');
 
-  const quietId=randomUUID(),quietMeeting=root+'/'+quietId;
+  const quietId=randomUUID(),quietMeeting=meetings+'/'+quietId;
   transcript='Продолжение следует...';
-  assert.equal((await ownerRequest(root,'POST',{id:quietId,title:'Тихая запись',ownerId:owner})).status,201);
+  assert.equal((await ownerRequest(meetings,'POST',{id:quietId,title:'Тихая запись',ownerId:owner})).status,201);
   assert.equal((await part(0,quietMeeting)).status,200);
   const quietFinished=await ownerRequest(quietMeeting+'/finish','POST',{parts:1});
   assert.equal(quietFinished.status,200);
@@ -104,9 +118,24 @@ test('owner can change company analytics and create a private meeting with an or
   assert.equal((await ownerRequest(quietMeeting+'/summary','POST',{})).status,422);
   assert.equal(sent.length,6);
 
+  const staffId=randomUUID(),staffMeeting=meetings+'/'+staffId;
+  assert.equal((await request(meetings,'POST',{id:staffId,title:'Совещание сотрудника',ownerId:'anna'})).status,201);
+  transcript='Обсудили отчёт.';
+  assert.equal((await part(0,staffMeeting,cookie)).status,200);
+  const staffFinished=await request(staffMeeting+'/finish','POST',{parts:1});
+  assert.equal(staffFinished.status,200);
+  assert.equal((await staffFinished.json()).transcript,transcript);
+  assert.equal((await (await request(staffMeeting+'/summary','POST',{})).json()).summary,'Обсудили\n• Отчёт.');
+  assert.deepEqual((await (await request(meetings)).json()).items.map((item:{id:string})=>item.id),[staffId]);
+  assert.equal((await ownerRequest(staffMeeting)).status,404);
+
   const flags=await (await ownerRequest(scope+'/controls')).json();
   assert.equal((await ownerRequest(scope+'/controls','PUT',{...flags,meetings:false,web_voice:false})).status,200);
-  assert.equal((await ownerRequest(root,'POST',{id:randomUUID(),title:'Новое'})).status,409);
+  assert.equal((await ownerRequest(meetings,'POST',{id:randomUUID(),title:'Новое'})).status,409);
+  assert.equal((await request(meetings,'POST',{id:randomUUID(),title:'Новое сотрудника'})).status,409);
+  assert.equal((await (await request(meetings)).json()).enabled,false);
+  assert.equal((await request(staffMeeting)).status,200);
+  assert.equal((await request(staffMeeting,'DELETE')).status,200);
   assert.equal((await request('/api/bot/voice')).status,200);
   assert.equal((await (await request('/api/bot/voice')).json()).enabled,false);
   assert.equal((await ownerRequest(meeting)).status,200);
@@ -355,7 +384,7 @@ test('root and personal logins use one working user ID and keep separate owner a
  assert.deepEqual((await (await root.send('/auth/accounts')).json()).accounts.map((entry:{username:string})=>entry.username),[rootId]);
  assert.deepEqual((await (await personal.send('/auth/accounts')).json()).accounts.map((entry:{username:string})=>entry.username),['fixture-personal']);
  assert((await (await root.send('/owner/meetings')).json()).items.some((meeting:{title:string})=>meeting.title==='План работы'));
- assert.equal((await personal.send('/owner/meetings')).status,403);
+ assert.deepEqual((await (await personal.send('/owner/meetings')).json()).items,[]);
 
  const input={title:'Проверить рабочий профиль владельца',description:'Сверка рабочего ID',assigneeId:personId,
   price:100,deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null};

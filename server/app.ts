@@ -432,14 +432,11 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.put('/api/owner/controls',async(req,res)=>res.json(await updateOwnerControls(req.actor,req.body)));
  app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
- app.use('/api/owner/meetings',(req,res,next)=>{
-  assert(req.actor.root_access,403,'Совещания пока доступны только владельцу.');
-  res.setHeader('Cache-Control','no-store');next();
- });
+ // Use the authenticated account here, even when root and a staff login share a working profile.
  app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor)));
  app.post('/api/owner/meetings',async(req,res)=>{
   const {id,title,ownerId}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional()}).strict().parse(req.body);
-  assert(ownerId===undefined||ownerId===req.actor.id,403,'Войдите под владельцем, который записал это совещание.');
+  assert(ownerId===undefined||ownerId===req.actor.id,403,'Войдите в аккаунт, в котором началась запись.');
   res.status(201).json(await createMeeting(req.actor,id,title));
  });
  app.get('/api/owner/meetings/:id',async(req,res)=>res.json(await meetingDetail(req.actor,z.uuid().parse(req.params.id))));
