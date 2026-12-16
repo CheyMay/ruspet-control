@@ -45,7 +45,7 @@ export function canAcceptCurrentResult(user:User,task:Task,approval?:Approval){
  if(task.status!=='review')return false;
  if(!approval)return !task.workspace_read_only&&canReview(user,task);
  const turn=approvalTurn(approval);
- return approval.type==='completion'&&activeTaskApproval(task,approval)&&!approval.task_change?.routeIssue&&
+ return approval.type==='completion'&&!approval.cancel_task&&activeTaskApproval(task,approval)&&!approval.task_change?.routeIssue&&
   !turn.clarification&&isWorkingUser(user,turn.userId);
 }
 export function canSetApprovedDeadline(userId:string,a:Approval,task:Task|undefined,policy:{
@@ -82,6 +82,7 @@ export function actionItems(data:Bootstrap):ActionItem[]{
  const pending=new Set(activeApprovals.map(approval=>approval.task_id));
  const latest=new Map<string,Bootstrap['submissions'][number]>(),review=new Map<string,Bootstrap['submissions'][number]>();
  for(const submission of data.submissions??[]){
+  if(submission.state==='recorded')continue;
   if(submission.round>(latest.get(submission.task_id)?.round??0))latest.set(submission.task_id,submission);
   if(submission.state==='review')review.set(submission.task_id,submission);
  }

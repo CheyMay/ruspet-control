@@ -9,12 +9,12 @@ import type {Bootstrap,Task} from '../shared/types.js';
 import {teamScopeLabels} from '../shared/team-scopes.js';
 
 type Props={data:Bootstrap;queue:WorkQueue;open:(id:string,tab?:string)=>void;tasks:(filter:string)=>void;placed:()=>void;
- actions:(bucket?:WorkBucket)=>void;team?:()=>void;sales?:()=>void;calendar?:()=>void;complete?:(task:Task)=>void;busy?:boolean};
+ actions:(bucket?:WorkBucket)=>void;team?:()=>void;sales?:()=>void;calendar?:()=>void;complete?:(task:Task)=>void;busy?:boolean;legacy?:boolean};
 const timestamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 
-export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,calendar,complete,busy=false}:Props){
+export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,calendar,complete,busy=false,legacy=false}:Props){
  const own=data.tasks.filter(task=>task.assignee_id===data.user.id&&(task.status==='active'||task.status==='review'));
- const focus=[...queue.overdue,...queue.today];
+ const focus=[...new Map([...queue.overdue,...queue.today,...queue.next].map(item=>[item.task.id,item])).values()];
  const metrics=[{bucket:'overdue',Icon:Clock3},{bucket:'today',Icon:CalendarDays},{bucket:'next',Icon:ListTodo},{bucket:'waiting',Icon:Clock3},{bucket:'planned',Icon:ListTodo}] as const;
  return <div className="personal-workspace">
   <section className="panel personal-intro">
@@ -28,12 +28,12 @@ export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,cal
    </div>
   </section>
   <div className="personal-metrics">
-   {metrics.map(({bucket,Icon})=><button type="button" key={bucket} onClick={()=>actions(bucket)}>
+   {metrics.filter(({bucket})=>legacy||bucket==='overdue'||bucket==='today'||bucket==='waiting').map(({bucket,Icon})=><button type="button" key={bucket} onClick={()=>actions(bucket)}>
     <Icon size={19}/><strong>{queue[bucket].length}</strong><span>{workLabels[bucket]}</span><ArrowRight size={15}/></button>)}
   </div>
   <section className="panel personal-focus">
    <div className="panel-heading"><div><h2>С чего начать</h2><p>Ближайшие задачи, по которым сейчас ход за вами.</p></div>
-    <button type="button" className="text-button" onClick={()=>actions()}>Все сроки и действия <ArrowRight size={15}/></button></div>
+    {legacy&&<button type="button" className="text-button" onClick={()=>actions()}>Все сроки и действия <ArrowRight size={15}/></button>}</div>
    {focus.length?focus.slice(0,3).map(item=>{
     const task=item.task;
     const label=item.needsAcceptance?'Ознакомиться с задачей':item.action?.label??(item.deadlineState==='earlier'?'Просрочена':item.deadlineState==='expired'?'Срок истёк сегодня':'Крайний срок сегодня');

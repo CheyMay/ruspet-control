@@ -1,6 +1,6 @@
 import {meetingMaxParts} from '../shared/meetings.js';
 
-export type MeetingDraft={id:string;ownerId:string;title:string;createdAt:string};
+export type MeetingDraft={id:string;ownerId:string;title:string;createdAt:string;participants?:string[]};
 type AudioChunk={id:string;part:number;sequence:number;mime:string;audio:Blob};
 
 let opening:Promise<IDBDatabase>|undefined;

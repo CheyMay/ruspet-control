@@ -13,15 +13,16 @@ export function writeFilterSelection(values:string[]){
  return values.length>1?JSON.stringify(values):values[0]??'all';
 }
 
-export function useRememberedFilter(userId:string|undefined,field:string,initial:string) {
+export function useRememberedFilter(userId:string|undefined,field:string,initial:string,persistent=false) {
+ const storage=persistent?localStorage:sessionStorage;
  const key=userId?'ruspet.filters.'+userId+'.'+field:null;
  const stored=useMemo(()=>{
-  try{return key?sessionStorage.getItem(key)??initial:initial;}catch{return initial;}
- },[key,initial]);
+  try{return key?storage.getItem(key)??initial:initial;}catch{return initial;}
+ },[key,initial,storage]);
  const [change,setChange]=useState<{key:string|null;value:string}|null>(null);
  function setValue(value:string){
   setChange({key,value});
-  try{if(key)sessionStorage.setItem(key,value);}catch{/* The filter still works in this view. */}
+  try{if(key)storage.setItem(key,value);}catch{/* The filter still works in this view. */}
  }
  return [change?.key===key?change.value:stored,setValue] as const;
 }

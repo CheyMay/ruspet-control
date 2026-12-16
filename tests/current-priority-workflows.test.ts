@@ -321,7 +321,13 @@ test('a fixed slot prevents overlap and deadline changes, with reminders retract
  const otherTask=await workflow.createTask(director,input(worker.id));
  await saveFixedTime(director,id,{start,end,version:1,revision:0});
  await assert.rejects(saveFixedTime(director,otherTask.id,{start,end,version:1,revision:0}),/пересекается/);
- const alerts=await db.pool.query('SELECT 1 FROM task_alerts WHERE task_id=$1 AND canceled_at IS NULL AND dedupe_key LIKE $2',[id,'fixed-task:%']);assert.equal(alerts.rowCount,3);
+ const {saveNotificationPreference}=await import('../server/notifications.js');
+ await saveNotificationPreference(worker,{telegramDigest:true,fixedLeadMinutes:60});
+ const {refreshFixedTaskAlerts}=await import('../server/fixed-task-time.js');
+ await refreshFixedTaskAlerts(new Date(Date.parse(start)-24*3600000));
+ const alerts=await db.pool.query('SELECT due_at FROM task_alerts WHERE task_id=$1 AND canceled_at IS NULL AND dedupe_key LIKE $2',[id,'fixed-task:%']);
+ assert.equal(alerts.rowCount,1);
+ assert.equal(Date.parse(alerts.rows[0].due_at),Date.parse(start)-3600000);
  assert.ok((await calendar.personalCalendar(worker,day.slice(0,7))).fixed?.some(row=>row.id===id));
  await assert.rejects(service.requestApproval(worker,id,{type:'deadline',reason:'Клиент перенёс встречу',proposedDeadline:day+'T19:00:00+03:00',expectedVersion:1}),/фиксированное время/);
  await saveFixedTime(director,id,{start:null,end:null,version:1,revision:1});
@@ -427,7 +433,7 @@ test('delegating several pieces preserves the original and a rejected batch crea
  const make=()=>workflow.createTask(director,{...input(lead.id),deadline});
  const {id}=await make();
  await assert.rejects(workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[
-  {assigneeId:worker.id,title:'Проверить цену'},{assigneeId:director.id,title:'Недоступный сотрудник'},
+  {assigneeId:worker.id,title:'Проверить цену'},{assigneeId:'absent-user',title:'Недоступный сотрудник'},
  ]}),/доступного списка/);
  assert.equal((await workflow.delegationLinks(lead,id)).copies.length,0);
 
@@ -439,10 +445,12 @@ test('delegating several pieces preserves the original and a rejected batch crea
   {assigneeId:worker.id,title:'Проверить цену',instruction:'Сравнить два предложения'},
   {assigneeId:worker.id,title:'Сверить остатки'},
   {assigneeId:lead.id,title:'Проверить итог'},
+  {assigneeId:director.id,title:'Сверить итог с директором'},
  ]});
- assert.equal(split.tasks.length,3);
+ assert.equal(split.tasks.length,4);
+ assert.equal((await task(split.tasks[3].id)).assignee_id,director.id);
  assert.deepEqual((await Promise.all(split.tasks.map(child=>task(child.id)))).map(child=>child.delegation_part),
-  ['Проверить цену','Сверить остатки','Проверить итог']);
+  ['Проверить цену','Сверить остатки','Проверить итог','Сверить итог с директором']);
  assert.match((await task(split.tasks[0].id)).description,/Сравнить два предложения/);
  assert.equal((await task(id)).assignee_id,lead.id);
  await assert.rejects(workflow.delegateTasks(lead,id,{expectedVersion:1,parts:[{assigneeId:worker.id,title:'сверить остатки'}]}),/уже есть такое поручение/);
@@ -551,4 +559,73 @@ test('mixed quick bulk planning reschedules only explicitly selected missed plan
  const result=await calendar.bulkPlanTasks(worker,{ids:[missed,otherTask,free],plannedDay:midnight(0),missedIds:[missed]});
  assert.equal(result.filter(row=>!row.error).length,2);
  assert.match(result.find(row=>row.id===otherTask)?.error??'',/уже есть план/);
+});
+
+test('task composition plans self work, records progress, and transfers the creator without changing the execution plan',async()=>{
+ const day=businessDay(new Date(Date.now()+86400000));
+ const {id}=await workflow.createTask(worker,{...input(worker.id),price:undefined,title:'Подготовить договор',
+  codeOptions:{frequency:'once',route:'З',size:'М'},workDay:day,resultRequirementOverride:true});
+ let current=await task(id);
+ assert.equal(current.title,'РЗМ* Подготовить договор');
+ assert.equal(current.price,null);
+ assert.equal((await service.detail(worker,id)).personalPlan?.plannedDay,day);
+ await workflow.reviewTask(worker,id,'record','Согласованы реквизиты',current.version);
+ assert.equal((await task(id)).status,'active');
+ assert.equal((await service.detail(worker,id)).submissions[0].state,'recorded');
+ await workflow.transferTaskRole(worker,id,'creator',head.id,current.version);
+ current=await task(id);
+ assert.equal(current.creator_id,head.id);
+ assert.equal(current.assignee_id,worker.id);
+ const handoff=await service.detail(head,id);
+ assert.equal(handoff.creatorHandoffPending,true);
+ assert.equal(handoff.personalPlan,null);
+ await workflow.acceptCreatorHandoff(head,id);
+ assert.equal((await service.detail(head,id)).creatorHandoffPending,false);
+ assert.equal((await service.detail(worker,id)).personalPlan?.plannedDay,day);
+ await workflow.reviewTask(worker,id,'complete','',current.version);
+ assert.equal((await task(id)).status,'completed');
+ const calendar=await import('../server/personal-calendar.js');
+ assert.ok(!(await calendar.personalCalendar(worker,day.slice(0,7))).scheduled.some(item=>item.id===id));
+});
+
+test('a cancellation requiring the sales head stays open until approval',async()=>{
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РВМ* Проверить отмену'});
+ const {changeTaskLifecycle}=await import('../server/task-lifecycle.js');
+ const request=await changeTaskLifecycle(director,id,{action:'cancel',version:(await task(id)).version,reason:'Работа больше не требуется'});
+ assert.equal(request.state,'pending');
+ assert.equal((await task(id)).status,'active');
+ const approval=(await service.detail(head,id)).approvals.find(item=>item.cancel_task&&item.state==='pending')!;
+ assert.ok(approval);
+ assert.equal(approval.route[0].userId,head.id);
+ await service.decide(head,approval.id,{decision:'approve',comment:'',expectedStep:0,expectedRevision:approval.action_revision});
+ assert.equal((await task(id)).status,'canceled');
+});
+
+test('daily work is planned and digests group multiple tasks in one notification',async()=>{
+ const now=new Date(Date.now()+86400000),day=businessDay(now);
+ for(let index=0;index<2;index++)await workflow.createTask(worker,{...input(worker.id),
+  title:'Проверить план '+index,codeOptions:{frequency:'repeat',route:'З',size:'М'},deadline:day+'T23:59:00+03:00'},day);
+ const {notifyWorkPlans}=await import('../server/workday-digests.js');
+ await notifyWorkPlans(now,'morning');await notifyWorkPlans(now,'morning');
+ const notices=(await db.pool.query("SELECT body FROM outbox WHERE dedupe_key=$1",['work-plan:morning:'+day+':'+worker.id])).rows;
+ assert.equal(notices.length,1);
+ assert.match(notices[0].body,/Проверить план 0/);
+ assert.match(notices[0].body,/Проверить план 1/);
+ const calendar=await import('../server/personal-calendar.js');
+ assert.equal((await calendar.personalCalendar(worker,day.slice(0,7))).scheduled.filter(item=>item.title.includes('Проверить план')).length,2);
+});
+
+test('meeting guests can read the finished transcript and only the owner can change access',async()=>{
+ const id=randomUUID();
+ await db.pool.query('INSERT INTO owner_meetings(id,owner_id,title) VALUES($1,$2,$3)',[id,worker.id,'Обсуждение плана']);
+ const meetings=await import('../server/meetings.js');
+ await meetings.shareMeeting(worker,id,[head.id]);
+ await assert.rejects(meetings.meetingDetail(head,id),{status:404});
+ await db.pool.query('INSERT INTO owner_meeting_parts(meeting_id,part,transcript) VALUES($1,0,$2)',[id,'Готовая расшифровка']);
+ await meetings.finishMeeting(worker,id,1);
+ assert.equal((await meetings.meetingDetail(head,id)).transcript,'Готовая расшифровка');
+ await assert.rejects(meetings.shareMeeting(head,id,[other.id]),{status:404});
+ await meetings.shareMeeting(worker,id,[other.id]);
+ await assert.rejects(meetings.meetingDetail(head,id),{status:404});
+ assert.equal((await meetings.meetingDetail(other,id)).canManage,false);
 });

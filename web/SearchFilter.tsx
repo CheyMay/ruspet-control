@@ -2,7 +2,7 @@ import {Check,ChevronDown,X} from 'lucide-react';
 import {useEffect,useId,useRef,useState,type KeyboardEvent} from 'react';
 import type {User} from '../shared/types.js';
 
-type Option={value:string;label:string;hint?:string};
+type Option={value:string;label:string;hint?:string;members?:string[]};
 type FilterOptions={
  label:string; caption?:string;
  options:Option[]; empty?:Option; placeholder?:string; disabled?:boolean;
@@ -29,7 +29,7 @@ export function SearchFilter(props:SearchFilterProps){
  const selected=new Set(props.values??(props.value===empty?.value?[]:[props.value]));
  const picked=options.filter(option=>selected.has(option.value));
  const summary=selected.size>1?'Выбрано: '+selected.size:picked[0]?.label??'';
- const isSelected=(option:Option)=>option.value===empty?.value?!selected.size:selected.has(option.value);
+ const isSelected=(option:Option)=>option.value===empty?.value?!selected.size:option.members?option.members.every(member=>selected.has(member)):selected.has(option.value);
  const matches=choices.filter(option=>matchesFilter(option.label+' '+(option.hint??''),query));
  const active=matches.length?Math.min(highlight,matches.length-1):-1;
 
@@ -48,6 +48,11 @@ export function SearchFilter(props:SearchFilterProps){
  function pick(option:Option){
   if(props.values!==undefined){
    if(option.value===empty?.value){props.onChange([]);return;}
+   if(option.members){
+    const members=new Set(option.members);
+    props.onChange(isSelected(option)?props.values.filter(value=>!members.has(value)):[...new Set([...props.values,...members])]);
+    return;
+   }
    props.onChange(selected.has(option.value)?props.values.filter(value=>value!==option.value):[...props.values,option.value]);
    return;
   }
@@ -108,10 +113,19 @@ export function SearchFilter(props:SearchFilterProps){
  </div>;
 }
 
-type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{people:Pick<User,'id'|'name'|'branch_id'|'position'>[]};
+type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{people:Pick<User,'id'|'name'|'branch_id'|'position'>[];departments?:boolean};
 
-export function EmployeeFilter({people,...props}:EmployeeFilterProps){
- return <SearchFilter placeholder="Имя или подразделение" {...props} options={people.map(person=>({
-  value:person.id,label:person.name,hint:[person.position,person.branch_id].filter(Boolean).join(' · ')
- }))}/>;
+export function EmployeeFilter({people,departments=false,...props}:EmployeeFilterProps){
+ const groups=new Map<string,string[]>();
+ if(departments&&props.values!==undefined){
+  for(const person of people){
+   if(person.branch_id)groups.set(person.branch_id,[...(groups.get(person.branch_id)??[]),person.id]);
+  }
+ }
+ return <SearchFilter placeholder="Имя или подразделение" {...props} options={[
+  ...[...groups].sort(([a],[b])=>a.localeCompare(b,'ru')).map(([name,members])=>({
+   value:'department:'+name,label:name,hint:'Подразделение · '+members.length,members
+  })),
+  ...people.map(person=>({value:person.id,label:person.name,hint:[person.position,person.branch_id].filter(Boolean).join(' · ')}))
+ ]}/>;
 }

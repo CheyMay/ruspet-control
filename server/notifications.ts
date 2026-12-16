@@ -32,7 +32,7 @@ export async function generatePushInvitations(now:Date){
 }
 
 export const importantNotice=`(o.task_assignment OR
- split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification-answer','defer','control','remind','task-edit-request','staff-review','branch-review','delegation-clarification','plan-review','fixed-plan-notice')
+ split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification-answer','defer','control','remind','task-edit-request','staff-review','branch-review','delegation-clarification','plan-review','fixed-plan-notice','work-plan','task-fields','rejected','review-return','role-transfer','role-transfer-confirmed')
  OR (o.dedupe_key LIKE 'review:%' AND (o.body LIKE 'Работа передана на приёмку%' OR o.body LIKE 'Задача возвращена в работу%'))
  OR COALESCE(o.management_notice->>'kind' IN ('director-approvals','approval-batch-ready','weekly-deadline-watch','inactivity'),false))`;
 
@@ -84,21 +84,31 @@ export async function readNotifications(user:User,ids:string[]){
 
 const topics=z.partialRecord(z.enum(Object.keys(notificationTopics) as [keyof typeof notificationTopics,...(keyof typeof notificationTopics)[]]),z.boolean());
 export const notificationPreferenceInput=z.object({
- telegramDigest:z.boolean(),pushEnabled:z.boolean().optional(),telegramTopics:topics.optional(),pushTopics:topics.optional()
+ telegramDigest:z.boolean(),pushEnabled:z.boolean().optional(),fixedLeadMinutes:z.union([z.literal(5),z.literal(10),z.literal(15),z.literal(30),z.literal(60),z.literal(120)]).optional(),telegramTopics:topics.optional(),pushTopics:topics.optional()
 });
-export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','approval-route','approval-route-closed')";
-export const topicOn=(channel:'telegram'|'push',topic:keyof typeof notificationTopics)=>`COALESCE((p.${channel}_topics->>'${topic}')::boolean,true)`;
+export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','approval-route','approval-route-closed','task-fields','role-transfer','role-transfer-confirmed','branch-review','delegation-clarification')";
+export const noticeDeliveryTopic=(channel:'telegram'|'push')=>`CASE
+ WHEN split_part(o.dedupe_key,':',1) IN ('review','review-return','review-accepted') THEN ${topicOn(channel,'acceptance')}
+ WHEN split_part(o.dedupe_key,':',1) IN ('task-fields','clarify','clarification','clarification-answer','rejected','branch-review','delegation-clarification') THEN ${topicOn(channel,'changes')}
+ WHEN split_part(o.dedupe_key,':',1) IN ('role-transfer','role-transfer-confirmed') THEN ${topicOn(channel,'assignments')}
+ ELSE ${topicOn(channel,'approvals')} END`;
+export const topicOn=(channel:'telegram'|'push',topic:keyof typeof notificationTopics)=>`COALESCE((p.${channel}_topics->>'${topic}')::boolean,${topic==='acceptance'||topic==='changes'?
+  `(p.${channel}_topics->>'approvals')::boolean`:topic==='fixed'||topic==='digests'?`(p.${channel}_topics->>'reminders')::boolean`:'NULL'},true)`;
+
+function normalizedTopics(value:NotificationPreferences['telegramTopics']={}){
+ return {acceptance:value.approvals,changes:value.approvals,fixed:value.reminders,digests:value.reminders,...value};
+}
 
 export async function notificationPreference(user:User):Promise<NotificationPreferences>{
- const result=await pool.query('SELECT telegram_digest,push_enabled,telegram_topics,push_topics FROM notification_preferences WHERE user_id=$1',[user.id]);
+ const result=await pool.query('SELECT telegram_digest,push_enabled,telegram_topics,push_topics,fixed_lead_minutes FROM notification_preferences WHERE user_id=$1',[user.id]);
  const row=result.rows[0];
- return {telegramDigest:row?.telegram_digest??true,pushEnabled:row?.push_enabled??true,telegramTopics:row?.telegram_topics??{},pushTopics:row?.push_topics??{}};
+ return {telegramDigest:row?.telegram_digest??true,pushEnabled:row?.push_enabled??true,telegramTopics:normalizedTopics(row?.telegram_topics),pushTopics:normalizedTopics(row?.push_topics),fixedLeadMinutes:row?.fixed_lead_minutes??30};
 }
 export async function saveNotificationPreference(user:User,pref:z.infer<typeof notificationPreferenceInput>){
- await pool.query(`INSERT INTO notification_preferences AS p(user_id,telegram_digest,push_enabled,telegram_topics,push_topics)
-  VALUES($1,$2,COALESCE($3,true),COALESCE($4,'{}'::jsonb),COALESCE($5,'{}'::jsonb))
+ await pool.query(`INSERT INTO notification_preferences AS p(user_id,telegram_digest,push_enabled,telegram_topics,push_topics,fixed_lead_minutes)
+  VALUES($1,$2,COALESCE($3,true),COALESCE($4,'{}'::jsonb),COALESCE($5,'{}'::jsonb),COALESCE($6,30))
   ON CONFLICT(user_id) DO UPDATE SET telegram_digest=$2,push_enabled=COALESCE($3,p.push_enabled),
-  telegram_topics=COALESCE($4,p.telegram_topics),push_topics=COALESCE($5,p.push_topics)`,
-  [user.id,pref.telegramDigest,pref.pushEnabled??null,pref.telegramTopics?JSON.stringify(pref.telegramTopics):null,pref.pushTopics?JSON.stringify(pref.pushTopics):null]);
+  telegram_topics=COALESCE($4,p.telegram_topics),push_topics=COALESCE($5,p.push_topics),fixed_lead_minutes=COALESCE($6,p.fixed_lead_minutes)`,
+  [user.id,pref.telegramDigest,pref.pushEnabled??null,pref.telegramTopics?JSON.stringify(pref.telegramTopics):null,pref.pushTopics?JSON.stringify(pref.pushTopics):null,pref.fixedLeadMinutes??null]);
  return notificationPreference(user);
 }

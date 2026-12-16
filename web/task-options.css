@@ -14,3 +14,8 @@
 .calendar-days .calendar-counts .calendar-deadline-count { color:var(--text,#232a34); border:1px solid var(--line,#dbe0e5); }
 .calendar-day h4 { margin:.85rem 0 .4rem; }
 .workspace-back { white-space:nowrap; }
+
+.display-order { list-style:none; margin:0; padding:0; min-width:245px; }
+.display-order li { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:4px; padding:2px 0; }
+.display-order li label { display:flex; flex-direction:row; align-items:center; gap:8px; }
+.display-order .icon-button:disabled { visibility:hidden; }

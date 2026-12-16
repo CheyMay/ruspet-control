@@ -1,3 +1,5 @@
+import {planDailyTask} from './personal-calendar.js';
+import {businessDay,taskCode as inboundTaskCode} from '../shared/queues.js';
 import {acceptsBitrixReviewDecision,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {deadlineCommentsResource,deadlineHistoryResource,refreshDeadlineHistory,refreshPastDeadlineComments} from './deadline-history.js';
 import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
@@ -131,7 +133,12 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
    await resumeInboundDiscussion(db,request.portal!,remote.id);
    await event(db,id,null,'imported',historical?'Задача восстановлена при сверке с Битрикс24':'Новая задача получена из Битрикс24',
     {source:'bitrix24',initialSnapshot:created});
-   if(!historical&&created.status==='active')await notifyTaskAssignment(db,created,created.creator_id);
+   if(!historical&&created.status==='active'){
+    await notifyTaskAssignment(db,created,created.creator_id);
+    if(/^П[ВПЗ][БМ]\*$/.test(inboundTaskCode(created.title).code)&&created.deadline&&
+     businessDay(created.created_at)===businessDay(created.deadline)&&businessDay(created.deadline)===businessDay(new Date()))
+     await planDailyTask(db,created);
+   }
    await refreshTaskFindings(db,created,owner);
    return {changed:true,conflict:false,created:true};
   }

@@ -110,3 +110,9 @@
  .bi-wait-list button > svg {grid-column:3;grid-row:1}
  .bi-header,.bi-summary,.bi-section,.bi-waiting {padding:12px}
 }
+
+.bi-block-order { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.bi-block-order > div { grid-column:1 / -1; min-width:0; }
+.bi-block-order > .bi-half-block { grid-column:auto; }
+.bi-half-block > .bi-summary { height:100%; }
+@media(max-width:720px){ .bi-block-order { grid-template-columns:minmax(0,1fr); } }

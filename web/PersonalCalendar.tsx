@@ -1,3 +1,4 @@
+import type {ReactNode} from 'react';
 import {DailyPlanFact} from './DailyPlanFact.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState} from 'react';
@@ -86,8 +87,8 @@ function WorkLog({day,work,saved}:{day:string;work?:StaffWorkDay;saved:(entry:St
  </form>;
 }
 
-export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refreshKey?:string}){
- const [day,setDay]=useState(()=>businessDay(new Date()));
+export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed,deadlineRequest}:{open?:(id:string)=>void;refreshKey?:string;showFact?:boolean;actions?:(id:string)=>ReactNode;changed?:()=>Promise<unknown>;deadlineRequest?:(id:string,day:string)=>void}){
+ const [day,setDay]=useState(()=>{const date=new URLSearchParams(location.search).get('date');return date&&/^20\d{2}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(+dateOf(date))?date:businessDay(new Date());});
  const month=day.slice(0,7);
  const [loaded,setLoaded]=useState<{month:string;data:PersonalCalendarMonth}|null>(null);
  const [failure,setFailure]=useState<string|null>(null);
@@ -135,6 +136,8 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
   </div>
   {failure&&<div className="alert error" role="alert">{failure} <button className="text-button" onClick={()=>setAttempt(attempt+1)}>Повторить</button></div>}
   {data&&<section className="calendar-new">
+   {data.awaiting.length===0&&data.scheduled.length>0&&<button type="button" className="button secondary"
+    onClick={()=>{setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое перепланирование'}</button>}
    {data.awaiting.length>0&&<>
     <div className="calendar-actions"><h3>К ознакомлению · {data.awaiting.length}</h3>
      <button type="button" className="button secondary" disabled={bulkBusy} onClick={()=>{setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
@@ -142,23 +145,43 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
      {bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)} disabled={bulkBusy}
       onChange={e=>setSelected(e.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>} {taskLink(task)}
      {task.deadline&&<small>Крайний срок {planTime.format(new Date(task.deadline))} МСК</small>}</li>)}</ul>
+   </>}
     {bulk&&<form className="calendar-actions" onSubmit={async e=>{
      e.preventDefault();setBulkBusy(true);setBulkFeedback([]);
      try {
-      const result=await api<{results:Array<{id:string;plannedDay?:string|null;error?:string}>}>('/personal-calendar/bulk-plan','POST',{ids:selected,plannedDay:bulkDay});
+      const row=selected.length===1?[...data.awaiting,...data.scheduled].find(task=>task.id===selected[0]):undefined;
+      if(row?.deadline&&deadlineRequest&&(businessDay(row.deadline)<bulkDay||Date.parse(row.deadline)<=Date.now())){
+       deadlineRequest(row.id,bulkDay);return;
+      }
+      const result=await api<{results:Array<{id:string;plannedDay?:string|null;error?:string}>}>('/personal-calendar/bulk-plan','POST',{ids:selected,plannedDay:bulkDay,reschedule:true});
       const succeeded=result.results.filter(item=>!item.error).length;
       setBulkFeedback(['Запланировано '+succeeded+' из '+result.results.length,...result.results.filter(item=>!!item.error)
-       .map(item=>(data.awaiting.find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)]);
+       .map(item=>([...data.awaiting,...data.scheduled].find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)]);
       if(succeeded)setDay(bulkDay);
       setSelected(result.results.filter(item=>!!item.error).map(item=>item.id));setAttempt(previous=>previous+1);
+      await changed?.();
      }catch(error){setBulkFeedback([(error as Error).message]);}
      finally{setBulkBusy(false);}
     }}>
      <label>День для выбранных задач · МСК<input type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
-     <button type="submit" className="button primary" disabled={bulkBusy||!selected.length||selected.length>30}>Ознакомиться и запланировать · {selected.length}</button>
+     <button type="submit" className="button primary" disabled={bulkBusy||!selected.length||selected.length>30}>Сохранить день работы · {selected.length}</button>
+     <button type="button" className="button secondary" disabled={bulkBusy||!selected.length||selected.length>30} onClick={async()=>{
+      setBulkBusy(true);setBulkFeedback([]);
+      try{
+       const {results}=await api<{results:{id:string;state?:string;error?:string}[]}>('/personal-calendar/bulk-complete','POST',selected);
+       const failures=results.filter(item=>item.error);
+       setBulkFeedback([
+        'Завершено · '+results.filter(item=>item.state==='completed').length,
+        'Передано на приёмку · '+results.filter(item=>item.state==='review').length,
+        ...failures.map(item=>([...data.awaiting,...data.scheduled].find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)
+       ]);
+       setSelected(failures.map(item=>item.id));setAttempt(previous=>previous+1);
+       await changed?.();
+      }catch(error){setBulkFeedback([(error as Error).message]);}
+      finally{setBulkBusy(false);}
+     }}>Завершить или сдать · {selected.length}</button>
      {selected.length>30&&<p className="calendar-warning">Выберите до 30 задач за раз.</p>}
     </form>}
-   </>}
    {!!bulkFeedback.length&&<ul aria-live="polite">{bulkFeedback.map((line,index)=><li key={index}>{line}</li>)}</ul>}
   </section>}
   <div className="personal-calendar-grid">
@@ -175,10 +198,11 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
       const date=iso(i+1),count=scheduledByDay.get(date)?.length??0;
       const fixed=data?.fixed?.filter(task=>businessDay(task.start)===date).length??0;
       const due=deadlinesByDay.get(date)?.length??0;
+      const both=scheduledByDay.get(date)?.filter(task=>task.deadline&&businessDay(task.deadline)===date).length??0;
       const worked=data?.work.some(w=>w.date===date&&w.minutes!==null);
       return <button key={date} type="button" className={date===day?'selected':''} aria-pressed={date===day}
        aria-current={date===today?'date':undefined} aria-label={dayTitle.format(dateOf(date))+(count?', в плане '+count:'')+(due?', крайних сроков '+due:'')+(fixed?', фиксированных задач '+fixed:'')} onClick={()=>setDay(date)}>
-       <span>{i+1}</span>{(!!count||!!due||!!fixed)&&<span className="calendar-counts">{!!count&&<small title="В личном плане">{count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">{due}</small>}{!!fixed&&<small title="Фиксированные задачи">{fixed} ⏱</small>}</span>}{worked&&<i aria-hidden="true"/>}
+       <span>{i+1}</span>{(!!count||!!due||!!fixed)&&<span className="calendar-counts">{!!count&&<small className="calendar-plan-count" title="День работы">П {count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">С {due}</small>}{!!both&&<small className="calendar-both-count" title="День работы совпадает с крайним сроком">П+С {both}</small>}{!!fixed&&<small title="Фиксированные задачи">{fixed} ⏱</small>}</span>}{worked&&<i aria-hidden="true"/>}
       </button>;
      })}
     </div>
@@ -191,22 +215,27 @@ export function PersonalCalendar({open,refreshKey}:{open?:(id:string)=>void;refr
     {!data&&!failure&&<p role="status" className="muted">Загружаем календарь…</p>}
     {!!data?.fixed?.some(task=>businessDay(task.start)===day)&&<><h4>Фиксированное время</h4>
      <ul className="calendar-task-list">{data.fixed.filter(task=>businessDay(task.start)===day).map(task=><li key={task.id}>
-      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{taskLink(task)}</div>
+      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
      </li>)}</ul></>}
     {data&&<h4>Личный план</h4>}
     {data&&!(scheduledByDay.get(day)?.length)&&<p className="muted">На этот день задач в плане пока нет.</p>}
-    <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.id}>
-     <div>{taskLink(task)}
-      <small>{task.status==='completed'?'Завершена':task.status==='review'?'Ждёт приёмки':
-       task.deadline?'Крайний срок '+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small></div>
+    <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.id}
+     className={task.deadline&&businessDay(task.deadline)===day?'calendar-entry-both':'calendar-entry-plan'}>
+     {bulk&&!task.plan.needsAcceptance&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)}
+      onChange={event=>setSelected(event.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>}
+     <div>{taskLink(task)}<small>{task.deadline?(businessDay(task.deadline)===day?'План и крайний срок · ':'Крайний срок ')+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small>
+      <div className="calendar-actions">
+       {open&&!task.plan.needsAcceptance&&<button type="button" className="button secondary" onClick={()=>{setBulk(true);setSelected([task.id]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>Перенести день работы</button>}
+       {actions?.(task.id)}
+      </div>
+     </div>
     </li>)}</ul>
     {data&&<h4>Крайние сроки</h4>}
     {data&&!(deadlinesByDay.get(day)?.length)&&<p className="muted">На этот день крайних сроков нет.</p>}
-    <ul className="calendar-task-list calendar-deadline-list">{deadlinesByDay.get(day)?.map(task=><li key={task.id}>
-     <time>{moscowClock(task.deadline!).slice(11)}</time><div>{taskLink(task)}
-     {task.status==='review'&&<small>Ждёт приёмки</small>}</div>
+    <ul className="calendar-task-list calendar-deadline-list">{deadlinesByDay.get(day)?.filter(task=>!scheduledByDay.get(day)?.some(plan=>plan.id===task.id)).map(task=><li key={task.id}>
+     <time>{moscowClock(task.deadline!).slice(11)}</time><div>{taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
     </li>)}</ul>
-    {data&&day<=today&&<><h4>План–факт</h4>
+    {showFact&&data&&day<=today&&<><h4>План–факт</h4>
      <DailyPlanFact day={day} refreshKey={refreshKey+':'+attempt} open={open}/>
     </>}
     {data?.canLogWork&&day<=today&&<WorkLog key={day} day={day} work={data.work.find(w=>w.date===day)} saved={entry=>{

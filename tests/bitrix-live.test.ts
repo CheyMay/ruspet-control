@@ -335,6 +335,11 @@ test('a closure request mirrors Bitrix control and either side can accept or ret
   await workflow.reviewTask(director,id,'return','Нужно уточнить результат',(await view()).task.version);
   await send();
   assert.equal(portalTask.status,'2');
+  const returned=nativeResults.get(id)?.filter(item=>item.text.endsWith('Нужно уточнить результат'))??[];
+  assert.equal(returned.length,1);
+  assert.match(returned[0].text,new RegExp('^'+director.name+' · '));
+  assert.equal(returned[0].text.includes('[ruspet:'),false);
+  assert.equal(returned[0].text.includes('МСК'),false);
   await refresh();
 
   await workflow.reviewTask(anna,id,'submit','Тестовый результат дополнен',(await view()).task.version);

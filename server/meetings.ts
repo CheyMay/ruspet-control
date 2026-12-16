@@ -14,16 +14,45 @@ async function assertRecordingEnabled(){
  assert((await ownerControls()).meetings&&groqConfigured(),409,'Запись совещаний пока недоступна.');
 }
 
+const readableMeeting=`(m.owner_id=$1 OR m.finished_at IS NOT NULL AND EXISTS(
+ SELECT 1 FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id AND mp.user_id=$1))`;
+
+export async function meetingDirectory(){
+ return (await pool.query<Pick<User,'id'|'name'|'position'|'branch_id'>>(`SELECT u.id,u.name,u.position,u.branch_id FROM users u
+  JOIN ruspet_active_staff s ON s.id=u.id WHERE EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
+  ORDER BY u.name,u.id`)).rows;
+}
+
+async function replaceMeetingParticipants(db:Db,id:string,owner:string,participants:string[]){
+ const ids=[...new Set(participants)].filter(userId=>userId!==owner);
+ const active=(await db.query(`SELECT u.id FROM ruspet_active_staff u WHERE u.id=ANY($1)
+  AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled) OR
+   EXISTS(SELECT 1 FROM owner_meeting_participants mp WHERE mp.meeting_id=$2 AND mp.user_id=u.id))`,[ids,id])).rows;
+ assert(active.length===ids.length,400,'Выберите сотрудников с действующим доступом.');
+ await db.query('DELETE FROM owner_meeting_participants WHERE meeting_id=$1 AND NOT(user_id=ANY($2))',[id,ids]);
+ await db.query('INSERT INTO owner_meeting_participants(meeting_id,user_id) SELECT $1,id FROM unnest($2::text[]) id ON CONFLICT DO NOTHING',[id,ids]);
+}
+
+export async function shareMeeting(actor:User,id:string,participants:string[]){
+ return transaction(async db=>{
+  const locked=await db.query('SELECT id FROM owner_meetings WHERE id=$1 AND owner_id=$2 FOR UPDATE',[id,actor.id]);
+  assert(locked.rowCount,404,'Совещание не найдено.');
+  await replaceMeetingParticipants(db,id,actor.id,participants);
+  return meetingDetail(actor,id,db);
+ });
+}
+
 export async function listMeetings(actor:User){
- const {rows}=await pool.query<MeetingListItem>(`SELECT `+fields+` FROM owner_meetings m WHERE m.owner_id=$1
+ const {rows}=await pool.query<MeetingListItem>(`SELECT `+fields+` FROM owner_meetings m WHERE ${readableMeeting}
   ORDER BY m.created_at DESC,m.id DESC LIMIT 100`,[actor.id]);
  return {items:rows,enabled:(await ownerControls()).meetings&&groqConfigured()};
 }
 
 export async function meetingDetail(actor:User,id:string,db:Db=pool){
- const {rows:[result]}=await db.query<Omit<Meeting,'transcript'>&{parts:string[]}>(`SELECT `+fields+`,m.summary,
+ const {rows:[result]}=await db.query<Omit<Meeting,'transcript'>&{parts:string[]}>(`SELECT `+fields+`,m.summary,m.owner_id=$1 AS "canManage",
+  ARRAY(SELECT mp.user_id FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id ORDER BY mp.user_id) AS participants,
   ARRAY(SELECT p.transcript FROM owner_meeting_parts p WHERE p.meeting_id=m.id ORDER BY p.part) AS parts
-  FROM owner_meetings m WHERE m.id=$1 AND m.owner_id=$2`,[id,actor.id]);
+  FROM owner_meetings m WHERE m.id=$2 AND ${readableMeeting}`,[actor.id,id]);
  assert(result,404,'Совещание не найдено.');
  const {parts,...meeting}=result;
  const transcript=parts.map(part=>part.trim()).filter(part=>part&&!emptyRecordingPhrase.test(part)).join('\n\n');
@@ -31,10 +60,15 @@ export async function meetingDetail(actor:User,id:string,db:Db=pool){
  return {...meeting,transcript,summary,has_summary:summary!==null};
 }
 
-export async function createMeeting(actor:User,id:string,title:string){
+export async function createMeeting(actor:User,id:string,title:string,participants:string[]=[]){
  await assertRecordingEnabled();
- await pool.query('INSERT INTO owner_meetings(id,owner_id,title) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING',[id,actor.id,title]);
- return meetingDetail(actor,id);
+ return transaction(async db=>{
+  const created=await db.query('INSERT INTO owner_meetings(id,owner_id,title) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING',[id,actor.id,title]);
+  if(created.rowCount)await replaceMeetingParticipants(db,id,actor.id,participants);
+  const meeting=await meetingDetail(actor,id,db);
+  assert(meeting.canManage,404,'Совещание не найдено.');
+  return meeting;
+ });
 }
 
 export async function addMeetingPart(actor:User,id:string,part:number,bytes:Buffer,mime:string){
@@ -68,6 +102,7 @@ export async function finishMeeting(actor:User,id:string,parts:number){
 
 export async function makeMeetingSummary(actor:User,id:string){
  const current=await meetingDetail(actor,id);
+ assert(current.canManage,404,'Совещание не найдено.');
  assert(current.finished_at,409,'Сначала завершите запись.');
  assert(current.transcript,422,'В записи не удалось распознать речь.');
  if(current.summary)return current;

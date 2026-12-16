@@ -1,3 +1,7 @@
+import {randomUUID} from 'node:crypto';
+import {completionPolicySteps} from './approval-policy.js';
+import {buildTaskReviewerRoute} from './task-reviewers.js';
+import {config} from './service.js';
 import {z} from 'zod';
 import {cancelTaskApproval} from './approval-updates.js';
 import {transaction} from './db.js';
@@ -33,6 +37,22 @@ export async function changeTaskLifecycle(actor:User,id:string,input:z.infer<typ
   if(action==='reopen'||action==='cancel'){
    const parent=task.delegated_from_id&&(await db.query<Task>('SELECT status FROM tasks WHERE id=$1',[task.delegated_from_id])).rows[0];
    assert(!parent||parent.status==='active'||parent.status==='canceled',409,'Сначала верните основную задачу в работу.');
+  }
+  if(action==='cancel'){
+   assert(!pending?.cancel_task,409,'Отмена уже отправлена на согласование.');
+   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(actor,id))??actor.id;
+   const steps=(await completionPolicySteps(db,task,requester)).filter(step=>!isWorkingUser(actor,step.userId));
+   const {route,additional}=await buildTaskReviewerRoute(db,task,actor,steps,task.completion_reviewers??[],[]);
+   if(route.length){
+    if(pending)await cancelTaskApproval(db,pending,actor.id,'Запрошена отмена задачи');
+    const approvalId=randomUUID();
+    await db.query(`INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,task_version,state,route,route_version,additional_reviewers,cancel_task)
+     VALUES($1,$2,$3,'completion',$4,'',$5,'pending',$6,$7,$8,true)`,
+    [approvalId,id,requester,reason,task.version,JSON.stringify(route),(await config(db)).version,additional]);
+    await event(db,id,actor.id,'approval_requested','Запрошено согласование отмены',{approvalId,route,reason,cancelTask:true});
+    await notify(db,id,route[0].userId,'Согласуйте отмену задачи #'+id,'approval:'+approvalId+':0');
+    return {state:'pending'};
+   }
   }
   if(action==='reopen')await assertDelegationDeadline(db,task,task.deadline);
   if(pending)await cancelTaskApproval(db,pending,actor.id,reason);

@@ -1,3 +1,5 @@
+import {OrderedItems,orderedItems} from './OrderedItems.js';
+import {useRememberedFilter} from './remembered-filter.js';
 import {ClientPortfolio} from './Crm.js';
 import {HelpHint} from './Management.js';
 import {useEffect,useRef,useState,type PointerEvent} from 'react';
@@ -178,10 +180,15 @@ function age(since:string|null,now:string){
   minutes?`Ждёт ${minutes} мин`:'Меньше минуты';
 }
 
-export function TeamAnalytics({splitTeams=false,onTasks,renderTitle,editButton}:{
- splitTeams?:boolean;onTasks:(params:Record<string,string>)=>void;
+const blockLabels={remaining:'Осталось к выполнению',completed:'Выполнено',review:'Согласование и приёмка',
+ morning:'Срез на 09:00',waiting:'Где ждут следующего шага',week:'Динамика за неделю',teams:'Подразделения и сотрудники',clients:'Клиенты'} as const;
+const analyticsBlocks=Object.keys(blockLabels) as (keyof typeof blockLabels)[];
+export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editButton}:{
+ userId:string;splitTeams?:boolean;onTasks:(params:Record<string,string>)=>void;
  renderTitle:(key:WorkspaceLabelKey,fallback:string)=>React.ReactNode;editButton?:React.ReactNode;
 }){
+ const [blockOrder,setBlockOrder]=useRememberedFilter(userId,'analytics-block-order','',true);
+ const order=orderedItems(analyticsBlocks,blockOrder);
  const [periodParam,changePeriod]=useSectionParam('period'),[group,changeGroup]=useSectionParam('analytics-group');
  const period:Period=periodParam==='week'?'week':'day';
  const selection=group.split('|').filter(Boolean);
@@ -260,23 +267,34 @@ export function TeamAnalytics({splitTeams=false,onTasks,renderTitle,editButton}:
   {error&&<p className="alert error" role="alert">{error}{selection.length>0&&<button type="button" className="text-button" onClick={()=>setSelection([])}>К общей сводке</button>}</p>}
   {!data&&!error&&<p className="panel bi-section" role="status">Загружаем аналитику…</p>}
   {data&&<>
-   <div className="bi-summaries">
-    <Remaining title={renderTitle('analytics.remaining','Осталось к выполнению')} work={data.numbers.remaining} nextLabel={nextLabel} open={open}/>
-    <Completed title={period==='week'?renderTitle('analytics.completedWeek','Выполнено за неделю'):renderTitle('analytics.completedDay','Выполнено сегодня')}
-     work={data.numbers.completed} period={period} nextLabel={nextLabel} open={open}/>
-   </div>
-   <dl className="panel bi-waiting" aria-label="Задачи, по которым ждут решения">
+   <details className="work-filters"><summary className="button secondary">Порядок блоков</summary>
+    <div className="panel work-filter-panel"><OrderedItems items={order.filter(id=>id!== (period==='day'?'week':'morning'))} labels={blockLabels}
+     move={active=>{const left=new Set(active);const next=[...active];setBlockOrder(order.map(id=>left.has(id)?next.shift()!:id).join(','));}}/>
+     <button type="button" className="text-button" onClick={()=>setBlockOrder('')}>Вернуть исходный порядок</button>
+    </div>
+   </details>
+   {layoutError&&<p role="alert" className="alert error">{layoutError}</p>}
+   <div className="bi-block-order">
+   {order.filter(id=>id==='morning'?period==='day':id==='week'?period==='week':id==='teams'?data.rows.length>0:id==='clients'?data.path.length===0:true)
+    .map((id,index,visible)=>{
+     const summary=id==='remaining'||id==='completed';
+     const paired=summary&&[visible[index-1],visible[index+1]].some(other=>other==='remaining'||other==='completed');
+     return <div key={id} className={paired?'bi-half-block':undefined}>
+    {id==='remaining'&&<Remaining title={renderTitle('analytics.remaining','Осталось к выполнению')} work={data.numbers.remaining} nextLabel={nextLabel} open={open}/>}
+    {id==='completed'&&<Completed title={period==='week'?renderTitle('analytics.completedWeek','Выполнено за неделю'):renderTitle('analytics.completedDay','Выполнено сегодня')}
+     work={data.numbers.completed} period={period} nextLabel={nextLabel} open={open}/>}
+    {id==='review'&&<dl className="panel bi-waiting" aria-label="Задачи, по которым ждут решения">
     <Measure label="На согласовании" value={data.numbers.approvals} open={()=>open('approvals')}/>
     <Measure label="Ждёт приёмки" value={data.numbers.review} open={()=>open('review')}/>
     <HelpHint text="В «Осталось к выполнению» входят будущие задачи и задачи без срока. Задачи на согласовании и приёмке показаны отдельно."/>
-   </dl>
-   {period==='day'&&<section className="panel bi-section">
+   </dl>}
+   {id==='morning'&&period==='day'&&<section className="panel bi-section">
     <div className="bi-section-heading"><h2>{renderTitle('analytics.morning','Срез на 09:00 МСК')}</h2>
      <HelpHint text="Состав и крайние сроки зафиксированы на 09:00 по истории незавершённых задач. Полоска справа показывает текущее состояние проработанных утренних задач. Новые задачи после 09:00 в срез не входят; отменённые действия не засчитываются."/>
     </div>
     {data.morning?<Morning work={data.morning} nextLabel={nextLabel} open={open}/>:<p className="muted">Срез на 09:00 пока недоступен.</p>}
    </section>}
-   <section className="panel bi-section">
+   {id==='waiting'&&<section className="panel bi-section">
     <h2>{renderTitle('analytics.waiting','Где ждут следующего шага')}</h2>
     {data.waiting.length===0?<p className="muted">В этой области сейчас нет задач в ожидании.</p>:
      <ul className="bi-wait-list">{(showAllWaiting?data.waiting:data.waiting.slice(0,6)).map(wait=><li key={wait.stage+':'+wait.userId}>
@@ -285,13 +303,14 @@ export function TeamAnalytics({splitTeams=false,onTasks,renderTitle,editButton}:
      </li>)}</ul>}
     {data.waiting.length>6&&<button type="button" className="text-button bi-expand" onClick={()=>setShowAllWaiting(!showAllWaiting)}>
      {showAllWaiting?'Свернуть':'Показать все · '+data.waiting.length}</button>}
-   </section>
-   {period==='week'&&<WeekChart days={data.days} date={data.date}/>}
-   {layoutError&&<p role="alert" className="alert error">{layoutError}</p>}
-   {data.rows.length>0&&<Teams key={key} rows={data.rows} period={period} nextLabel={nextLabel} onGroup={part=>setSelection([...selection,part])}
+   </section>}
+   {id==='week'&&period==='week'&&<WeekChart days={data.days} date={data.date}/>}
+   {id==='teams'&&data.rows.length>0&&<Teams key={key} rows={data.rows} period={period} nextLabel={nextLabel} onGroup={part=>setSelection([...selection,part])}
     widths={widths} resize={resize} title={renderTitle('analytics.teams','По подразделениям и сотрудникам')} open={open}/>}
+   {id==='clients'&&data.path.length===0&&<ClientPortfolio/>}
+   </div>;})}
+   </div>
    {data.rows.length===0&&data.path.length===0&&<p className="panel bi-section muted">В вашей области сейчас нет задач для этой сводки.</p>}
-   {data.path.length===0&&<ClientPortfolio/>}
    {period==='week'&&data.partialHistory&&<small className="bi-coverage">История за неделю покрыта частично{data.historyFrom?' · учёт с '+dateShort.format(new Date(data.historyFrom)):''}.</small>}
   </>}
  </div>;

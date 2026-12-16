@@ -6,7 +6,8 @@ import {businessDay} from '../shared/queues.js';
 import type {Approval,Bootstrap} from '../shared/types.js';
 import {useSectionParam} from './section-history.js';
 import {api} from './api.js';
-import {EmployeeFilter,matchesFilter} from './SearchFilter.js';
+import {readFilterSelection,writeFilterSelection} from './remembered-filter.js';
+import {EmployeeFilter,SearchFilter,matchesFilter} from './SearchFilter.js';
 import {activeTaskApproval,approvalTurn} from '../shared/actions.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import {TeamScopeSwitch} from './TeamScopeSwitch.js';
@@ -66,16 +67,16 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
     <div className="approval-list">{group.map(a=><div key={a.id}>{render(a)}</div>)}</div></section>;
   })}</>;
  }
- const tabLabels={mine:'От меня ждут решения',open:'Все открытые запросы',requests:'Мои открытые запросы',history:'История'};
+ const tabLabels={open:'Все',mine:'От меня ждут решения',requests:'Я жду решения',history:'История'};
  const states={pending:'На решении',clarification:'Нужно уточнение',approved:'Согласовано',rejected:'Отклонено',stale:'Неактуально',canceled:'Отменено'};
  const state=(a:Approval)=>a.canceled_at?'canceled':active(a)?waiting(a)?'clarification':'pending':a.state==='pending'?'stale':a.state;
  const scoped=visibleApprovals.filter(a=>section==='mine'?myDecision(a):
-  section==='open'?active(a):section==='requests'?active(a)&&a.requester_id===data.user.id:!active(a)&&(data.user.role!=='employee'||a.requester_id===data.user.id||a.route.some(step=>step.userId===data.user.id)));
+  section==='open'?active(a):section==='requests'?active(a)&&isWorkingUser(data.user,a.requester_id)&&!myDecision(a):!active(a)&&(data.user.role!=='employee'||a.requester_id===data.user.id||a.route.some(step=>step.userId===data.user.id)));
  const owners=new Set(scoped.map(a=>taskIndex.get(a.task_id)?.assignee_id));
  const actors=new Set(scoped.map(current));
  const items=scoped.filter(a=>{
   const task=taskIndex.get(a.task_id);
-  return (status==='all'||state(a)===status)&&(owner==='all'||task?.assignee_id===owner)&&(actor==='all'||current(a)===actor)&&
+  return (status==='all'||readFilterSelection(status).includes(state(a)))&&(owner==='all'||!!task&&readFilterSelection(owner).includes(task.assignee_id))&&(actor==='all'||readFilterSelection(actor).includes(current(a)??''))&&
    (!from||businessDay(a.created_at)>=from)&&(!to||businessDay(a.created_at)<=to)&&
    matchesFilter(`${a.task_id} ${task?taskNumber(task):''} ${task?.title||''} ${a.reason}`,query.replace(/#/g,''));
  });
@@ -117,14 +118,14 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
    <details className="work-filters">
     <summary className="button secondary">Фильтры{filtered?' · активны':''}</summary>
     <div className="panel work-filter-panel">
-     <EmployeeFilter caption="Исполнитель задачи" label="Исполнитель задачи" value={owner} onChange={setOwner}
-      empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>owners.has(u.id)||u.id===owner)}/>
-     <EmployeeFilter caption="Участник шага" label="Участник шага" value={actor} onChange={setActor}
-      empty={{value:'all',label:'Любой участник'}} people={data.users.filter(u=>actors.has(u.id)||u.id===actor)}/>
-     <label>Состояние<select value={status} onChange={e=>setStatus(e.target.value)}>
-      <option value="all">Любое состояние</option>{Object.entries(states)
-       .filter(([key])=>section==='requests'||(key==='pending'||key==='clarification')===openStates)
-       .map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+     <EmployeeFilter caption="Исполнитель задачи" label="Исполнитель задачи" values={readFilterSelection(owner)} onChange={ids=>setOwner(writeFilterSelection(ids))}
+      empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>owners.has(u.id)||readFilterSelection(owner).includes(u.id))}/>
+     <EmployeeFilter caption="Участник шага" label="Участник шага" values={readFilterSelection(actor)} onChange={ids=>setActor(writeFilterSelection(ids))}
+      empty={{value:'all',label:'Любой участник'}} people={data.users.filter(u=>actors.has(u.id)||readFilterSelection(actor).includes(u.id))}/>
+     <SearchFilter label="Состояния" values={readFilterSelection(status)}
+      onChange={ids=>{setStatus(writeFilterSelection(ids));setLimit(12);}} empty={{value:'all',label:'Любое состояние'}}
+      options={Object.entries(states).filter(([key])=>section==='requests'||(key==='pending'||key==='clarification')===openStates)
+       .map(([value,label])=>({value,label}))}/>
      <div className="work-filter-dates"><label>Запрос с<input type="date" aria-label="Дата запроса от" max={to||undefined} value={from} onChange={e=>setFrom(e.target.value)}/></label>
       <label>По<input type="date" aria-label="Дата запроса до" min={from||undefined} value={to} onChange={e=>setTo(e.target.value)}/></label></div>
     </div>
@@ -135,7 +136,7 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
   <div className="approval-list">{queue.slice(0,limit).map(a=><div key={a.id}>{render(a)}</div>)}
    {queue.length>limit&&<button type="button" className="button secondary" onClick={()=>setLimit(limit+12)}>Показать ещё · {Math.min(queue.length-limit,12)}</button>}
    {!queue.length&&<section className="panel empty"><h3>{filtered?'По этим фильтрам запросов нет':section==='mine'?'Сейчас от вас не ждут решения':'В этом списке пока нет запросов'}</h3>
-    <p>{filtered?'Проверьте поиск, сотрудника и даты.':section==='mine'?'Другие доступные запросы есть во вкладке «Все открытые».':'Выберите другой тип согласования или вкладку.'}</p></section>}
+    <p>{filtered?'Проверьте поиск, сотрудника и даты.':section==='mine'?'Другие доступные запросы есть во вкладке «Все».':'Выберите другой тип согласования или вкладку.'}</p></section>}
   </div>
  </>;
 }

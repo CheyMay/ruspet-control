@@ -1,3 +1,4 @@
+import {businessDay} from '../shared/queues.js';
 import {runDelegationReviews} from './delegation-review.js';
 import {measureTasks} from '../shared/process-metrics.js';
 import {processGraph} from './process-graph-input.js';
@@ -92,7 +93,7 @@ export async function runSchedules(now=new Date()){
     selectedId=item.id;
     const actor=(await db.query<User>('SELECT * FROM users WHERE id=$1',[item.actor_id])).rows[0];
     const input=withDue(taskInput.parse(item.template),now,item.deadline_hours);
-    const {id}=await createTask(actor,input);
+    const {id}=await createTask(actor,input,item.frequency==='daily'&&item.every===1?businessDay(now):undefined,db);
     await db.query('UPDATE task_schedules SET next_at=$2,last_task_id=$3,retry_at=NULL,last_error=NULL WHERE id=$1',
      [item.id,nextOccurrence(item.starts_at,item.frequency,item.every,now).toISOString(),id]);
     return true;

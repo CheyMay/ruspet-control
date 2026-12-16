@@ -133,7 +133,10 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
    JOIN tasks t ON t.id=x.task->>'id'
    WHERE r.id=a.report_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}
   ))
-  AND (a.personal_plan_epoch IS NULL OR ${validPlanAlert})
+  AND a.personal_plan_epoch IS NULL
+  AND (a.dedupe_key NOT LIKE 'fixed-task:%' OR (${validPlanAlert} AND COALESCE(
+   (SELECT COALESCE((p.telegram_topics->>'fixed')::boolean,(p.telegram_topics->>'reminders')::boolean)
+    FROM notification_preferences p WHERE p.user_id=$1),true)))
   AND ($6 OR a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'task-once:%' OR a.dedupe_key LIKE 'fixed-task:%' OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled AND r.personal_delivery))
   AND (a.kind='task' OR COALESCE((SELECT p.telegram_digest FROM notification_preferences p WHERE p.user_id=$1),true))
   AND (SELECT count(*) FROM task_alert_deliveries d WHERE d.alert_id=a.id) < CASE WHEN a.kind='task' AND a.personal_plan_epoch IS NULL AND a.dedupe_key NOT LIKE 'fixed-task:%' THEN 2 ELSE 1 END

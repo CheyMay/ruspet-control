@@ -389,3 +389,5 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .delegation-people input { width:auto; flex:none; }
 .delegation-editor .drawer-actions { margin-top:4px; }
 .checklist-split { display:grid; gap:8px; margin-block:12px; }
+
+.task-card-summary dd .icon-button { min-width:28px; min-height:28px; margin-inline-start:4px; display:inline-grid; place-items:center; vertical-align:middle; }

@@ -70,7 +70,7 @@ export function ActionWorkspace({data,open,complete,deadline:moveDeadline,accept
    </div>
    <div className="work-row-action">
     {quick.finish&&complete&&<button type="button" className="button primary" disabled={busy} onClick={()=>complete(task)}>Закрыть задачу</button>}
-    {quick.deadline&&moveDeadline&&<button type="button" className="button secondary" disabled={busy} onClick={()=>moveDeadline(task)}>Перенести срок</button>}
+    {quick.deadline&&moveDeadline&&<button type="button" className="button secondary" disabled={busy} onClick={()=>moveDeadline(task)}>Перенести крайний срок</button>}
     {quick.accept&&accept&&<button type="button" className="button primary" disabled={busy} onClick={()=>accept(task)}>Принять задачу</button>}
     {quick.approval&&(quick.approval.type==='completion'?accept&&<button type="button" className="button primary" disabled={busy} onClick={()=>accept(task,quick.approval!)}>Принять задачу</button>:
      approve&&<button type="button" className="button primary" disabled={busy} onClick={()=>approve(task,quick.approval!)}>Согласовать</button>)}

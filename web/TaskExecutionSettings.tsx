@@ -34,7 +34,7 @@ function ReviewerList({title,ids,people,editable,replace,change}:{title:string;i
   const next=ids.slice();[next[index],next[index+delta]]=[next[index+delta],next[index]];change(next);
  };
  return <fieldset className="task-reviewer-list"><legend>{title}</legend>
-  {!ids.length&&<p className="muted">Дополнительных согласующих нет.</p>}
+
   {!!ids.length&&<ol>{ids.map((id,index)=><li key={id}>{people.find(item=>item.id===id)?.name??id}
    {editable&&replace&&<div className="calendar-actions">
     <button className="text-button" type="button" disabled={!index} onClick={()=>move(index,-1)}>Выше</button>
@@ -57,8 +57,7 @@ export function TaskReviewers({task,settings,act,busy}:{task:Task;settings:Revie
  const [assigned,setAssigned]=useState(settings.completionReviewerId??'');
  const changed=deadline.join()!==settings.deadline.join()||completion.join()!==settings.completion.join()||assigned!==(settings.completionReviewerId??'');
  return <section className="task-card-section">
-  <h3>Дополнительные согласующие</h3>
-  <p className="muted">Текущий маршрут меняется в открытой заявке. Здесь настраиваются следующие согласования.</p>
+
   <form onSubmit={event=>{event.preventDefault();void act('/tasks/'+encodeURIComponent(task.id)+'/reviewers',{deadline,completion,
    ...(settings.canReplace?{completionReviewerId:assigned||null}:{}),revision:settings.revision},'PUT','Согласующие сохранены.');}}>
    {settings.canReplace&&settings.editable&&!approvalLetter(task)&&<label>Кто принимает вместо постановщика<select value={assigned} disabled={busy} onChange={event=>setAssigned(event.target.value)}>
@@ -66,7 +65,7 @@ export function TaskReviewers({task,settings,act,busy}:{task:Task;settings:Revie
      .map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
    </select></label>}
    <ReviewerList title="Перенос крайнего срока" ids={deadline} people={settings.people.filter(person=>person.id!==task.assignee_id||deadline.includes(person.id))} editable={settings.editable&&!busy} replace={!!settings.canReplace} change={setDeadline}/>
-   <ReviewerList title="Приёмка результата" ids={completion} people={settings.people.filter(person=>person.id!==task.creator_id&&person.id!==task.assignee_id&&person.id!==assigned||completion.includes(person.id))} editable={settings.editable&&!busy} replace={!!settings.canReplace} change={setCompletion}/>
+   <ReviewerList title="Приёмка задачи" ids={completion} people={settings.people.filter(person=>person.id!==task.creator_id&&person.id!==task.assignee_id&&person.id!==assigned||completion.includes(person.id))} editable={settings.editable&&!busy} replace={!!settings.canReplace} change={setCompletion}/>
    {settings.editable&&<button type="submit" className="button primary" disabled={!changed||busy}>Сохранить согласующих</button>}
   </form>
  </section>;
@@ -144,7 +143,7 @@ export function TaskLifecycle({detail,user,busy,act}:{detail:TaskDetail;user:Use
    onClick={()=>{setAction(item);setReason('');}}>{lifecycleLabels[item]}</button>)}
   {action&&actions.includes(action)&&<form onSubmit={async event=>{
    event.preventDefault();
-   if(await act('/tasks/'+encodeURIComponent(task.id)+'/lifecycle',{action,reason,version:task.version},'POST','Изменение сохранено.'))setAction(null);
+   if(await act('/tasks/'+encodeURIComponent(task.id)+'/lifecycle',{action,reason,version:task.version},'POST',action==='cancel'?'Запрос на отмену обработан.':'Изменение сохранено.'))setAction(null);
   }}>
    <label>{lifecycleLabels[action]}<textarea required minLength={5} maxLength={2000} value={reason}
     placeholder={action==='reopen'?'Что нужно сделать и какой результат ожидается?':'Укажите причину'} onChange={event=>setReason(event.target.value)}/></label>

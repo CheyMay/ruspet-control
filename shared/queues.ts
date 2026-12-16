@@ -18,10 +18,16 @@ export function plannedToday(t:Task,now=new Date()){
 export function taskCode(title:string){
  const name=title.replace(/копия/gi,'').replace(/\s+/g,' ').trim().toUpperCase();
  const match=name.match(/^([^*#]*)([*#])/),code=match?.[0]||'';
- return {code,legacy:code.endsWith('#'),valid:code.endsWith('#')||/^[РЕ][ЗПОВ][БМ]\*$/.test(code)};
+ return {code,legacy:code.endsWith('#'),valid:code.endsWith('#')||/^[РЕП][ЗПОВ][БМ]\*$/.test(code)};
+}
+export function formattedTaskCode(frequency:'once'|'repeat',route:'В'|'П'|'З',size:'Б'|'М'){
+ return (frequency==='repeat'?'П':'Р')+route+size+'*';
+}
+export function titleWithTaskCode(title:string,code:string){
+ return code+' '+title.trim().replace(/^(?:[РЕП][ЗПОВ][БМ]\*|[\p{L}\d]{2,12}#)\s+/iu,'');
 }
 export function resultRequiredByCode(title:string):boolean|undefined{
- const letter=taskCode(title).code.match(/^[РЕ]?([ЗП])[БМ]?[*#]$/u)?.[1];
+ const letter=taskCode(title).code.match(/^[РЕП]?([ЗП])[БМ]?[*#]$/u)?.[1];
  return letter?letter==='П':undefined;
 }
 export function taskRequiresResult(task:Pick<Task,'title'|'result_required'|'result_requirement_override'|'bitrix_result_required'|'assignee_id'|'creator_id'>){

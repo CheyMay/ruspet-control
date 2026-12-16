@@ -13,3 +13,12 @@
  .topbar .meeting-trigger {padding-inline:9px}
  .topbar .meeting-trigger span {display:none}
 }
+
+.meeting-dock { position:fixed; z-index:90; inset:76px 20px auto auto; width:min(580px,calc(100vw - 40px)); }
+.meeting-dock .meeting-sheet { width:100%; max-height:calc(100dvh - 100px); border:1px solid var(--line); box-shadow:0 12px 40px #0005; }
+.meeting-start .search-filter { flex:1 1 190px; }
+.meeting-detail .meeting-text { max-height:36vh; overflow:auto; }
+@media(max-width:600px){
+ .meeting-dock { inset:64px 8px auto; width:auto; }
+ .meeting-dock .meeting-sheet { max-height:calc(100dvh - 83px); }
+}

@@ -51,3 +51,40 @@ export async function prepareWorkdayDigests(now:Date){
  }
  return ids;
 }
+
+export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){
+ const today=businessDay(now);
+ const tomorrow=businessDay(new Date(+now+86400000));
+ const day=slot==='morning'?today:tomorrow;
+ const tasks=(await pool.query<{id:string;number:string;user_id:string;title:string;deadline:string|null;plan_day:string|null;fixed_start:string|null}>(
+  `SELECT t.id,coalesce(l.external_id::text,'R'||t.local_number,t.id) AS number,t.assignee_id AS user_id,t.title,t.deadline,t.fixed_start,
+   to_char(p.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS plan_day
+   FROM tasks t JOIN ruspet_active_staff u ON u.id=t.assignee_id
+   LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+   LEFT JOIN bitrix_task_links l ON l.task_id=t.id
+   WHERE t.status='active' AND (
+    t.deadline < ($1::date+1)::timestamp AT TIME ZONE 'Europe/Moscow' OR
+    (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=ANY($2::date[]) OR
+    (t.fixed_start AT TIME ZONE 'Europe/Moscow')::date=ANY($2::date[])
+   ) ORDER BY t.deadline NULLS LAST,t.id`,[day,slot==='morning'?[today]:[today,tomorrow]])).rows;
+ const users=new Map<string,typeof tasks>();
+ for(const task of tasks){
+  const list=users.get(task.user_id)??[];
+  list.push(task);users.set(task.user_id,list);
+ }
+ for(const [userId,list] of users){
+  const lines=[slot==='morning'?'На сегодня':'На завтра'];
+  const append=(heading:string,rows:typeof list)=>{
+   if(!rows.length)return;
+   lines.push(heading+' · '+rows.length,...rows.slice(0,5).map(task=>'#'+task.number+' · '+compactTaskTitle(task.title,78)));
+   if(rows.length>5)lines.push('Ещё '+(rows.length-5)+' в календаре');
+  };
+  append('Крайний срок',list.filter(task=>task.deadline&&businessDay(task.deadline)===day));
+  append('Просрочено',list.filter(task=>task.deadline&&businessDay(task.deadline)<today));
+  append('День работы',list.filter(task=>!task.fixed_start&&task.plan_day===day));
+  append('Фиксированное время',list.filter(task=>task.fixed_start&&businessDay(task.fixed_start)===day)
+   .map(task=>({...task,title:new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(new Date(task.fixed_start!))+' · '+task.title})));
+  if(slot==='evening')append('Осталось по плану сегодня',list.filter(task=>task.plan_day===today||task.fixed_start&&businessDay(task.fixed_start)===today));
+  if(lines.length>1)await managementNotice(pool,userId,lines.join('\n'),'work-plan:'+slot+':'+today+':'+userId,{kind:'work-plan',day},now);
+ }
+}

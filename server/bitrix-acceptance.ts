@@ -31,7 +31,9 @@ export async function recordBitrixReviewDecision(db:Db,before:Task,after:Task){
  const note=accepted?(before.status==='review'?'Результат принят в Битрикс24.':'Задача завершена в Битрикс24.'):
   'Результат возвращён в работу в Битрикс24.';
  const approval=(await pendingCompletion(db,before.id)).rows[0];
- if(approval){
+ if(approval?.cancel_task){
+  await cancelTaskApproval(db,approval,null,'В Битрикс24 уже принято решение по задаче',{source:'bitrix'});
+ }else if(approval){
   await db.query('UPDATE approvals SET state=$2,deferred_until=NULL,action_revision=action_revision+1 WHERE id=$1',[approval.id,state]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND withdrawn_at IS NULL
    AND split_part(dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','defer')

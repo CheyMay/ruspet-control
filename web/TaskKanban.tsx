@@ -124,8 +124,8 @@ export function TaskKanban({tasks,users,viewerId,now,pending,filtered,open,canMo
        return <li key={task.id} data-movable={movable||undefined} data-dragging={drag?.task.id===task.id||undefined}>
         <TaskBoardCard task={task} names={names} viewerId={viewerId} now={now} open={open} endDrag={endDrag}
          startDrag={movable?event=>{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',task.id);setDrag({task,from:id});}:undefined}/>
-        {movable&&<button type="button" className="icon-button kanban-move" title="Перенести срок"
-         aria-label={'Перенести срок задачи '+task.id} onClick={()=>move(task)}><CalendarClock size={17}/></button>}
+        {movable&&<button type="button" className="icon-button kanban-move" title="Перенести крайний срок"
+         aria-label={'Перенести крайний срок задачи '+task.id} onClick={()=>move(task)}><CalendarClock size={17}/></button>}
        </li>;
       })}</ul>
       {shown<columnTasks.length&&<button className="text-button kanban-more" type="button" onClick={()=>setLimit(previous=>({...previous,[id]:shown+cardsPerLane}))}>Показать ещё {Math.min(cardsPerLane,columnTasks.length-shown)}</button>}

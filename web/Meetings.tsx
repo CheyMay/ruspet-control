@@ -1,3 +1,6 @@
+import {EmployeeFilter} from './SearchFilter.js';
+import type {User} from '../shared/types.js';
+import {Minus,Pause,Play} from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {AudioLines,Download,Mic,Square,X} from 'lucide-react';
@@ -11,7 +14,7 @@ import './meetings.css';
 
 type Capture={
  draft:MeetingDraft; unlock:()=>void; stream?:MediaStream; recorder?:MediaRecorder; timer?:number;
- ready:number; sent:number; stopped:boolean; busy:boolean; meeting?:Meeting;
+ ready:number; sent:number; stopped:boolean; pausedAt?:number; busy:boolean; meeting?:Meeting;
  unsaved?:{part:number;audio:Blob};
 };
 type MeetingsIndex={items:MeetingListItem[];enabled:boolean};
@@ -47,13 +50,15 @@ async function openServerMeeting(draft:MeetingDraft){
  try{return await api<Meeting>(path+'/'+draft.id,'GET',undefined,{timeout:12000});}
  catch(error){
   if(!(error instanceof ApiError)||error.status!==404)throw error;
-  return api<Meeting>(path,'POST',{id:draft.id,title:draft.title,ownerId:draft.ownerId},{timeout:12000});
+  return api<Meeting>(path,'POST',{id:draft.id,title:draft.title,ownerId:draft.ownerId,participants:draft.participants},{timeout:12000});
  }
 }
 const audioPart=(capture:Capture,part:number)=>capture.unsaved?.part===part?capture.unsaved.audio:readMeetingPart(capture.draft.id,part);
 const extension=(audio:Blob)=>audio.type.includes('mp4')?'m4a':audio.type.includes('ogg')?'ogg':'webm';
 
 export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:boolean}){
+ const [paused,setPaused]=useState(false),[people,setPeople]=useState<Pick<User,'id'|'name'|'position'|'branch_id'>[]>([]);
+ const [participants,setParticipants]=useState<string[]>([]),[sharing,setSharing]=useState<string[]|null>(null);
  const [open,setOpen]=useState(false),[index,setIndex]=useState<MeetingsIndex|null>(null);
  const [drafts,setDrafts]=useState<MeetingDraft[]|null>(null);
  const [current,setCurrent]=useState<Meeting|null>(null),[title,setTitle]=useState('');
@@ -84,10 +89,10 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
   };
  },[ownerId]);
  useEffect(()=>{
-  if(!recording)return;
+  if(!recording||paused)return;
   const timer=window.setInterval(()=>setElapsed(Math.floor((Date.now()-started.current)/1000)),1000);
   return()=>window.clearInterval(timer);
- },[recording]);
+ },[recording,paused]);
 
  const load=()=>api<MeetingsIndex>(path,'GET',undefined,{timeout:12000}).then(setIndex);
  const loadDrafts=()=>listMeetingDrafts(ownerId).then(setDrafts);
@@ -95,6 +100,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
   setOpen(true);setError('');
   void loadDrafts().catch(()=>setError('Не удалось открыть хранилище записей в браузере.'));
   void load().catch(e=>setError(e.message));
+  void api<typeof people>(path+'/people').then(setPeople).catch(e=>setError(e.message));
  }
  function detach(active:Capture){
   session.current=null;
@@ -149,10 +155,24 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
  }
  function stop(active:Capture){
   if(active.stopped)return;
-  active.stopped=true;setRecording(false);setStopping(!!active.recorder);
+  active.stopped=true;setRecording(false);setPaused(false);setStopping(!!active.recorder);
   window.clearTimeout(active.timer);
   if(active.recorder?.state==='recording')active.recorder.stop();
   else if(!active.recorder){releaseMicrophone(active);void flush(active);}
+ }
+ function pause(active:Capture){
+  if(active.stopped||active.pausedAt)return;
+  active.pausedAt=Date.now();setPaused(true);setStopping(!!active.recorder);
+  window.clearTimeout(active.timer);
+  active.stream?.getAudioTracks().forEach(track=>{track.enabled=false;});
+  if(active.recorder?.state==='recording')active.recorder.stop();
+ }
+ function continueRecording(active:Capture){
+  if(active.stopped||!active.pausedAt||active.recorder)return;
+  started.current+=Date.now()-active.pausedAt;
+  active.pausedAt=undefined;setPaused(false);
+  active.stream?.getAudioTracks().forEach(track=>{track.enabled=true;});
+  segment(active);
  }
  function segment(active:Capture){
   try{
@@ -189,8 +209,9 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
      if(!active.busy)active.unlock();
      return;
     }
-    if(active.ready>=meetingMaxParts){active.stopped=true;setRecording(false);}
+    if(active.ready>=meetingMaxParts){active.stopped=true;setRecording(false);setPaused(false);}
     if(active.stopped){releaseMicrophone(active);setStopping(false);}
+    else if(active.pausedAt)setStopping(false);
     else segment(active);
     void flush(active);
    };
@@ -208,14 +229,14 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
   try{
    if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia)throw new Error('Запись с микрофона недоступна в этом браузере.');
    stream=await navigator.mediaDevices.getUserMedia({audio:true});
-   const draft={id:crypto.randomUUID(),ownerId,title:title.trim()||'Совещание '+date.format(new Date()),createdAt:new Date().toISOString()};
+   const draft={id:crypto.randomUUID(),ownerId,title:title.trim()||'Совещание '+date.format(new Date()),createdAt:new Date().toISOString(),participants};
    unlock=await lockMeetingDraft(draft.id);
    await saveMeetingDraft(draft).catch(()=>{throw new Error('Не удалось открыть хранилище аудио. Разрешите браузеру сохранять данные сайта.');});
    if(!mounted.current){stream.getTracks().forEach(track=>track.stop());unlock();return;}
    const active:Capture={draft,unlock,stream,ready:0,sent:0,stopped:false,busy:false};
    session.current=active;
    stream.getAudioTracks().forEach(track=>track.addEventListener('ended',()=>{if(session.current===active)stop(active);}));
-   setTitle('');setCurrent(null);setReceived(0);setStored(0);setElapsed(0);started.current=Date.now();
+   setTitle('');setParticipants([]);setCurrent(null);setReceived(0);setStored(0);setElapsed(0);started.current=Date.now();
    setRecording(true);segment(active);
   }catch(e){
    stream?.getTracks().forEach(track=>track.stop());
@@ -267,7 +288,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
  }
  async function read(id:string){
   setError('');
-  try{setCurrent(await api<Meeting>(path+'/'+id));}catch(e){setError((e as Error).message);}
+  try{setCurrent(await api<Meeting>(path+'/'+id));setSharing(null);}catch(e){setError((e as Error).message);}
  }
  async function finishSaved(meeting:Meeting){
   setWaiting(true);setError('');
@@ -287,16 +308,23 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
  const visibleDrafts=drafts?.filter(draft=>draft.id!==active?.draft.id);
  return <>
   <button type="button" className={mobile?'icon-button meeting-trigger':'button secondary meeting-trigger'}
-   aria-label="Совещание" onClick={show}><Mic size={17}/>{!mobile&&<span>Совещание</span>}</button>
-  {open&&createPortal(<div className="voice-overlay">
-   <section role="dialog" aria-modal="true" aria-labelledby="meeting-title" className="voice-sheet meeting-sheet">
-    <div className="voice-heading"><h2 id="meeting-title">Совещание</h2><button type="button" disabled={recording||stopping||disabled||!!active?.unsaved}
-     className="icon-button" aria-label="Закрыть" onClick={close}><X size={21}/></button></div>
+   aria-label="Совещание" onClick={show}><Mic size={17}/>{!mobile&&<span>{paused?'Запись на паузе':recording?'Идёт запись':'Совещание'}</span>}</button>
+  {open&&createPortal(<div className="meeting-dock">
+   <section role="dialog" aria-modal="false" aria-labelledby="meeting-title" className="voice-sheet meeting-sheet">
+    <div className="voice-heading"><h2 id="meeting-title">Совещания</h2><div className="drawer-actions">
+     <button type="button" className="icon-button" aria-label="Свернуть совещание" onClick={()=>setOpen(false)}><Minus size={20}/></button>
+     <button type="button" disabled={recording||stopping||disabled||!!active?.unsaved} className="icon-button" aria-label="Закрыть" onClick={close}><X size={21}/></button>
+    </div></div>
     {!active&&!disabled&&<div className="meeting-start">
      {index?.enabled?<><label>Название<input value={title} maxLength={200} onChange={event=>setTitle(event.target.value)} placeholder="Например, продажи и сроки"/></label>
-      <button type="button" className="button primary" onClick={()=>void start()}><Mic size={17}/> Начать запись</button></>:index&&<p>Запись выключена в настройках или не подключён Groq.</p>}
+      <EmployeeFilter label="Участники совещания" people={people.filter(person=>person.id!==ownerId)} values={participants}
+       empty={{value:'all',label:'Выбрать участников'}} onChange={setParticipants}/>
+      <button type="button" className="button primary" disabled={participants.length>50} onClick={()=>void start()}><Mic size={17}/> Начать запись</button></>:index&&<p>Запись выключена в настройках или не подключён Groq.</p>}
     </div>}
-    {recording&&active&&<div role="status" className="voice-live"><AudioLines size={22}/> Идёт запись <strong>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</strong>
+    {recording&&active&&<div role="status" className="voice-live"><AudioLines size={22}/> {paused?'На паузе':'Идёт запись'} <strong>{Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</strong>
+     <button type="button" className="button secondary" disabled={stopping} onClick={()=>paused?continueRecording(active):pause(active)}>
+      {paused?<><Play size={16}/> Продолжить</>:<><Pause size={16}/> Пауза</>}
+     </button>
      <button type="button" className="button secondary" onClick={()=>stop(active)}><Square size={16}/> Остановить</button></div>}
     {active&&<p role="status">Частей в браузере {stored} · Обработано {received}. {stopping?'Сохраняем последнюю часть.':uploading?'Отправляем запись.':''}</p>}
     {active?.unsaved&&<p className="alert error" role="alert">Браузер не смог сохранить последнюю часть. Оставьте вкладку открытой до отправки или скачайте аудио.</p>}
@@ -326,11 +354,21 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
      {current.transcript&&<><h4>Расшифровка</h4><div className="meeting-text">{current.transcript}</div></>}
      {!current.transcript&&<p>{current.finished_at?'Речь не удалось распознать.':'Распознанного текста пока нет.'}
       {current.finished_at&&visibleDrafts?.some(draft=>draft.id===current.id)&&' Аудио можно скачать в разделе «Записи на этом устройстве».'}</p>}
-     <div className="drawer-actions">
+     {current.canManage&&<details className="meeting-library">
+      <summary>Участники · {current.participants.length}</summary>
+      <EmployeeFilter label="Кому доступна расшифровка" values={sharing??current.participants}
+       empty={{value:'all',label:'Выбрать участников'}} people={people.filter(person=>person.id!==ownerId)} onChange={setSharing}/>
+      <button type="button" className="button secondary" disabled={disabled||!sharing||sharing.length>50} onClick={async()=>{
+       setWaiting(true);setError('');
+       try{setCurrent(await api<Meeting>(path+'/'+current.id+'/participants','PUT',{participants:sharing}));setSharing(null);}
+       catch(e){setError((e as Error).message);}finally{setWaiting(false);}
+      }}>Сохранить участников</button>
+     </details>}
+     {current.canManage&&<div className="drawer-actions">
       {!current.finished_at&&current.part_count>0&&drafts&&!drafts.some(draft=>draft.id===current.id)&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void finishSaved(current)}>Завершить по сохранённым частям</button>}
       {current.finished_at&&current.transcript&&!current.summary&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>void summary(current.id)}>Составить тезисы</button>}
       <button type="button" className="text-button" disabled={disabled||drafts?.some(draft=>draft.id===current.id)} onClick={()=>void remove(current)}>Удалить</button>
-     </div>
+     </div>}
     </article>}
     {!active&&!disabled&&!!index?.items.length&&<details className="meeting-library"><summary>Прошлые совещания</summary>
      <ul>{index.items.map(meeting=><li key={meeting.id}><button type="button" className="text-button" onClick={()=>void read(meeting.id)}>{meeting.title} · {date.format(new Date(meeting.created_at))}</button></li>)}</ul>

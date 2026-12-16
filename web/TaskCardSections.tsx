@@ -37,12 +37,12 @@ export function TaskCardDisclosure({section,label,children,initiallyOpen=false}:
  </details>;
 }
 
-export const submissionState={review:'Ожидает приёмки',returned:'Возвращена на доработку',accepted:'Принята',withdrawn:'Отозвана'} as const;
+export const submissionState={review:'Ожидает приёмки',returned:'Возвращена на доработку',accepted:'Принята',withdrawn:'Отозвана',recorded:'Промежуточный результат'} as const;
 export function TaskSubmissionRecord({submission,name,date,remarkFirst=false}:{
  submission:Submission;remarkFirst?:boolean;name:(id:string)=>string|undefined;date:(value:string|null,full?:boolean)=>string;
 }){
  const title=submission.restored_from?'Приёмка восстановлена после отмены':
-  submission.automatic?'Сдача после приёмки поручений':'Сдача №'+submission.round;
+  submission.automatic?'Сдача после приёмки поручений':submission.state==='recorded'?'Результат №'+submission.round:'Сдача №'+submission.round;
  const remark=submission.remark&&<blockquote>
   <strong>{submission.reviewer_id?name(submission.reviewer_id)??'Замечание':'Замечание'}</strong>
   {submission.remark}
@@ -60,7 +60,7 @@ const completionResultState={pending:'review',approved:'accepted',rejected:'retu
 type ResultPreview=Pick<Submission,'author_id'|'submitted_at'|'state'|'result'|'remark'>;
 
 export function approvalResult(detail:TaskDetail):ResultPreview|undefined{
- const submission=detail.submissions[0];
+ const submission=detail.submissions.find(item=>item.state!=='recorded');
  const request=detail.approvals.find(item=>item.type==='completion'&&item.plan.trim()&&!item.canceled_at&&item.state!=='stale'&&
   (item.state!=='pending'||activeTaskApproval(detail.task,item))&&
   (!submission||Date.parse(item.created_at)>Date.parse(submission.submitted_at)&&

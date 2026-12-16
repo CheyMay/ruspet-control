@@ -1,3 +1,4 @@
+import {businessDay,taskCode} from './queues.js';
 import {activeTaskApproval,approvalTurn} from './actions.js';
 import type {PlanningQueues} from './personal-calendar.js';
 import type {Bootstrap,Task} from './types.js';
@@ -14,6 +15,8 @@ export type QuickReviewItem={key:string;kind:QuickReviewKind;task:Task;approvalI
 
 export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:PlanningQueues):QuickReviewItem[]{
  const items:QuickReviewItem[]=[];
+ const today=businessDay(data.serverTime);
+ const recurringToday=new Set(planning?.today.filter(task=>/^П[ВПЗ][БМ]\*$/.test(taskCode(task.title).code)).map(task=>task.id));
  const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
  for(const bucket of workBuckets){
   for(const row of queue[bucket]){
@@ -28,6 +31,7 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
     }
     continue;
    }
+   if(recurringToday.has(task.id)&&(!task.deadline||businessDay(task.deadline)>=today))continue;
    const action=quickWorkActions(data,row);
    const kind:QuickReviewKind|null=row.needsAcceptance?'assignment':action.accept?'review':
     row.action?.kind==='rework'&&action.finish?'rework':(bucket==='today'||bucket==='overdue')&&(action.finish||action.deadline)?'deadlines':null;

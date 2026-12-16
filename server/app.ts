@@ -1,3 +1,5 @@
+import {canComplete} from '../shared/actions.js';
+import {acceptCreatorHandoff,transferTaskRole} from './workflow.js';
 import {changeClientDeal,clientDealChange,clientDealTasks,createClientDeal,newClientDeal,setClientDealTasks} from './client-deals.js';
 import {dailyPlanFact} from './daily-plan-fact.js';
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
@@ -30,7 +32,7 @@ import {setStaffRollout,setStaffWorkOverride,staffRolloutStatus} from './staff-r
 import {notificationPreference,notificationPreferenceInput,personalNotifications,readNotifications,saveNotificationPreference} from './notifications.js';
 import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions} from './owner-operations.js';
 import {ownerControls} from './owner-controls.js';
-import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,removeMeeting} from './meetings.js';
+import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,meetingDirectory,shareMeeting,removeMeeting} from './meetings.js';
 import {meetingMaxParts} from '../shared/meetings.js';
 import {requestTaskReconciliation,taskIntegration,taskReconciliationStatus} from './bitrix-fields.js';
 import {bitrixTaskDetails} from './bitrix-task-details.js';
@@ -85,14 +87,14 @@ import {workspaceLabelKeys} from '../shared/workspace-labels.js';
 import {operationsStatus,saveAutomation,retryJob,tick} from './automation.js';
 import {classifyTaskBranch,createTask,createTaskCopy,delegateTask,delegateTasks,takeDelegation,delegationClients,delegationLinks,delegationTargets,editTask,editTaskPrice,newTaskAssignees,requestDelegationClarification,reviewTask,taskAssignees} from './workflow.js';
 import {decideTaskEdit,requestTaskEdit} from './task-edit-permissions.js';
-import {approvalHierarchy,setApprovalHierarchy,setApprovalWatch} from './approval-hierarchy.js';
+import {approvalScope,approvalHierarchy,setApprovalHierarchy,setApprovalWatch} from './approval-hierarchy.js';
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
 import {taskWrite} from './task-write.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
 import {workingUser} from './owner-work-profile.js';
 import {accountUserId} from '../shared/work-user.js';
-import type { User } from '../shared/types.js';
+import type { Task,User } from '../shared/types.js';
 declare global { namespace Express { interface Request { actor:User } } }
 const text=z.string().trim().min(1).max(4000), date=z.iso.datetime({offset:true});
 const selector=z.enum(['branchManager','salesHead','director','creator']);
@@ -438,10 +440,16 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
  // Use the authenticated account here, even when root and a staff login share a working profile.
  app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor)));
+ const meetingParticipants=z.array(z.string().trim().min(1).max(100)).max(50);
+ app.get('/api/owner/meetings/people',async(_req,res)=>res.json(await meetingDirectory()));
+ app.put('/api/owner/meetings/:id/participants',async(req,res)=>{
+  const {participants}=z.object({participants:meetingParticipants}).parse(req.body);
+  res.json(await shareMeeting(req.actor,z.uuid().parse(req.params.id),participants));
+ });
  app.post('/api/owner/meetings',async(req,res)=>{
-  const {id,title,ownerId}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional()}).strict().parse(req.body);
+  const {id,title,ownerId,participants}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional(),participants:meetingParticipants.optional()}).strict().parse(req.body);
   assert(ownerId===undefined||ownerId===req.actor.id,403,'Войдите в аккаунт, в котором началась запись.');
-  res.status(201).json(await createMeeting(req.actor,id,title));
+  res.status(201).json(await createMeeting(req.actor,id,title,participants));
  });
  app.get('/api/owner/meetings/:id',async(req,res)=>res.json(await meetingDetail(req.actor,z.uuid().parse(req.params.id))));
  app.put('/api/owner/meetings/:id/parts/:part',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
@@ -639,11 +647,16 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   }
   res.json({results});
  });
+ app.post('/api/tasks/:id/transfer-role',async(req,res)=>{
+  const {role,userId,version}=z.object({role:z.enum(['assignee','creator']),userId:z.string().trim().min(1).max(100),version:z.number().int().positive()}).parse(req.body);
+  await taskWrite(req,res,200,()=>transferTaskRole(req.actor,String(req.params.id),role,userId,version));
+ });
+ app.post('/api/tasks/:id/accept-creator-role',async(req,res)=>res.json(await acceptCreatorHandoff(req.actor,String(req.params.id))));
  app.post('/api/tasks/:id/lifecycle',async(req,res)=>{
   await taskWrite(req,res,200,()=>changeTaskLifecycle(req.actor,String(req.params.id),lifecycleInput.parse(req.body)));
  });
  app.post('/api/tasks/:id/review',async(req,res)=>{
-  const input=z.object({action:z.enum(['submit','accept','return','complete']),comment:z.string().trim().max(4000),
+  const input=z.object({action:z.enum(['submit','accept','return','complete','record']),comment:z.string().trim().max(4000),
    expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional(),additionalReviewerIds:reviewers.optional()}).parse(req.body);
   await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds,input.additionalReviewerIds));
  });
@@ -694,6 +707,27 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.json(await saveTaskPlan(req.actor,String(req.params.id),taskPlanInput.parse(req.body)));
  });
  app.post('/api/personal-calendar/bulk-plan',async(req,res)=>res.json({results:await bulkPlanTasks(req.actor,bulkPlanInput.parse(req.body))}));
+ app.post('/api/personal-calendar/bulk-complete',async(req,res)=>{
+  const ids=[...new Set(z.array(z.string().trim().min(1).max(100)).min(1).max(30).parse(req.body))];
+  const actor=req.actor;
+  const {rows}=await pool.query<Task>(`SELECT * FROM tasks WHERE id=ANY($1) AND assignee_id=$2 AND status='active'`,[ids,actor.id]);
+  const scope=approvalScope(await approvalHierarchy(pool));
+  const tasks=new Map(rows.map(task=>[task.id,task]));
+  const results=[];
+  for(const id of ids){
+   try{
+    const task=tasks.get(id);
+    assert(task,404,'Задача недоступна для завершения.');
+    const saved=await reviewTask(actor,id,canComplete(actor,task,scope)?'complete':'submit','',task.version);
+    results.push({id,state:saved.state});
+   }catch(error){
+    if(!(error instanceof AppError))throw error;
+    results.push({id,error:error.message});
+   }
+  }
+  res.json({results});
+ });
+
  app.post('/api/tasks/:id/notify-branch-lead',async(req,res)=>{
   const {expectedVersion,note}=z.object({expectedVersion:z.number().int().positive(),note:z.string().trim().max(500).default('')}).parse(req.body);
   res.json(await notifyTaskBranchLead(req.actor,String(req.params.id),expectedVersion,note));

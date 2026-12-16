@@ -155,7 +155,7 @@ export async function deactivateLiveTask(id:string){return transaction(async db=
  const result=await db.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1 AND live_enabled',[id]);assert(result.rowCount,404,'Активная связь не найдена.');return {deactivated:true};
 });}
 export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,kind:string,message:string,data:Record<string,unknown>,actorId:string|null){
- const supported=['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone','comment','explanation','approval_requested','approval_rejected','approval_later','approval_clarification_requested','approval_clarification_answered','step_approved'];
+ const supported=['created','task_edited','review_submitted','review_returned','result_recorded','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone','comment','explanation','approval_requested','approval_rejected','approval_later','approval_clarification_requested','approval_clarification_answered','step_approved'];
  if(!supported.includes(kind))return;
  if(kind==='task_reopened'&&(data.before as Task|undefined)?.status==='canceled'){
   const prior=(await db.query(`SELECT 1 FROM bitrix_task_links WHERE task_id=$1 UNION ALL SELECT 1 FROM bitrix_operations
@@ -182,6 +182,7 @@ export function writeFields(before:Task,after:Task,cfg:Pick<Config,'sync_linked_
  const old=localValues(before),next=localValues(after);
  const settings:(keyof Values)[]=after.acceptance_required!=null&&after.acceptance_required!==before.acceptance_required?['bitrix_task_control']:[];
  if(after.result_required!=null&&old.result_required!==next.result_required)settings.push('result_required');
+ if(cfg.sync_linked_tasks&&old.creator_id!==next.creator_id)settings.push('creator_id');
  return [...changeFields,...settings].filter(key=>!same(old[key],next[key])&&
   (key!=='status'||after.status!=='review'||!localReview&&canSendReviewToBitrix(after))&&(!cfg.sync_linked_tasks||
   (key!=='price'||!!cfg.price_field)));
@@ -230,24 +231,25 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  const conflicts=changed.filter(k=>!same(remote[k],old[k])&&!(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
   !(k==='status'&&(localReview||confirmedClosed)||k==='result_required'&&resultUnavailable));
  assert(cfg.sync_linked_tasks||!conflicts.length,409,'Одновременно изменены поля: '+conflicts.join(', '));
- assert(next.creator_id===old.creator_id,409,'Смена постановщика не поддержана пилотом.');
- const roleChanged=remote.creator_id!==old.creator_id||remote.assignee_id!==old.assignee_id&&
+ assert(cfg.sync_linked_tasks||next.creator_id===old.creator_id,409,'Для смены постановщика включите двусторонний обмен.');
+ const roleChanged=remote.creator_id!==old.creator_id&&(!changed.includes('creator_id')||remote.creator_id!==next.creator_id)||remote.assignee_id!==old.assignee_id&&
   (!changed.includes('assignee_id')||remote.assignee_id!==next.assignee_id);
  assert(cfg.sync_linked_tasks||remote.creator_id===old.creator_id,409,'Постановщик изменился в Битрикс24. Сначала сверьте права.');
  // A possibly delivered edit must not replace a third value found during recovery.
  const controlOff=next.status==='review'&&remote.status==='active'&&remote.bitrix_task_control!==true;
  const retained=changed.filter(key=>key==='status'&&(controlOff||confirmedClosed)||key==='result_required'&&resultUnavailable||cfg.sync_linked_tasks&&(roleChanged||conflicts.includes(key)&&
-  (recovering||key==='assignee_id'||key==='status'||key==='bitrix_task_control'||key==='result_required')));
+  (recovering||key==='assignee_id'||key==='creator_id'||key==='status'||key==='bitrix_task_control'||key==='result_required')));
  const replay=changed.filter(key=>!retained.includes(key));
  const fields:Record<string,unknown>={};
  for(const key of replay){
   if(key==='status'||same(remote[key],next[key])||
    recovering&&matchesPortalValue(key,remote,next))continue;
-  if(key==='assignee_id'){
-   const externalId=(await bitrixUserIds([next.assignee_id])).get(next.assignee_id);
-   assert(externalId,409,'Новый исполнитель не сопоставлен с Битрикс24.');
+  if(key==='assignee_id'||key==='creator_id'){
+   const externalId=(await bitrixUserIds([next[key]])).get(next[key]);
+   assert(externalId,409,key==='creator_id'?'Новый постановщик не сопоставлен с Битрикс24.':'Новый исполнитель не сопоставлен с Битрикс24.');
    assert(!(await excludedBitrixIds([externalId])).size,409,excludedBitrixStaff);
-   if(externalId!==bitrixId(fieldValue(raw,'RESPONSIBLE_ID')))fields.RESPONSIBLE_ID=externalId;
+   const field=key==='creator_id'?'CREATED_BY':'RESPONSIBLE_ID';
+   if(externalId!==bitrixId(fieldValue(raw,field)))fields[field]=externalId;
   }else if(key==='bitrix_task_control')fields.TASK_CONTROL=next.bitrix_task_control?'Y':'N';
   else if(key==='result_required')fields.SE_PARAMETER=[{CODE:3,VALUE:next.result_required?'Y':'N'}];
   else if(key==='price'){
@@ -288,8 +290,13 @@ function resultText(kind:string,data:Record<string,unknown>,actorName='Сист�
   return ['Кто запросил: '+actorName,'Текущий крайний срок: '+stamp(data.oldDeadline),
    'Предложенный крайний срок: '+stamp(data.newDeadline),'Комментарий:',typeof data.reason==='string'?data.reason.trim():''].join('\n');
  }
- if((kind==='review_submitted'||kind==='task_completed')&&(note||files.length)){
-  const label=kind==='review_submitted'?'Сдан результат':'Комментарий при завершении';
+ if(kind==='review_returned'&&note){
+  const at=typeof data.returnedAt==='string'?new Date(data.returnedAt):new Date((data.after as Task).updated_at);
+  const stamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'}).format(at);
+  return [actorName+' · '+stamp,note].join('\n');
+ }
+ if((kind==='review_submitted'||kind==='task_completed'||kind==='result_recorded')&&(note||files.length)){
+  const label=kind==='review_submitted'?'Сдан результат':kind==='result_recorded'?'Промежуточный результат':'Комментарий при завершении';
   const origin=process.env.PUBLIC_ORIGIN;
   const safeOrigin=origin&&/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)?origin:null;
   const links=files.map(file=>safeOrigin?safeOrigin+'/api/tasks/'+encodeURIComponent(String((data.after as Task).id))+'/result-files/'+file.id+' · '+file.name:file.name);

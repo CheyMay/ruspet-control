@@ -26,7 +26,7 @@ export function evaluate(task: Task, rules: Rules, now = new Date(), allTasks:Ta
  if(rules.showPlanning && rules.plannedOverdue && task.status!=='review' && task.planned_end && businessDay(task.planned_end)<businessDay(now) && (!task.deadline || new Date(task.deadline)>=now)) add('planned_overdue','Плановое окончание просрочено');
  if(rules.requiredFields && (task.important===null || task.customer_risk===null)) add('required_fields','Не заполнены признаки важности или риска потери клиента');
  // Verified from GAS validateTaskCode; self-assigned tasks are exempt there.
- if(rules.code && !taskCode(task.title).valid) add('code','Некорректный буквенный код: [РЕ][ЗПОВ][БМ]*; старые коды с # допускаются');
+ if(rules.code && !taskCode(task.title).valid) add('code','Некорректный буквенный код: [РЕП][ЗПОВ][БМ]*; старые коды с # допускаются');
  if(rules.showPlanning && rules.planning && task.status==='active'){
   const {start,end}=plannedInterval(task);
   if(!start)add('missing_plan_start','Не указано плановое начало');

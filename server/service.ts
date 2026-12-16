@@ -1,3 +1,4 @@
+import {compactTaskTitle} from '../shared/task-title.js';
 import {actingManager} from './org.js';
 import {buildTaskReviewerRoute,taskReviewerSettings} from './task-reviewers.js';
 import {completionPolicySteps,policyApprovalSteps} from './approval-policy.js';
@@ -53,6 +54,17 @@ export async function event(db:Db,taskId:string|null,actor:string|null,kind:stri
  if(taskId&&after?.version&&source!=='bitrix'&&['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
  const id=randomUUID();
  await db.query('INSERT INTO task_events(id,task_id,actor_id,kind,message,data) VALUES ($1,$2,$3,$4,$5,$6)',[id,taskId,actor,kind,message,JSON.stringify(data)]);
+ if(taskId&&after&&(kind==='task_edited'||kind==='bitrix_change')){
+  const before=(data as {before?:Task}).before;
+  if(before){
+   const fields=[before.title!==after.title?'название':'',before.description!==after.description?'описание':'',
+    (before.deadline?Date.parse(before.deadline):null)!==(after.deadline?Date.parse(after.deadline):null)?'крайний срок':''].filter(Boolean);
+   if(fields.length)for(const recipient of new Set([after.assignee_id,after.creator_id])){
+    if(recipient===actor)continue;
+    await notify(db,taskId,recipient,'Изменены: '+fields.join(', ')+'.'+(fields.includes('крайний срок')&&after.deadline?' Новый срок '+moscowDeadline(after.deadline)+' МСК.':''),'task-fields:'+id+':'+recipient);
+   }
+  }
+ }
  if(taskId&&source!=='bitrix')await enqueueBitrixOperation(db,id,taskId,kind,message,data as Record<string,unknown>,actor);
  if(taskId&&kind==='task_completed')await db.query(`INSERT INTO task_acceptance_events(event_id,task_id,occurred_at,available_at)
   SELECT $1,$2,clock_timestamp(),clock_timestamp()+interval '5 minutes' WHERE NOT EXISTS(SELECT 1 FROM business_runs WHERE task_id=$2)
@@ -61,6 +73,10 @@ export async function event(db:Db,taskId:string|null,actor:string|null,kind:stri
  return id;
 }
 export async function notify(db:Db,taskId:string|null,recipient:string,body:string,key:string,taskAssignment=false) {
+ if(taskId&&/^(approval|clarify|clarification-answer|rejected|review|review-return|task-fields|branch-review|role-transfer):/.test(key)){
+  const title=(await db.query<{title:string}>('SELECT title FROM tasks WHERE id=$1',[taskId])).rows[0]?.title;
+  if(title)body=compactTaskTitle(title,91)+'\n'+body;
+ }
  if(taskId?.startsWith('L-')&&body.includes('#'+taskId))body=body.replaceAll('#'+taskId,'#'+await displayTaskNumber(taskId,db));
  await db.query('INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,task_assignment) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(dedupe_key) DO NOTHING',[randomUUID(),taskId,recipient,body,key,taskAssignment]);
 }
@@ -68,9 +84,9 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
  const acceptance=await registerTaskAcceptance(db,task);
  const key=`task-assignment:${task.id}:${task.version}`;
  await db.query('UPDATE outbox SET withdrawn_at=now() WHERE task_assignment AND task_id=$1 AND dedupe_key<>$2 AND withdrawn_at IS NULL',[task.id,key]);
- if(task.assignee_id===actorId&&!acceptance)return;
+ if(task.assignee_id===actorId)return;
  const number=await displayTaskNumber(task.id,db);
- const body=acceptance?'У вас новая задача #'+number+' · '+task.title+'\nПодтвердите ознакомление и выберите день работы.':label+' #'+number+' · '+task.title;
+ const body=acceptance?'У вас новая задача #'+number+' · '+compactTaskTitle(task.title,120)+'\nПодтвердите ознакомление и выберите день работы.':label+' #'+number+' · '+compactTaskTitle(task.title,120);
  await notify(db,task.id,task.assignee_id,body,key,true);
 }
 export async function config(db:Db=pool):Promise<{version:number;config:Rules}> { const row=(await db.query('SELECT * FROM rule_versions ORDER BY version DESC LIMIT 1')).rows[0];return {...row,config:{requiredPrice:true,showPlanning:false,writtenRules:[],...row.config}}; }
@@ -139,13 +155,18 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const pendingAssignmentIds=includePrivate?await pendingAssignmentTasks(user,ids,db):[];
  const pendingAssignments=pendingAssignmentIds.length;
  if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
+ const workDays=Object.fromEntries((await db.query<{id:string;day:string}>(`SELECT t.id,
+  to_char(coalesce(t.fixed_start,p.planned_at) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS day
+  FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+  WHERE t.id=ANY($1) AND t.status='active' AND coalesce(t.fixed_start,p.planned_at) IS NOT NULL`,[ids])).rows
+  .map(({id,day})=>[id,day]));
  const available=(await db.query('SELECT * FROM tasks')).rows.filter(t=>canAccess(user,t)||taskIndex.has(t.id));
  const selection={total:available.length,included:tasks.length,checklist:available.filter(t=>exclusionReason(t)==='checklist').length,unfinishedAnalysis:available.filter(t=>exclusionReason(t)==='unfinished_analysis').length};
  const lastTaskChange=(await db.query("SELECT max(created_at) AS at FROM task_events WHERE task_id=ANY($1) AND (kind=ANY($2) OR (data ? 'before' AND data ? 'after'))",[ids,['client_deal_changed','created','task_edited','task_completed','deadline_changed','review_submitted','review_returned','action_undone','task_delegated','delegation_clarification_requested','delegation_clarification_answered','fixed_time_changed','task_reviewers_changed']])).rows[0].at;
  const deadlineHistory=await loadDeadlineHistories(db,[...new Set(approvals.map(a=>a.task_id))]);
  const now=new Date();
  const pet=includePrivate?await ownerPetProgress(db,user,tasks,now):undefined;
- return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,pendingAssignments,pendingAssignmentIds,pet,
+ return {creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,workDays,pendingAssignments,pendingAssignmentIds,pet,
  deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
  teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions:(await db.query('SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
@@ -200,7 +221,9 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
  const portal=imported.portal;
  const bitrixTaskUrl=imported.bitrixId&&/^[1-9]\d*$/.test(imported.bitrixUserId??'')&&portal&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+bitrix24\.[a-z]{2,6}$/i.test(portal)?
   'https://'+portal+'/company/personal/user/'+imported.bitrixUserId+'/tasks/task/view/'+imported.bitrixId+'/':null;
- return {
+ const creatorHandoffPending=isWorkingUser(user,task.creator_id)&&!!(await db.query(
+  'SELECT 1 FROM task_creator_handoffs WHERE task_id=$1 AND creator_id=$2 AND accepted_at IS NULL',[id,task.creator_id])).rowCount;
+ return {creatorHandoffPending,
   participants:(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',
     [[task.assignee_id,task.creator_id,task.completion_reviewer_id].filter(Boolean)])).rows,
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,...assignment,deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
@@ -454,7 +477,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   assert(a.state==='pending',409,a.state==='stale'?'Запрос устарел из-за изменения задачи. В актуальной карточке можно посмотреть текущий статус и срок.':'Этот запрос уже обработан. Откройте актуальную задачу, чтобы посмотреть решение.');
   assert(!a.task_change?.routeIssue,409,'Нужен другой согласующий. Проверьте участников и маршрут задачи.');
   const hierarchy=await approvalHierarchy(db);
-  if(a.type==='completion'&&a.route[a.current_step]?.label!==additionalReviewerLabel&&!a.route[a.current_step]?.substituteFor&&
+  if(a.type==='completion'&&!a.cancel_task&&a.route[a.current_step]?.label!==additionalReviewerLabel&&!a.route[a.current_step]?.substituteFor&&
    !a.route[a.current_step]?.requiredByPolicy)assert(canReview(user,task),403,'Результат принимает постановщик задачи.');
   else assert(!isWorkingUser(user,a.requester_id),403,'Нельзя согласовать собственный запрос.');
   const approverId=a.route[a.current_step]?.userId;
@@ -520,10 +543,10 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
     await db.query("UPDATE task_submissions SET state='returned',reviewer_id=$2,remark=$3,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id,user.id,input.comment]);
     await event(db,task.id,user.id,'review_returned','Результат возвращён в работу',{approvalId:id,before:task,after:returned,comment:input.comment});
     await refreshTaskFindings(db,returned,user);
-    if(task.assignee_id!==a.requester_id)await notify(db,task.id,task.assignee_id,'Результат по задаче #'+task.id+' возвращён. '+input.comment,'review-return:'+id);
+    if(task.assignee_id!==a.requester_id&&!isWorkingUser(user,task.assignee_id))await notify(db,task.id,task.assignee_id,'Результат по задаче #'+task.id+' возвращён. '+input.comment,'review-return:'+id);
    }
    await event(db,task.id,user.id,'approval_rejected','В изменении отказано',{approvalId:id,comment:input.comment});
-   await notify(db,task.id,a.requester_id,`По задаче #${task.id} отказано. ${input.comment}`,`rejected:${id}`);
+   if(!isWorkingUser(user,a.requester_id))await notify(db,task.id,a.requester_id,`По задаче #${task.id} отказано. ${input.comment}`,`rejected:${id}`);
   } else if(a.current_step<a.route.length-1) {
    await db.query(`UPDATE approvals SET current_step=current_step+1,deferred_until=NULL,approved_deadline=COALESCE($2,approved_deadline),
     clarification_question=NULL,clarification_answer=NULL,clarification_requested_at=NULL,clarification_answered_at=NULL WHERE id=$1`,[id,input.approvedDeadline??null]);
@@ -538,13 +561,18 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    const deadlineChangedByApprover=!!approvedDeadline&&Date.parse(approvedDeadline)!==Date.parse(a.proposed_deadline??'');
    const next=deadlineAlreadySet?task:a.type==='deadline'?
     (await db.query('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[task.id,approvedDeadline])).rows[0]:
-    (await db.query("UPDATE tasks SET status='completed',completed_at=now(),version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[task.id])).rows[0];
+    (await db.query("UPDATE tasks SET status=$2,completed_at=CASE WHEN $2='completed' THEN now() END,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[task.id,a.cancel_task?'canceled':'completed'])).rows[0];
    if(!deadlineAlreadySet)await adapters.tasks.applyApprovedChange(db,next,task.version);
-   if(a.type==='completion')await db.query("UPDATE task_submissions SET state='accepted',reviewer_id=$2,remark=$3,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id,user.id,input.comment||null]);
+   if(a.type==='completion')await db.query("UPDATE task_submissions SET state=$4,reviewer_id=$2,remark=$3,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id,user.id,input.comment||null,a.cancel_task?'withdrawn':'accepted']);
+   if(a.cancel_task){
+    await db.query('UPDATE task_reminders SET enabled=false WHERE task_id=$1',[task.id]);
+    await db.query('UPDATE task_alerts SET canceled_at=now() WHERE task_id=$1 AND canceled_at IS NULL',[task.id]);
+    await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
+   }
    await db.query("UPDATE approvals SET state='approved',approved_deadline=$2,deferred_until=NULL WHERE id=$1",[id,approvedDeadline]);
-   await event(db,task.id,user.id,deadlineAlreadySet?'deadline_confirmed':a.type==='deadline'?'deadline_changed':'task_completed',deadlineAlreadySet?'Перенос согласован. Предложенный крайний срок уже установлен.':a.type==='deadline'?'Перенос согласован, крайний срок изменён':'Закрытие согласовано, задача завершена',{approvalId:id,before:task,after:next,comment:input.comment,reason:a.reason,...(a.type==='deadline'?{proposedDeadline:a.proposed_deadline,approvedDeadline}:{plan:a.plan})});
+   await event(db,task.id,user.id,deadlineAlreadySet?'deadline_confirmed':a.type==='deadline'?'deadline_changed':a.cancel_task?'task_canceled':'task_completed',deadlineAlreadySet?'Перенос согласован. Предложенный крайний срок уже установлен.':a.type==='deadline'?'Перенос согласован, крайний срок изменён':a.cancel_task?'Отмена согласована, задача отменена':'Закрытие согласовано, задача завершена',{approvalId:id,before:task,after:next,comment:input.comment,reason:a.reason,...(a.type==='deadline'?{proposedDeadline:a.proposed_deadline,approvedDeadline}:{plan:a.plan})});
    if(approvedDeadline)await applyPlanningIntent(db,next,(a as Approval&{planning_intent?:PlanningIntent}).planning_intent,user.id);
-   if(a.type==='completion'&&task.assignee_id!==a.requester_id)await notify(db,task.id,task.assignee_id,'Результат по задаче #'+task.id+' принят.','review-accepted:'+id);
+   if(a.type==='completion'&&task.assignee_id!==a.requester_id&&!isWorkingUser(user,task.assignee_id))await notify(db,task.id,task.assignee_id,(a.cancel_task?'Задача #'+task.id+' отменена.':'Результат по задаче #'+task.id+' принят.'),'review-accepted:'+id);
    // Re-evaluate the affected task in the same transaction; no stale violations in the UI.
    const cfg=await config(db), remaining=evaluate(next,cfg.config,new Date(),await visibleTasks(user,db));
    await db.query("UPDATE findings SET status='resolved' WHERE task_id=$1 AND NOT(rule=ANY($2))",[task.id,remaining.map(f=>f.rule)]);
@@ -561,10 +589,10 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
     const text=`Перенос задачи #${task.id} согласован. Итоговый крайний срок — ${moscowDeadline(approvedDeadline)} МСК.`
      +(deadlineChangedByApprover&&original?` В запросе был указан ${original} МСК.`:'')
      +(deadlineComment?`\nКомментарий: ${deadlineComment}`:'');
-    await notify(db,task.id,a.requester_id,text,`approved:${id}`);
-    if(deadlineChangedByApprover&&task.assignee_id!==a.requester_id)
+    if(!isWorkingUser(user,a.requester_id))await notify(db,task.id,a.requester_id,text,`approved:${id}`);
+    if(deadlineChangedByApprover&&task.assignee_id!==a.requester_id&&!isWorkingUser(user,task.assignee_id))
      await notify(db,task.id,task.assignee_id,text,`approved-assignee:${id}`);
-   }else await notify(db,task.id,a.requester_id,`Изменение по задаче #${task.id} согласовано и применено в локальной системе.`,`approved:${id}`);
+   }
   }
   await adapters.telegram.dispatch(db); return {state:input.decision==='reject'?'rejected':a.current_step===a.route.length-1?'approved':'pending'};
  });

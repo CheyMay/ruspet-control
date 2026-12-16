@@ -26,6 +26,18 @@ export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(10
 export const staffWorkInput=z.object({minutes:z.number().int().min(0).max(1440).nullable(),
  note:z.string().trim().max(2000),revision:z.number().int().nonnegative()});
 
+export async function planDailyTask(db:Db,task:Task,day=businessDay(new Date())){
+ if(task.status!=='active'||task.fixed_start||task.deadline&&businessDay(task.deadline)<day)return false;
+ const result=await db.query(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision)
+  VALUES($1,$2,$3,$4::date::timestamp AT TIME ZONE 'Europe/Moscow',1)
+  ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET planned_at=EXCLUDED.planned_at,revision=p.revision+1
+   WHERE p.user_id=EXCLUDED.user_id AND p.planned_at IS NULL AND p.plan_reason IS NULL`,
+ [task.id,taskEpoch(task),task.assignee_id,day]);
+ if(result.rowCount)await event(db,task.id,null,'personal_plan_changed','Ежедневная задача добавлена в план',
+  {after:{plannedDay:day},assigneeId:task.assignee_id,automatic:true});
+ return !!result.rowCount;
+}
+
 export async function registerTaskAcceptance(db:Db,task:Task){
  if(task.status!=='active'||task.assignee_id===task.creator_id)return false;
  const user=(await db.query<User>('SELECT * FROM users WHERE id=$1',[task.assignee_id])).rows[0];
@@ -144,16 +156,6 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
    AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,task.assignee_id,current.epoch]);
   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND recipient_id=$2
    AND personal_plan_alert_id IS NOT NULL AND read_at IS NULL AND withdrawn_at IS NULL`,[id,task.assignee_id]);
-  if(plannedAt&&plannedDay&&!task.fixed_start){
-   const expires=new Date(Math.min(+plannedAt+86400000,task.deadline?Date.parse(task.deadline):Infinity));
-   const due=new Date(Math.max(+plannedAt,Math.min(+plannedAt+9*3600000,+expires-30*60000)));
-   if(due>now){
-    const body=`Ваш план на ${plannedDay.split('-').reverse().join('.')}\n#${await displayTaskNumber(id,db)} · ${compactTaskTitle(task.title,160)}`;
-    await db.query(`INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at,personal_plan_epoch)
-     VALUES($1,$2,$3,$4,'task',$5,$6,$7,$8)`,[randomUUID(),`personal-plan:${id}:${current.epoch}:${row.revision}`,
-      task.assignee_id,id,body,due,expires,current.epoch]);
-   }
-  }
 
   if(input.accept){
    await db.query(`UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE task_assignment AND task_id=$1 AND recipient_id=$2
@@ -237,11 +239,11 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const identities=[user.id,accountUserId(user)];
  const plans=(await db.query<Task&PlanRow>(`SELECT t.*,${linkedTaskNumber},p.requires_acceptance,p.accepted_at,p.planned_at,p.revision
   FROM personal_task_plans p JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
-  WHERE p.user_id=ANY($1) AND t.status<>'canceled' AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
+  WHERE p.user_id=ANY($1) AND t.status='active' AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
    AND p.planned_at < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow'
    OR p.requires_acceptance AND p.accepted_at IS NULL AND t.status='active')
   ORDER BY p.planned_at NULLS LAST,t.updated_at DESC,t.id`,[identities,first])).rows.filter(task=>canSee(user,task));
- const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status IN ('active','review')
+ const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status='active'
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[identities,first])).rows
   .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
@@ -282,8 +284,8 @@ export const visiblePlanNotice=`(o.personal_plan_alert_id IS NULL OR o.read_at I
 export async function generateWebPlanNotices(now=new Date()){
  await pool.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at,personal_plan_alert_id)
   SELECT gen_random_uuid(),a.task_id,a.recipient_id,a.body,
-   CASE WHEN a.personal_plan_epoch IS NULL THEN 'fixed-plan-notice:' ELSE 'personal-plan-notice:' END||a.id,$1,a.id
-  FROM task_alerts a WHERE (a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'fixed-task:%') AND a.canceled_at IS NULL AND a.acknowledged_at IS NULL
+   'fixed-plan-notice:'||a.id,$1,a.id
+  FROM task_alerts a WHERE a.dedupe_key LIKE 'fixed-task:%' AND a.canceled_at IS NULL AND a.acknowledged_at IS NULL
    AND a.due_at<=$1 AND a.expires_at>$1 AND ${validPlanAlert}
   ON CONFLICT(dedupe_key) DO NOTHING`,[now.toISOString()]);
 }

@@ -17,7 +17,7 @@ import {TaskPeople} from './TaskPeople.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {unassignedBranch} from '../shared/branches.js';
-import {taskRequiresResult} from '../shared/queues.js';
+import {formattedTaskCode,taskCode,taskRequiresResult} from '../shared/queues.js';
 import {AdditionalReviewerPicker} from './TaskExecutionSettings.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const deadlineWithdrawalNote='Запрос на перенос снимется. Крайний срок останется прежним.';
@@ -74,7 +74,7 @@ export function ResultFileLinks({taskId,files}:{taskId:string;files?:{id:string;
 
 export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles,inline=false,returnResult,onUploading}:{
  task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[],reviewers:string[])=>Promise<boolean>;close?:()=>void;
- withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept';result?:string;resultFiles?:{id:string;name:string}[];
+ withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept'|'record';result?:string;resultFiles?:{id:string;name:string}[];
  inline?:boolean;returnResult?:(comment:string)=>Promise<boolean>;onUploading?:(value:boolean)=>void;
 }){
  const [comment,setComment]=useState('');
@@ -84,6 +84,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const [reviewers,setReviewers]=useState<string[]>([]);
  const [reviewerOptions,setReviewerOptions]=useState<{candidates:{id:string;name:string}[];remaining:number}>();
  const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
+ const [recorded,setRecorded]=useState(false);
  useEffect(()=>{
   let live=true;
   if(action==='accept'){
@@ -91,14 +92,16 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
     .then(detail=>{if(live)setLatest(detail.submissions.find(item=>item.state==='review'));}).catch(()=>{});
   }else{
    void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
-   if(task.status==='active')void api<typeof reviewerOptions>('/tasks/'+encodeURIComponent(task.id)+'/completion-route')
+   if(action!=='record')void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
+    .then(detail=>{if(live)setRecorded(detail.submissions.some(item=>item.state==='recorded'));}).catch(()=>{});
+   if(action!=='record'&&task.status==='active')void api<typeof reviewerOptions>('/tasks/'+encodeURIComponent(task.id)+'/completion-route')
     .then(value=>{if(live)setReviewerOptions(value);}).catch(()=>{});
   }
   return()=>{live=false;};
  },[task.id,task.status,task.reviewer_revision,action,inline]);
- const requiresResult=action!=='accept'&&taskRequiresResult(task);
+ const requiresResult=action==='record'||action!=='accept'&&!recorded&&taskRequiresResult(task);
  const submits=action==='submit'||reviewers.length>0;
- const title=action==='accept'?'Принять результат':submits?'Сдать результат':'Завершить задачу';
+ const title=action==='record'?'Добавить результат':action==='accept'?'Принять задачу':submits?'Передать на приёмку':'Завершить задачу';
  const headingId=useId();
  const filePath='/tasks/'+encodeURIComponent(task.id)+'/result-files/';
  async function submit(){
@@ -123,7 +126,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    <TaskPeople task={task} users={users}/>
    {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
    {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}</>}
-  {submits&&<p className="muted">Результат будет передан по маршруту приёмки.</p>}
+  {submits&&<p className="muted">Задача будет передана на проверку.</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
   <label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
    action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
@@ -229,7 +232,13 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
  const currentResultRequirement=taskRequiresResult({...initial,title,assignee_id:owner,
   creator_id:assignedToCreator?owner:task?.creator_id??user.id});
- const resultRequired=(extra.resultRequired??String(currentResultRequirement))==='true';
+ const resultRequired=(extra.resultRequired??String(task?currentResultRequirement:initial?.result_requirement_override??false))==='true';
+ const codePrefix=taskCode(initial?.title??title).code;
+ const inheritedRoute=codePrefix.match(/^[РЕП]([ВПЗ])/u)?.[1];
+ const codeRoute=(extra.route??inheritedRoute??(assignedToCreator||acceptanceChoice==='false'?'З':'П')) as 'В'|'П'|'З';
+ const size=(extra.size??codePrefix.match(/^[РЕП][ВПЗ]([БМ])/u)?.[1]??'М') as 'Б'|'М';
+ const frequency=mode==='repeat'?'repeat':'once';
+ const explicitAcceptance=codeRoute!=='З'||important===true;
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
  const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';
  const taskLinks=parent&&!availableTasks.some(item=>item.id===parent.id)?[parent,...availableTasks]:availableTasks;
@@ -245,15 +254,19 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    const value=f.get(key);
    return value?original&&localDate(original)===value?original:new Date(String(value)+':00+03:00').toISOString():null;
   };
-  const common={price:task&&price===''?undefined:Number(f.get('price')),title:String(f.get('title')),description:String(f.get('description')),
+  const common={price:price===''?undefined:Number(price),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
    critical:(extra.critical??String(initial?.critical??false))==='true',
-   ...(canChooseResult&&extra.resultRequired!==undefined?{resultRequirementOverride:resultRequired}:{}),
-   ...(canSetAcceptance?{acceptanceRequired:acceptanceChoice==='auto'?null:acceptanceChoice==='true'}:{}),
+   ...(canChooseResult&&(!task||extra.resultRequired!==undefined)?{resultRequirementOverride:resultRequired}:{}),
+   ...(!task&&mode!=='conditional'?{codeOptions:{frequency,route:codeRoute,size}}:{}),
+   ...(canSetAcceptance?{acceptanceRequired:task?(acceptanceChoice==='auto'?null:acceptanceChoice==='true'):explicitAcceptance}:{}),
    ...(canLink||deal?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
    parentId:(step?parent?.id:extra.parentId??parent?.id??initial?.parent_id) || null,
+   ...(!task&&assignedToCreator&&mode==='once'&&extra.ownPlan==='day'&&extra.workDay?{workDay:extra.workDay}:{}),
+   ...(!task&&assignedToCreator&&mode==='once'&&extra.ownPlan==='fixed'&&extra.fixedStart&&extra.fixedEnd?
+    {fixedTime:{start:extra.fixedStart+':00+03:00',end:extra.fixedEnd+':00+03:00'}}:{}),
    ...(step?{checklistItemId:step.id}:{}),
    ...(deal?{clientDealId:deal.id}:{}),
    ...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),
@@ -318,7 +331,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {policy==='excessive'&&<p className="alert error" role="alert">Выберите срок в пределах шести месяцев.</p>}
   <label>Описание<textarea name="description" rows={3} maxLength={10000} placeholder="Что нужно сделать и какой результат ожидается" value={description} onChange={e=>setDescription(e.target.value)}/></label>
   <div className="editor-grid compose-core">
-   <label>Цена задачи · ₽<input name="price" type="number" required={!task||taskPrice(task)!==null} min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
+   <label>Цена задачи · ₽<input name="price" type="number" required={mode==='conditional'} min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
    {canSetBranch&&mode!=='conditional'&&<label>Филиал или подразделение<select value={branch} onChange={e=>setBranch(e.target.value)}>
     <option value="">По умолчанию · {initial?.assignee_id===owner?initial.branch_id:allowedOwners.find(person=>person.id===owner)?.branch_id??unassignedBranch}</option>
     {branch&&!branches.includes(branch)&&<option value={branch}>{branch}</option>}
@@ -326,15 +339,34 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    </select></label>}
   </div>
   {mode!=='conditional'&&<fieldset className="compose-flags"><legend className="visually-hidden">Параметры задачи</legend>
-   <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
-   <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
    {canChooseResult&&<label><input type="checkbox" checked={resultRequired}
     onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>Обязателен результат</label>}
-   {canSetAcceptance&&<label>Приёмка результата<select value={acceptanceChoice}
-    onChange={event=>setExtra({...extra,acceptanceRequired:event.target.value})}>
-    <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>
-   </select></label>}
+   {canSetAcceptance&&(!task?<label><input type="checkbox" checked={explicitAcceptance} disabled={!!important}
+    onChange={event=>setExtra({...extra,route:event.target.checked?'П':'З'})}/>Обязательна приёмка задачи</label>:
+    <label>Приёмка задачи<select value={acceptanceChoice} onChange={event=>setExtra({...extra,acceptanceRequired:event.target.value})}>
+     <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>
+    </select></label>)}
   </fieldset>}
+  {!task&&mode!=='conditional'&&<div className="editor-grid compose-core">
+   <label>Кто согласует<select value={codeRoute} onChange={event=>setExtra({...extra,route:event.target.value})}>
+    <option value="З">Исполнитель сам</option><option value="П">Постановщик</option><option value="В">Руководитель продаж</option>
+   </select></label>
+   <label>Размер задачи<select value={size} onChange={event=>setExtra({...extra,size:event.target.value})}>
+    <option value="М">Небольшая задача или подзадача</option><option value="Б">Большая задача</option>
+   </select></label>
+   <p className="muted">Буквенный код · <strong>{formattedTaskCode(frequency,codeRoute,size)}</strong>{important&&codeRoute!=='В'&&' · важную задачу также согласует руководитель продаж'}</p>
+  </div>}
+  {!task&&assignedToCreator&&mode==='once'&&<div className="editor-grid compose-core">
+   <label>Планирование<select value={extra.ownPlan??''} onChange={event=>setExtra({...extra,ownPlan:event.target.value})}>
+    <option value="">Выбрать позже</option><option value="day">День работы</option><option value="fixed">Фиксированное время</option>
+   </select></label>
+   {extra.ownPlan==='day'&&<label>День работы<input required type="date" max={deadline.slice(0,10)||undefined}
+    value={extra.workDay??''} onChange={event=>setExtra({...extra,workDay:event.target.value})}/></label>}
+   {extra.ownPlan==='fixed'&&<>
+    <label>Начало · МСК<input required type="datetime-local" value={extra.fixedStart??''} onChange={event=>setExtra({...extra,fixedStart:event.target.value})}/></label>
+    <label>Окончание · МСК<input required type="datetime-local" value={extra.fixedEnd??''} onChange={event=>setExtra({...extra,fixedEnd:event.target.value})}/></label>
+   </>}
+  </div>}
   {mode==='repeat'&&<div className="editor-grid compose-core">
    <label>Повторять<select name="frequency" value={schedule.frequency??'daily'} onChange={e=>setSchedule({...schedule,frequency:e.target.value})}><option value="daily">По дням</option><option value="weekly">По неделям</option><option value="monthly">По месяцам</option></select></label>
    <label>Интервал<input name="every" type="number" required min="1" max="30" value={schedule.every??'1'} onChange={e=>setSchedule({...schedule,every:e.target.value})}/></label>
@@ -348,6 +380,10 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}
   <details className="compose-extra"><summary>Дополнительные параметры{fields.length?' · '+fields.length+' доп. полей':''}</summary>
   {mode!=='conditional'&&<>
+   <fieldset className="compose-flags"><legend>Приоритет задачи</legend>
+   <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
+   <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>
+   </fieldset>
    <div className="editor-grid compose-core">{showPlanning&&mode==='once'&&<><label>Плановое начало · МСК<input name="plannedStart" type="datetime-local" value={extra.plannedStart??localDate(plan.start)} onChange={e=>setExtra({...extra,plannedStart:e.target.value})}/></label><label>Плановое окончание · МСК<input name="plannedEnd" type="datetime-local" value={extra.plannedEnd??localDate(plan.end)} onChange={e=>setExtra({...extra,plannedEnd:e.target.value})}/></label></>}
     {[{name:'important',label:'Важная задача',value:important,set:setImportant},{name:'customerRisk',label:'Риск потери клиента',value:risk,set:setRisk}].map(v=><label key={v.name}>{v.label}<select name={v.name} value={v.value===true?'yes':v.value===false?'no':'unknown'} onChange={e=>v.set(e.target.value==='unknown'?null:e.target.value==='yes')}><option value="unknown">Не указано</option><option value="yes">Да</option><option value="no">Нет</option></select></label>)}
    </div>
