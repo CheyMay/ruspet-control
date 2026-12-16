@@ -739,16 +739,18 @@ export function App(){
   item.data.approvalId===lastApproval.id&&['approval_canceled','task_completed','review_returned'].includes(item.kind)):undefined;
  const canSetFixedTime=!!detail&&!cardReadOnly&&detail.task.status==='active'&&
   (data.user.role==='admin'||isWorkingUser(data.user,detail.task.creator_id));
+ const cardDecisionAction=cardPage==='decisions'?undefined:cardCanDecide?{
+  label:cardApprovalTurn?.clarification?'Ответить на уточнение':cardApproval?.type==='deadline'?'Рассмотреть перенос':'Рассмотреть результат',
+  run:()=>showTaskSection('approvals')
+ }:!cardReadOnly&&detail?.editAccess.canDecide?{label:'Рассмотреть правку',run:()=>showTaskSection('edit-approval')}:undefined;
  let cardAction:{label:string;run:()=>void}|undefined;
- if(detail&&(!cardReadOnly||cardCanDecide)){
-  if(cardCanDecide)cardAction={label:cardApprovalTurn?.clarification?'Ответить на уточнение':'Рассмотреть запрос',run:()=>showTaskSection('approvals')};
-  else if(detail.editAccess.canDecide)cardAction={label:'Рассмотреть правку',run:()=>showTaskSection('edit-approval')};
-  else if(cardBlockedByAcceptance)cardAction={label:'Ознакомиться',run:()=>showTaskSection('plan')};
-  else if(cardCanReview)cardAction={label:'Принять результат',run:()=>beginCompletion(detail.task,'accept')};
+ if(detail&&!cardReadOnly){
+  if(cardCanReview){
+   if(cardPage!=='decisions')cardAction={label:'Принять результат',run:()=>beginCompletion(detail.task,'accept')};
+  }else if(cardBlockedByAcceptance&&cardHasPlan)cardAction={label:'Ознакомиться',run:()=>showTaskSection('plan')};
   else if(cardCanComplete)cardAction={label:'Завершить задачу',run:()=>beginCompletion(detail.task,'complete')};
   else if(cardCanSubmit)cardAction={label:latestSubmission?.state==='returned'||resultFromApproval?.state==='returned'?'Сдать доработку':'Сдать результат',run:()=>beginCompletion(detail.task,'submit')};
  }
- const showCardAction=!!cardAction&&!(cardPage==='decisions'&&(cardCanDecide||detail?.editAccess.canDecide||cardCanReview));
  const title=page==='guide'?'Гайд':page==='notifications'?'Уведомления':nav.find(n=>n.id===page)?.label;
  const canEditLabels=!!data.user.root_access&&!viewingEmployee;
  const labelText=(key:WorkspaceLabelKey,fallback:string)=>workspaceLabels[key]??fallback;
@@ -961,6 +963,14 @@ export function App(){
       {detail.task.critical&&<Badge state="overdue">Критичная</Badge>}
      </div>
     </div>
+    {(cardAction||cardDecisionAction||cardCanMove)&&<div className="task-card-actions" role="group" aria-label="Действия по задаче">
+     {cardAction&&<button type="button" className="button primary" disabled={busy} onClick={cardAction.run}>{cardAction.label}</button>}
+     {cardCanReview&&cardAction&&<button type="button" className="button secondary" disabled={busy} onClick={()=>showTaskSection('result-review')}>Вернуть с замечаниями</button>}
+     {cardCanMove&&<button type="button" className={'button '+(cardAction?'secondary':'primary')} disabled={busy}
+      onClick={()=>{setError('');setRequestType('deadline');}}><CalendarDays size={17}/>Перенести срок</button>}
+     {cardDecisionAction&&<button type="button" className={'button '+(cardAction||cardCanMove?'secondary':'primary')} disabled={busy}
+      onClick={cardDecisionAction.run}>{cardDecisionAction.label}</button>}
+    </div>}
     <nav className="task-card-tabs" aria-label="Разделы карточки">
      {[
       {id:'info',label:'Задача'},
@@ -1160,12 +1170,6 @@ export function App(){
      <TaskDiscussion key={selected} id={selected} comments={detail.comments} users={data.users} focus={discussionFocus}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<form className="comment-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form),body=String(f.get('body')),approvalId=String(f.get('approvalId')||'')||undefined;if(await act(`/tasks/${selected}/comments`,{body,approvalId}))form.reset();}}>{detail.approvals.some(a=>!a.canceled_at)&&<label>К чему относится сообщение<select name="approvalId"><option value="">К задаче в целом</option>{detail.approvals.filter(a=>!a.canceled_at).map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}</select></label>}<label>Комментарий<textarea name="body" required maxLength={4000} placeholder="Добавьте уточнение или результат работы…"/></label><button className="button primary" disabled={busy}><Send size={15}/>Отправить</button></form>}
     </section></Activity>
     </div>
-    {(showCardAction||cardCanMove)&&<div className="task-card-actions" aria-label="Действия по задаче">
-     {showCardAction&&cardAction&&<button type="button" className="button primary" disabled={busy} onClick={cardAction.run}>{cardAction.label}</button>}
-     {cardCanReview&&showCardAction&&<button type="button" className="button secondary" disabled={busy} onClick={()=>showTaskSection('result-review')}>Вернуть с замечаниями</button>}
-     {cardCanMove&&<button type="button" className={'button '+(cardAction?'secondary':'primary')} disabled={busy}
-      onClick={()=>setRequestType('deadline')}><CalendarDays size={17}/>Перенести срок</button>}
-    </div>}
     </>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
   {requestType&&detail&&<RequestModal type={requestType} task={detail.task} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');}}}/>}
   {boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} min={data.rules.responseMinLength} busy={busy}
@@ -1184,7 +1188,8 @@ export function App(){
    }} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
   {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
-   withdrawsDeadline={data.approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
+   withdrawsDeadline={(detail?.task.id===completingTask.id?detail.approvals:data.approvals)
+    .some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
    close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds)=>completionMode==='accept'&&completionApproval?
     act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
     act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,expectedVersion:completingTask.version},'POST',completionMode==='submit'||additionalReviewerIds.length?'Результат передан на приёмку':completionMode==='accept'?'Результат принят':'Задача завершена')}/>}

@@ -147,8 +147,8 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .task-card .task-card-discussion .comment-form textarea { min-height:58px; margin-top:4px; }
 .task-card .task-card-discussion .comment-form select { display:block; margin-top:4px; max-width:100%; }
 .task-card-actions {
- display:flex; align-items:center; flex-wrap:wrap; gap:8px; flex:none; z-index:1;
- padding:10px 26px; border-top:1px solid var(--line); background:var(--theme-surface);
+ display:flex; align-items:center; flex-wrap:wrap; gap:8px; flex:none;
+ padding:0 26px 10px;
 }
 .task-card-actions .button,.task-card-decisions .button,.card-disclosure-content .button,.task-card .personal-task-plan .button { min-height:42px; }
 .task-card-actions .button { min-width:128px; justify-content:center; font-size:14px; font-weight:650; }
@@ -304,9 +304,8 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
  .task-card-tabs { gap:8px; }
  .task-card-tabs button { font-size:13px; }
  .task-card-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; }
- .task-card-actions { padding-bottom:max(10px,env(safe-area-inset-bottom)); }
  .task-card-actions .button { flex:1; min-width:min(100%,130px); }
- .app:has(.task-card-actions,.task-editor-actions) .toast {
+ .app:has(.task-editor-actions) .toast {
   bottom:max(86px,calc(env(safe-area-inset-bottom) + 71px));
   pointer-events:none;
  }
