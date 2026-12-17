@@ -1,5 +1,5 @@
 import type {Approval,ApprovalScope,Bootstrap,Step,Task,User} from './types.js';
-import {priceBand} from './pricing.js';
+import {isLowBudgetApproval} from './pricing.js';
 import {isWorkingUser} from './work-user.js';
 import {approvalLetter,taskApprovalPolicy} from './approval-policy.js';
 export type ActionItem={key:string;kind:'answer'|'decision'|'review'|'rework'|'clarification'|'edit_permission'|'delegation_clarification';taskId:string;title:string;label:string;ownerId:string;since:string|null;due:string|null;mine:boolean;targetId:string};
@@ -49,17 +49,17 @@ export function canAcceptCurrentResult(user:User,task:Task,approval?:Approval){
   !turn.clarification&&isWorkingUser(user,turn.userId);
 }
 export function canSetApprovedDeadline(userId:string,a:Approval,task:Task|undefined,policy:{
- deadlineApproverId?:string|null;creatorApproverId?:string|null;
+ deadlineApproverId?:string|null;creatorApproverId?:string|null;lowBudgetApprovalLimit?:number;
 }){
  if(a.type!=='deadline'||a.route[a.current_step]?.userId!==userId)return false;
  const assigned=a.route[a.current_step].substituteFor??userId;
  const finalRegularStep=a.route.slice(a.current_step+1).every(step=>step.label===additionalReviewerLabel);
  if(assigned===policy.deadlineApproverId&&finalRegularStep||a.route[a.current_step]?.requiredByPolicy==='sales')return true;
  return a.branch_review_user_id===assigned&&finalRegularStep||
-  !!task&&task.creator_id===assigned&&priceBand(task)==='low';
+  !!task&&task.creator_id===assigned&&isLowBudgetApproval(task,policy.lowBudgetApprovalLimit);
 }
-export function canForwardDeadlineToBranch(userId:string,a:Approval,task:Task|undefined){
- return !!task&&!approvalLetter(task)&&!task.important&&priceBand(task)==='low'&&a.type==='deadline'&&activeTaskApproval(task,a)&&
+export function canForwardDeadlineToBranch(userId:string,a:Approval,task:Task|undefined,lowBudgetApprovalLimit?:number){
+ return !!task&&!approvalLetter(task)&&!task.important&&isLowBudgetApproval(task,lowBudgetApprovalLimit)&&a.type==='deadline'&&activeTaskApproval(task,a)&&
   task.creator_id===userId&&a.requester_id!==userId&&a.route[a.current_step]?.userId===userId&&
   a.route.slice(a.current_step+1).every(step=>step.label===additionalReviewerLabel)&&!a.branch_review_user_id&&!a.task_change?.routeIssue&&
   (!a.clarification_requested_at||!!a.clarification_answered_at);

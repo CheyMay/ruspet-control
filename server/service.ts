@@ -1,3 +1,4 @@
+import {approvalReminderMinutes} from '../shared/task-defaults.js';
 import {compactTaskTitle} from '../shared/task-title.js';
 import {actingManager} from './org.js';
 import {buildTaskReviewerRoute,taskReviewerSettings} from './task-reviewers.js';
@@ -340,7 +341,7 @@ async function answerControlCore(user:User,id:string,input:{reason:string;progre
   await event(db,task.id,user.id,'explanation','Получено структурированное объяснение',{controlId:id,...input});await notify(db,task.id,task.creator_id,'Получен ответ по задаче #'+task.id+'. Причина, результат и план сохранены.', 'answer:'+id);
  });
 }
-async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline']):Promise<Step[]> {
+async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline'],lowBudgetApprovalLimit?:number):Promise<Step[]> {
  const users=(await db.query('SELECT * FROM users ORDER BY id')).rows as User[];
  const labels={branchManager:'Руководитель филиала',salesHead:'Руководитель продаж',director:'Директор',creator:'Постановщик'};
  const bindings=selectors.includes('branchManager')?await branchApprovalLeads(db):[];
@@ -353,22 +354,22 @@ async function routeFor(db:Db,task:Task,selectors:Rules['routes']['deadline']):P
  return route.filter((step,index)=>selectors[index]!=='salesHead'||
   !selectors.some((selector,position)=>selector==='branchManager'&&route[position].userId===step.userId));
 }
-export async function legacyDeadlineSteps(db:Db,task:Task,requester:string,selectors:Rules['routes']['deadline']):Promise<Step[]>{
+export async function legacyDeadlineSteps(db:Db,task:Task,requester:string,selectors:Rules['routes']['deadline'],lowBudgetApprovalLimit?:number):Promise<Step[]>{
  const hierarchy=await approvalHierarchy(db,true);
- const lowRoute=lowBudgetDeadlineRoute(task,requester);
- const creatorRoute=lowRoute!==undefined?lowRoute:hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester):undefined;
- const direct=creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester);
+ const lowRoute=lowBudgetDeadlineRoute(task,requester,lowBudgetApprovalLimit);
+ const creatorRoute=lowRoute!==undefined?lowRoute:hierarchy?.creator_first?await creatorFirstRoute(db,hierarchy,task,requester,undefined,lowBudgetApprovalLimit):undefined;
+ const direct=creatorRoute===null||creatorRoute===undefined&&!requiresDeadlineApproval(hierarchy,task,requester,lowBudgetApprovalLimit);
  if(direct)return [];
- const route=creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester):await routeFor(db,task,selectors));
+ const route=creatorRoute??(hierarchy?await hierarchyRoute(db,hierarchy,task,requester,lowBudgetApprovalLimit):await routeFor(db,task,selectors));
  assert(route.length>0,422,'Маршрут не настроен.');
  return route;
 }
 
-async function deadlineApprovalRoute(db:Db,task:Task,user:User,selectors:Rules['routes']['deadline'],selected:string[],preview=false){
+async function deadlineApprovalRoute(db:Db,task:Task,user:User,rules:Rules,selected:string[],preview=false){
  const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
  const [watched]=await withTaskApprovalWatches(db,[task]);
  const {letter,sales}=taskApprovalPolicy(watched);
- const base=await policyApprovalSteps(db,task,requester,()=>legacyDeadlineSteps(db,task,requester,selectors));
+ const base=await policyApprovalSteps(db,task,requester,()=>legacyDeadlineSteps(db,task,requester,rules.routes.deadline,rules.lowBudgetApprovalLimit));
  const reason=letter==='В'?'Код «В» отправляет запрос руководителю продаж.':letter==='П'?
   'Код «П» направляет запрос постановщику.'+(sales?' Важную задачу также согласует руководитель продаж.':''):
   sales?(task.important?'Важную задачу согласует руководитель продаж.':'Руководитель продаж взял задачу на контроль.'):letter==='З'?'По коду «З» исполнитель меняет срок сам.':
@@ -384,7 +385,7 @@ export async function previewDeadlineApproval(user:User,id:string,selected:strin
   assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   assert(task.status==='active'||task.status==='review',409,'Задача уже завершена.');
   assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.');
-  const {route,reason,candidates,remaining}=await deadlineApprovalRoute(db,task,user,(await config(db)).config.routes.deadline,
+  const {route,reason,candidates,remaining}=await deadlineApprovalRoute(db,task,user,(await config(db)).config,
    typeof selected==='string'?[selected]:selected,true);
   const people=route.length?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[route.map(step=>step.userId)])).rows:[];
   return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates,remaining};
@@ -422,7 +423,7 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   const planningIntent=input.type==='deadline'&&input.plannedDay?
    await capturePlanningIntent(db,user,task,input.plannedDay,input.proposedDeadline!):null;
   const selected=input.additionalReviewerIds??(input.additionalReviewerId?[input.additionalReviewerId]:[]);
-  const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config.routes.deadline,selected):null;
+  const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config,selected):null;
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
   const {route,additional}=deadlineRoute??await buildTaskReviewerRoute(db,task,user,await completionPolicySteps(db,task,requester),
    task.completion_reviewers??[],selected);
@@ -491,8 +492,9 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    const lead=await resolveBranchApprovalLead(db,task);
    assert(lead.id===a.branch_review_user_id,409,'Руководитель филиала изменился. Откройте актуальный маршрут.');
   }
+  const decisionRules=input.forwardToBranch||input.approvedDeadline!==undefined?(await config(db)).config:undefined;
   if(input.forwardToBranch){
-   assert(input.decision==='approve'&&canForwardDeadlineToBranch(approverId,a,task),403,'Передать низкобюджетный перенос руководителю филиала может постановщик на своём этапе.');
+   assert(input.decision==='approve'&&canForwardDeadlineToBranch(approverId,a,task,decisionRules?.lowBudgetApprovalLimit),403,'Передать низкобюджетный перенос руководителю филиала может постановщик на своём этапе.');
    const lead=await resolveBranchApprovalLead(db,task);
    assert(!isWorkingUser(user,lead.id)&&lead.id!==a.requester_id,422,'Руководитель филиала не может повторно согласовать свой запрос или собственный этап.');
    const previousRoute=a.route;
@@ -504,7 +506,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   }
   if(input.approvedDeadline!==undefined){
    assert(input.decision==='approve'&&canSetApprovedDeadline(approverId,a,task,{
-    deadlineApproverId:hierarchy?.sales_head_id,creatorApproverId:hierarchy?.creator_approver_id
+    deadlineApproverId:hierarchy?.sales_head_id,creatorApproverId:hierarchy?.creator_approver_id,lowBudgetApprovalLimit:decisionRules?.lowBudgetApprovalLimit
    }),403,'Для этого запроса итоговый крайний срок изменить нельзя.');
    assert(Date.parse(input.approvedDeadline)>Date.now(),400,'Итоговый крайний срок должен быть в будущем.');
   }
@@ -532,7 +534,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
   if(a.type==='completion'&&input.comment.trim()&&(input.decision==='approve'||input.decision==='reject'))
    await db.query("INSERT INTO comments(id,task_id,author_id,body,kind,approval_id) VALUES($1,$2,$3,$4,'review',$5)",[randomUUID(),task.id,user.id,input.comment,id]);
   if(input.decision==='later') {
-   const cfg=await config(db); await db.query("UPDATE approvals SET deferred_until=now()+($2 * interval '1 minute') WHERE id=$1",[id,input.remindMinutes||cfg.config.reminderMinutes]);
+   const cfg=await config(db); await db.query("UPDATE approvals SET deferred_until=now()+($2 * interval '1 minute') WHERE id=$1",[id,input.remindMinutes||approvalReminderMinutes(cfg.config)]);
    await event(db,task.id,user.id,'approval_later','Согласующий вернётся к решению позже',{approvalId:id,comment:input.comment}); return {state:'pending'};
   }
   if(input.decision==='reject') {

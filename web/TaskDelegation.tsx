@@ -13,8 +13,8 @@ const status:Record<Task['status'],string>={active:'В работе',review:'Ж�
 const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000).toISOString().slice(0,16):'';
 const newDraft=(deadline:string):Draft=>({key:crypto.randomUUID(),assigneeId:'',title:'',instruction:'',deadline,deadlineReason:'',proposedDay:''});
 
-export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false,openInitially=false,step,onCloseStep}:{
- readOnly?:boolean;waitingClarification?:boolean;openInitially?:boolean;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void;
+export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false,openInitially=false,deadlineTime,step,onCloseStep}:{
+ readOnly?:boolean;waitingClarification?:boolean;openInitially?:boolean;deadlineTime:string;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void;
  step?:TaskChecklistItem|null;onCloseStep?:()=>void;
 }){
  const limit=moscowInput(task.deadline);
@@ -40,10 +40,10 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
  useEffect(()=>{
   if(!step||step.id===stepId)return;
   setStepId(step.id);setMode('parts');setError('');
-  const deadline=step.dueDay?step.dueDay+'T18:00':limit;
+  const deadline=step.dueDay?step.dueDay+'T'+deadlineTime:limit;
   setParts([{...newDraft(limit),title:step.title,deadline:limit&&deadline>limit?limit:deadline}]);
   setShow(true);
- },[step,stepId,limit]);
+ },[step,stepId,limit,deadlineTime]);
  useEffect(()=>{
   if(!show||!available)return;
   let active=true;

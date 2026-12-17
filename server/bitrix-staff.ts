@@ -1,13 +1,17 @@
+import {isDeepStrictEqual} from 'node:util';
+import type {BitrixStaffReviewItem,BitrixStaffSyncSummary,BitrixWorkDepartment,BitrixWorkProfile} from '../shared/bitrix-staff.js';
 import {pool,transaction,type Db} from './db.js';
-import {assert} from './domain.js';
+import {AppError,assert} from './domain.js';
 import {fieldValue} from './bitrix-fields.js';
 import {excludedBitrixIds,missingBitrixStaff} from './bitrix-people.js';
 import {bitrixId} from './bitrix-sync.js';
 import {nameKey,namesMatch} from './staff-import.js';
 import {unassignedBranch} from '../shared/branches.js';
-import type {BitrixRequest} from './bitrix-rest.js';
+import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 
-type Person={id:string;name:string};
+type Person=BitrixWorkProfile;
+const workFields={WORK_POSITION:'position',WORK_COMPANY:'company',WORK_DEPARTMENT:'departmentTitle',WORK_CITY:'city',
+ EMAIL:'email',WORK_PHONE:'phone',UF_PHONE_INNER:'extension',WORK_PROFILE:'workProfile'} as const;
 type Profile={id:string;name:string;root_access:boolean;external_id:string|null};
 const pageSize=50;
 const sameName=(a:string,b:string)=>nameKey(a)===nameKey(b)||namesMatch(a,b);
@@ -19,7 +23,7 @@ async function readStaff(request:BitrixRequest){
  for(let page=0;page<200;page++){
   const rows=await request<Record<string,unknown>[]>('user.get',{
    SORT:'ID',ORDER:'ASC',FILTER:{'>ID':cursor,ACTIVE:'Y'},
-   select:['ID','NAME','LAST_NAME','SECOND_NAME','ACTIVE','UF_DEPARTMENT','USER_TYPE'],start:-1
+   select:['ID','NAME','LAST_NAME','SECOND_NAME','ACTIVE','UF_DEPARTMENT','USER_TYPE',...Object.keys(workFields)],start:-1
   });
   assert(Array.isArray(rows)&&rows.length<=pageSize,502,'Битрикс24 не вернул страницу сотрудников.');
   for(const row of rows){
@@ -29,9 +33,15 @@ async function readStaff(request:BitrixRequest){
    cursor=id;
    const active=fieldValue(row,'ACTIVE'),type=fieldValue(row,'USER_TYPE'),departments=fieldValue(row,'UF_DEPARTMENT');
    const name=['LAST_NAME','NAME','SECOND_NAME'].map(key=>text(fieldValue(row,key))).filter(Boolean).join(' ');
-   if((active===true||active==='Y')&&(type==null||type===''||type==='employee')&&
-    Array.isArray(departments)&&departments.some(bitrixId)&&name&&name.length<=200){
-    people.push({id,name});
+   const departmentIds=Array.isArray(departments)?[...new Set(departments.map(bitrixId).filter((value):value is string=>!!value))]:[];
+   const employee=type==='employee'||(type==null||type==='')&&departmentIds.length>0;
+   if((active===true||active==='Y')&&employee&&name&&name.length<=200){
+    const profile:Person={id,name,departments:departmentIds.map(id=>({id}))};
+    for(const [field,key] of Object.entries(workFields)){
+     const value=fieldValue(row,field);
+     if(typeof value==='string'||key==='extension'&&typeof value==='number')profile[key]=text(String(value)).slice(0,key==='workProfile'?500:200);
+    }
+    people.push(profile);
    }else skipped++;
   }
   if(rows.length<pageSize)return {people,skipped};
@@ -39,12 +49,59 @@ async function readStaff(request:BitrixRequest){
  assert(false,502,'Список сотрудников Битрикс24 не дочитан до конца.');
 }
 
-async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,apply:boolean){
+async function readDepartments(request:BitrixRequest,people:Person[]){
+ if(!people.length)return true;
+ const departments=new Map<string,BitrixWorkDepartment>();
+ const cursors=new Set<number>([0]);
+ let start=0;
+ try{
+  for(let page=0;page<100;page++){
+   let next:number|null|undefined;
+   const rows=await request<Record<string,unknown>[]>('department.get',{SORT:'ID',ORDER:'ASC',START:start},meta=>{next=meta.next==null?null:Number(meta.next);});
+   assert(Array.isArray(rows)&&rows.length<=pageSize,502,'Битрикс24 не вернул страницу подразделений.');
+   for(const row of rows){
+    const id=bitrixId(fieldValue(row,'ID')),name=text(fieldValue(row,'NAME')).slice(0,200);
+    assert(id&&name&&!departments.has(id),502,'Битрикс24 вернул повтор или неполное подразделение.');
+    const parentId=bitrixId(fieldValue(row,'PARENT')),headId=bitrixId(fieldValue(row,'UF_HEAD'));
+    departments.set(id,{id,name,...(parentId?{parentId}:{}),...(headId?{headId}:{})});
+   }
+   if(next==null&&rows.length<pageSize){
+    for(const person of people)person.departments=person.departments.map(item=>departments.get(item.id)??item);
+    return people.every(person=>person.departments.every(department=>!!department.name));
+   }
+   start=next??start+pageSize;
+   assert(Number.isSafeInteger(start)&&start>0&&!cursors.has(start)&&rows.length,502,'Битрикс24 повторил страницу подразделений.');
+   cursors.add(start);
+  }
+  assert(false,502,'Список подразделений Битрикс24 не дочитан до конца.');
+ }catch(error){
+  if(!(error instanceof AppError||error instanceof BitrixError))throw error;
+  return false;
+ }
+}
+
+async function saveProfile(db:Db,portal:string,userId:string,person:Person){
+ const {rows:[previous]}=await db.query<{profile:Person;portal:string}>('SELECT profile,portal FROM bitrix_work_profiles WHERE external_id=$1',[person.id]);
+ assert(!previous||previous.portal===portal,409,'Профиль сотрудника уже связан с другим порталом.');
+ const priorDepartments=new Map(previous?.profile.departments.map(department=>[department.id,department])??[]);
+ const profile={...previous?.profile,...person,departments:person.departments.map(department=>
+  department.name?department:priorDepartments.get(department.id)??department)};
+ await db.query(`INSERT INTO bitrix_work_profiles(external_id,portal,user_id,profile) VALUES($1,$2,$3,$4)
+  ON CONFLICT(external_id) DO UPDATE SET profile=excluded.profile,user_id=excluded.user_id,synced_at=now()`,
+  [person.id,portal,userId,profile]);
+ const result=await db.query(`UPDATE users SET name=$2,position=coalesce($3,position),version=version+1
+  WHERE id=$1 AND NOT root_access AND (name IS DISTINCT FROM $2 OR position IS DISTINCT FROM coalesce($3,position))`,
+  [userId,person.name,person.position===undefined?null:person.position]);
+ return !!result.rowCount||!isDeepStrictEqual(previous?.profile,profile);
+}
+
+async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,apply:boolean,departmentsRead:boolean){
  const excluded=await excludedBitrixIds(undefined,db);
  const eligible=people.filter(person=>!excluded.has(person.id));
  const {rows:profiles}=await db.query<Profile>(`SELECT u.id,u.name,u.root_access,b.external_id::text
   FROM users u LEFT JOIN bitrix_user_links b ON b.user_id=u.id`);
- const linked=new Set(profiles.flatMap(profile=>profile.external_id&&!excluded.has(profile.external_id)?[profile.external_id]:[]));
+ const linkedProfiles=new Map(profiles.flatMap(profile=>profile.external_id&&!excluded.has(profile.external_id)?[[profile.external_id,profile] as const]:[]));
+ const linked=new Set(linkedProfiles.keys());
  const profilesById=new Map(profiles.map(profile=>[profile.id,profile]));
  const {rows:directory}=await db.query<{bitrix_id:string;user_id:string}>(`SELECT DISTINCT bitrix_id,user_id FROM staff_directory
   WHERE enabled AND user_id IS NOT NULL AND bitrix_id IS NOT NULL`);
@@ -55,11 +112,16 @@ async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,a
   if(profile)directProfiles.set(row.bitrix_id,[...(directProfiles.get(row.bitrix_id)??[]),profile]);
   directoryIdsByProfile.set(row.user_id,[...(directoryIdsByProfile.get(row.user_id)??[]),row.bitrix_id]);
  }
- const summary={existing:0,created:0,linkedExisting:0,needsReview:0,skipped,requeued:0,excluded:people.length-eligible.length};
- const review:{id:string;name:string;reason:string}[]=[];
+ const summary:BitrixStaffSyncSummary={existing:0,created:0,linkedExisting:0,updated:0,needsReview:0,skipped,requeued:0,excluded:people.length-eligible.length,departmentsRead};
+ const review:BitrixStaffReviewItem[]=[];
  const added:{id:string;userId:string;name:string}[]=[];
  for(const person of eligible){
-  if(linked.has(person.id)){summary.existing++;continue;}
+  const local=linkedProfiles.get(person.id);
+  if(local){
+   summary.existing++;
+   if(apply&&await saveProfile(db,portal,local.id,person))summary.updated++;
+   continue;
+  }
   const matches=directProfiles.get(person.id)??[];
   const [candidate]=matches;
   const confirmed=matches.length===1&&directoryIdsByProfile.get(candidate.id)?.length===1&&
@@ -76,9 +138,10 @@ async function syncProfiles(db:Db,portal:string,people:Person[],skipped:number,a
   }
   const userId=confirmed?.id??newId;
   if(apply){
-   if(!confirmed)await db.query("INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,'employee',$3,'Сотрудник Битрикс24')",
-    [userId,person.name,unassignedBranch]);
+   if(!confirmed)await db.query("INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,'employee',$3,$4)",
+    [userId,person.name,unassignedBranch,person.position||'Сотрудник Битрикс24']);
    await db.query('INSERT INTO bitrix_user_links(user_id,external_id) VALUES($1,$2)',[userId,person.id]);
+   await saveProfile(db,portal,userId,person);
   }
   if(confirmed){
    confirmed.external_id=person.id;
@@ -101,9 +164,11 @@ export async function syncBitrixStaff(request:BitrixRequest,apply=false){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal,409,'Для сверки сотрудников нужен входящий вебхук Битрикс24.');
  const {people,skipped}=await readStaff(request);
- if(!apply)return syncProfiles(pool,portal,people,skipped,false);
+ const excluded=await excludedBitrixIds();
+ const departmentsRead=await readDepartments(request,people.filter(person=>!excluded.has(person.id)));
+ if(!apply)return syncProfiles(pool,portal,people,skipped,false,departmentsRead);
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431008)');
-  return syncProfiles(db,portal,people,skipped,true);
+  return syncProfiles(db,portal,people,skipped,true,departmentsRead);
  });
 }

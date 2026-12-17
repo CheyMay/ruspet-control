@@ -1,5 +1,5 @@
 import {Check,ChevronDown,X} from 'lucide-react';
-import {useEffect,useId,useRef,useState,type KeyboardEvent} from 'react';
+import {useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent} from 'react';
 import type {User} from '../shared/types.js';
 
 type Option={value:string;label:string;hint?:string;members?:string[]};
@@ -23,6 +23,7 @@ export function SearchFilter(props:SearchFilterProps){
  const {label,caption,options,empty,placeholder='Начните вводить',disabled=false}=props;
  const id=useId();
  const input=useRef<HTMLInputElement>(null),list=useRef<HTMLUListElement>(null),activeOption=useRef<HTMLLIElement>(null);
+ const control=useRef<HTMLDivElement>(null),menu=useRef<HTMLDivElement>(null);
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[highlight,setHighlight]=useState(-1);
  const expanded=open&&!disabled;
  const choices=empty?[empty,...options]:options;
@@ -32,6 +33,43 @@ export function SearchFilter(props:SearchFilterProps){
  const isSelected=(option:Option)=>option.value===empty?.value?!selected.size:option.members?option.members.every(member=>selected.has(member)):selected.has(option.value);
  const matches=choices.filter(option=>matchesFilter(option.label+' '+(option.hint??''),query));
  const active=matches.length?Math.min(highlight,matches.length-1):-1;
+
+ useLayoutEffect(()=>{
+  const popup=menu.current,anchor=control.current;
+  if(!expanded||!popup?.showPopover||!anchor)return;
+  popup.showPopover();
+  function place(){
+   if(!popup||!anchor)return;
+   const rect=anchor.getBoundingClientRect(),viewport=window.visualViewport;
+   const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0;
+   const width=viewport?.width??window.innerWidth,height=viewport?.height??window.innerHeight;
+   if(rect.bottom<top||rect.top>top+height){setOpen(false);return;}
+   const popupWidth=Math.min(rect.width,width-16);
+   const below=top+height-rect.bottom-12,above=rect.top-top-12;
+   const contentHeight=Math.min(244,list.current?.scrollHeight||popup.scrollHeight);
+   const down=below>=contentHeight||below>=above;
+   popup.style.setProperty('--search-filter-list-height',Math.max(32,Math.min(242,(down?below:above)-2))+'px');
+   popup.style.width=popupWidth+'px';
+   popup.style.left=Math.max(left+8,Math.min(rect.left,left+width-popupWidth-8))+'px';
+   popup.style.top=Math.max(top+8,Math.min(down?rect.bottom+5:rect.top-popup.offsetHeight-5,top+height-popup.offsetHeight-8))+'px';
+  }
+  place();
+  const observer=new ResizeObserver(place);
+  observer.observe(anchor);
+  observer.observe(popup);
+  window.addEventListener('scroll',place,true);
+  window.addEventListener('resize',place);
+  window.visualViewport?.addEventListener('resize',place);
+  window.visualViewport?.addEventListener('scroll',place);
+  return()=>{
+   observer.disconnect();
+   if(popup.isConnected)popup.hidePopover();
+   window.removeEventListener('scroll',place,true);
+   window.removeEventListener('resize',place);
+   window.visualViewport?.removeEventListener('resize',place);
+   window.visualViewport?.removeEventListener('scroll',place);
+  };
+ },[expanded,matches.length]);
 
  useEffect(()=>{
   const area=list.current,row=activeOption.current;
@@ -83,7 +121,7 @@ export function SearchFilter(props:SearchFilterProps){
 
  return <div className="search-filter" data-open={expanded||undefined} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))close();}}>
   {caption&&<label className="search-filter-caption" htmlFor={id}>{caption}</label>}
-  <div className="search-filter-control">
+  <div className="search-filter-control" ref={control}>
    <input ref={input} id={id} type="text" role="combobox" aria-label={label} aria-expanded={expanded}
     aria-controls={expanded?id+'-list':undefined} aria-activedescendant={expanded&&active>=0?id+'-option-'+active:undefined}
     aria-autocomplete="list" autoComplete="off" spellCheck={false} disabled={disabled}
@@ -99,7 +137,7 @@ export function SearchFilter(props:SearchFilterProps){
     aria-label={'Открыть варианты «'+label+'»'} onMouseDown={event=>event.preventDefault()}
     onClick={()=>{if(expanded){close();return;}input.current?.focus({preventScroll:true});reveal();}}><ChevronDown size={16}/></button>
   </div>
-  {expanded&&<div className="search-filter-menu">
+  {expanded&&<div className="search-filter-menu" ref={menu} popover="manual">
    <ul id={id+'-list'} ref={list} role="listbox" aria-label={label} aria-multiselectable={props.values!==undefined||undefined}>
     {matches.map((option,index)=><li ref={active===index?activeOption:undefined} key={option.value} id={id+'-option-'+index}
      role="option" aria-selected={isSelected(option)} className={`${active===index?'highlighted':''}${props.values!==undefined&&option.value!==empty?.value?' search-filter-multi-option':''}`}

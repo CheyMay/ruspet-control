@@ -2,12 +2,12 @@ import {pool,transaction,type Db} from './db.js';
 import {assert,canSee} from './domain.js';
 import {branchCovers,canApproveBranch,unassignedBranch} from '../shared/branches.js';
 import {lockDelegationChain} from './delegation-lock.js';
-import {event,notify} from './service.js';
+import {config,event,notify} from './service.js';
 import {taskCode} from '../shared/queues.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {staffWorkIds} from './staff-rollout.js';
 import {isSelfTask} from '../shared/actions.js';
-import {priceBand} from '../shared/pricing.js';
+import {isLowBudgetApproval} from '../shared/pricing.js';
 import {isSalesManager} from '../shared/personal-calendar.js';
 import {branchApprovalLeads,resolveBranchApprovalLead,lowBudgetDeadlineRoute,withBranchReview} from './branch-approvals.js';
 import type {Approval,ApprovalScope,Step,Task,User} from '../shared/types.js';
@@ -23,9 +23,9 @@ export const approvalScope=(hierarchy:Hierarchy|null):ApprovalScope|null=>hierar
  hierarchy.direct_assignee_ids||hierarchy.creator_approver_id||hierarchy.only_self_direct)?
  {assigneeIds:hierarchy.direct_assignee_ids??[],approverId:hierarchy.sales_head_id,creatorApproverId:hierarchy.creator_approver_id,
   legacyRouting:!hierarchy.direct_assignee_ids,onlySelfDirect:hierarchy.only_self_direct}:null;
-export function requiresDeadlineApproval(hierarchy:Hierarchy|null,task:Task,requesterId:string){
+export function requiresDeadlineApproval(hierarchy:Hierarchy|null,task:Task,requesterId:string,lowBudgetApprovalLimit?:number){
  if(hierarchy?.only_self_direct)return !(isSelfTask(task)&&requesterId===task.creator_id);
- return !!(hierarchy&&configuredApprovalRoute(hierarchy,task,requesterId))||inControlScope(hierarchy,task.assignee_id);
+ return !!(hierarchy&&configuredApprovalRoute(hierarchy,task,requesterId,lowBudgetApprovalLimit))||inControlScope(hierarchy,task.assignee_id);
 }
 export const codeRequiresReview=(task:Task)=>taskCode(task.title).code.replace(/[*#]$/u,'').includes('В');
 async function hasWatch(db:Db,taskId:string,directorId:string){
@@ -115,8 +115,8 @@ async function clearOutOfScopeControls(db:Db){
  await db.query("UPDATE findings f SET status='resolved' FROM tasks t WHERE t.id=f.task_id AND f.status='open' AND NOT(t.assignee_id=ANY($1))",[scope]);
 }
 
-export function configuredApprovalRoute(hierarchy:Hierarchy,task:Task,requesterId:string):Step[]|null{
- const low=lowBudgetDeadlineRoute(task,requesterId);if(low!==undefined)return low;
+export function configuredApprovalRoute(hierarchy:Hierarchy,task:Task,requesterId:string,lowBudgetApprovalLimit?:number):Step[]|null{
+ const low=lowBudgetDeadlineRoute(task,requesterId,lowBudgetApprovalLimit);if(low!==undefined)return low;
  const self=isSelfTask(task);
  if(hierarchy.only_self_direct&&self&&requesterId===task.creator_id)return null;
  const creatorRule=task.creator_id===hierarchy.creator_approver_id;
@@ -126,14 +126,14 @@ export function configuredApprovalRoute(hierarchy:Hierarchy,task:Task,requesterI
  const eligible=(id:string)=>id!==requesterId;
  const creatorStep={userId:task.creator_id,label:'Постановщик'};
  const route=creatorRule&&eligible(task.creator_id)?[creatorStep]:[];
- const needsHead=!route.length||forceHead||priceBand(task)!=='low';
+ const needsHead=!route.length||forceHead||!isLowBudgetApproval(task,lowBudgetApprovalLimit);
  if(needsHead&&eligible(head))route.push(...directRoute(head));
  if(!route.length&&eligible(task.creator_id))route.push(creatorStep);
  return route;
 }
 
-export async function creatorFirstRoute(db:Db,hierarchy:Hierarchy,task:Task,requesterId:string,branchReviewer?:string|null):Promise<Step[]|null>{
- const low=lowBudgetDeadlineRoute(task,requesterId);
+export async function creatorFirstRoute(db:Db,hierarchy:Hierarchy,task:Task,requesterId:string,branchReviewer?:string|null,lowBudgetApprovalLimit?:number):Promise<Step[]|null>{
+ const low=lowBudgetDeadlineRoute(task,requesterId,lowBudgetApprovalLimit);
  if(low!==undefined)return (await withBranchReview(db,task,requesterId,low,branchReviewer))??null;
  const head=hierarchy.sales_head_id;
  if(isSelfTask(task)&&requesterId===task.creator_id)
@@ -154,12 +154,13 @@ async function alignPolicyRequests(db:Db,actorId:string,hierarchy:Hierarchy,task
    AND ($4::text IS NULL OR a.task_id=$4)
    AND (CASE WHEN $5 THEN a.current_step=0 ELSE $1 OR t.creator_id=$2 OR t.assignee_id=ANY($3) END)
   ORDER BY a.id FOR UPDATE OF a`,[hierarchy.only_self_direct,hierarchy.creator_approver_id,hierarchy.extra_deadline_assignee_ids,taskId??null,hierarchy.creator_first]);
+ const {lowBudgetApprovalLimit}=(await config(db)).config;
  for(const approval of rows){
   const policy=taskApprovalPolicy(approval.task);
   if(policy.letter||policy.sales)continue;
-  const calculated=hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,approval.task,approval.requester_id,approval.branch_review_user_id):
-   await withBranchReview(db,approval.task,approval.requester_id,configuredApprovalRoute(hierarchy,approval.task,approval.requester_id),approval.branch_review_user_id);
-  const legacy=calculated??(priceBand(approval.task)==='low'?[]:null);
+  const calculated=hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,approval.task,approval.requester_id,approval.branch_review_user_id,lowBudgetApprovalLimit):
+   await withBranchReview(db,approval.task,approval.requester_id,configuredApprovalRoute(hierarchy,approval.task,approval.requester_id,lowBudgetApprovalLimit),approval.branch_review_user_id);
+  const legacy=calculated??(isLowBudgetApproval(approval.task,lowBudgetApprovalLimit)?[]:null);
   const route=legacy&&await (await import('./approval-policy.js')).policyApprovalSteps(db,approval.task,approval.requester_id,async()=>legacy);
   if(!route||route.length===approval.route.length&&route.every((step,i)=>step.userId===approval.route[i].userId))continue;
   const sameApprover=hierarchy.creator_first&&!!route[0]&&route[0].userId===approval.route[approval.current_step]?.userId;
@@ -189,14 +190,14 @@ export async function applyCreatorFirstToPending(actor:User){
  });
 }
 
-export async function hierarchyRoute(db:Db,hierarchy:Hierarchy,task:Task,requesterId:string){
- const low=lowBudgetDeadlineRoute(task,requesterId);if(low!==undefined)return low??[];
- if(hierarchy.creator_first)return await creatorFirstRoute(db,hierarchy,task,requesterId)??[];
+export async function hierarchyRoute(db:Db,hierarchy:Hierarchy,task:Task,requesterId:string,lowBudgetApprovalLimit?:number){
+ const low=lowBudgetDeadlineRoute(task,requesterId,lowBudgetApprovalLimit);if(low!==undefined)return low??[];
+ if(hierarchy.creator_first)return await creatorFirstRoute(db,hierarchy,task,requesterId,undefined,lowBudgetApprovalLimit)??[];
  const people=(await db.query<User>(`SELECT * FROM users WHERE NOT root_access
   AND (role IN ('branch_manager','admin') OR id=$1 OR id=$2)`,[hierarchy.sales_head_id,task.creator_id])).rows;
  const head=people.find(person=>person.id===hierarchy.sales_head_id);
  assert(head&&(head.role==='director'||head.role==='sales_head'),422,'Назначьте руководителя продаж для согласования.');
- const special=configuredApprovalRoute(hierarchy,task,requesterId);
+ const special=configuredApprovalRoute(hierarchy,task,requesterId,lowBudgetApprovalLimit);
  if(special){
   assert(special.length,422,'Запрос должен отправить другой участник. Согласовать собственный запрос нельзя.');
   return special;

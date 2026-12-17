@@ -16,10 +16,14 @@ export async function operationsStatus(){
  const done=(await pool.query("SELECT job_key FROM job_runs WHERE state='done' AND job_key=ANY($1)",[['reports-v5:morning:'+businessDay(new Date()),'reports-v5:evening:'+businessDay(new Date())]])).rows;
  return {config,runs,heartbeat,alive:!!heartbeat&&Date.now()-Date.parse(heartbeat)<90000,next:nextRuns(config,new Date(),new Set(done.map(r=>r.job_key.replace('reports-v5:',''))))};
 }
-export async function saveAutomation(user:User,input:{enabled:boolean;morning:string;evening:string}){
+export async function saveAutomation(user:User,input:{enabled:boolean;morning:string;evening:string;plan_review_lead_minutes?:number}){
  assert(user.role==='admin',403,'Расписание меняет администратор.');
  assert(input.morning<input.evening,400,'Вечернее время должно быть позже утреннего.');
- await transaction(async db=>{await db.query('UPDATE automation_config SET enabled=$1,morning=$2,evening=$3 WHERE id=1',[input.enabled,input.morning,input.evening]);await event(db,null,user.id,'schedule_changed','Изменено расписание автоматизации',input);});
+ await transaction(async db=>{
+  await db.query('UPDATE automation_config SET enabled=$1,morning=$2,evening=$3,plan_review_lead_minutes=coalesce($4,plan_review_lead_minutes) WHERE id=1',
+   [input.enabled,input.morning,input.evening,input.plan_review_lead_minutes??null]);
+  await event(db,null,user.id,'schedule_changed','Изменено расписание автоматизации',input);
+ });
 }
 export async function tick(now=new Date()){
  const lock=await pool.connect();let acquired=false;try{
@@ -35,7 +39,7 @@ export async function tick(now=new Date()){
   const batch=async(kinds:string[],slot:string)=>{const ids:string[]=[];for(const kind of kinds)ids.push((await makeReport(actor,kind,slot,now)).id);return ids;};
   const jobs:{key:string;run:()=>Promise<string[]>}[]=[];
   const eveningAt=Date.parse(day+'T'+String(cfg.evening).slice(0,5)+':00+03:00');
-  if(workday&&+now>=eveningAt-1800000&&+now<eveningAt)
+  if(workday&&hhmm>=cfg.morning&&+now>=eveningAt-cfg.plan_review_lead_minutes*60000&&+now<eveningAt)
    jobs.push({key:'plan-review:'+day,run:async()=>{await notifyEveningPlan(now);return [];}});
   if(workday&&hhmm>='09:00'&&hhmm<'12:00'&&hhmm<cfg.evening)jobs.push({
    key:`owner-pet:staff-morning:${day}`,run:async()=>{

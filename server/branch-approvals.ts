@@ -1,7 +1,7 @@
 import {assert,canSee} from './domain.js';
 import {transaction,type Db} from './db.js';
 import {branchApprovalLead,branchCovers,type BranchApprovalLead} from '../shared/branches.js';
-import {priceBand} from '../shared/pricing.js';
+import {isLowBudgetApproval} from '../shared/pricing.js';
 import type {Step,Task,User} from '../shared/types.js';
 import {randomUUID} from 'node:crypto';
 
@@ -9,7 +9,7 @@ export async function branchApprovalLeads(db:Db):Promise<BranchApprovalLead[]>{
  return (await db.query<BranchApprovalLead>('SELECT branch_id AS "branchId",user_id AS "userId" FROM approval_branch_leads ORDER BY branch_id')).rows;
 }
 export async function resolveBranchApprovalLead(db:Db,task:Task){
- const people=(await db.query<User>('SELECT * FROM users')).rows;
+ const people=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id)')).rows;
  const lead=branchApprovalLead(task.branch_id,people,await branchApprovalLeads(db));
  assert(lead&&canSee(lead,task),422,'Для филиала «'+task.branch_id+'» не назначен однозначный руководитель с доступом к задаче. Проверьте назначения в настройках согласований.');
  return lead;
@@ -19,7 +19,8 @@ export async function saveBranchApprovalLeads(actor:User,items:BranchApprovalLea
  assert(new Set(items.map(item=>item.branchId)).size===items.length,400,'Филиалы не должны повторяться.');
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431036)');
-  const users=(await db.query<User>('SELECT * FROM users WHERE id=ANY($1)',[items.flatMap(item=>item.userId?[item.userId]:[])])).rows;
+  const users=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE u.id=ANY($1)',
+   [items.flatMap(item=>item.userId?[item.userId]:[])])).rows;
   for(const item of items){
    const person=users.find(user=>user.id===item.userId);
    assert(!item.userId||person&&!person.root_access&&['admin','director','sales_head','branch_manager'].includes(person.role)&&
@@ -46,8 +47,8 @@ export async function saveBranchApprovalLeads(actor:User,items:BranchApprovalLea
   return branchApprovalLeads(db);
  });
 }
-export function lowBudgetDeadlineRoute(task:Task,requesterId:string):Step[]|null|undefined{
- if(priceBand(task)!=='low')return undefined;
+export function lowBudgetDeadlineRoute(task:Task,requesterId:string,lowBudgetApprovalLimit?:number):Step[]|null|undefined{
+ if(!isLowBudgetApproval(task,lowBudgetApprovalLimit))return undefined;
  return task.creator_id===requesterId?null:[{userId:task.creator_id,label:'Постановщик'}];
 }
 export async function withBranchReview(db:Db,task:Task,requesterId:string,route:Step[]|null|undefined,branchReviewer?:string|null){

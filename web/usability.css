@@ -17,6 +17,10 @@ main select:disabled { opacity:.6; }
 .staff-unlinked-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 0; }
 .staff-control-toggle { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
 .staff-control-toggle input { margin:0; }
+.bitrix-staff-review { margin:8px 0; padding:0; list-style:none; }
+.bitrix-staff-review li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px 12px; padding:8px 0; border-top:1px solid var(--theme-border); }
+.bitrix-staff-review small { display:block; margin-top:3px; color:var(--theme-text-secondary); }
+.work-design-form .staff-control-toggle { white-space:normal; }
 .workspace-main { min-inline-size:0; }
 .table-scroll { overscroll-behavior-inline:contain; }
 .drawer-body { overflow-wrap:anywhere; }

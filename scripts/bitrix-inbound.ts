@@ -10,6 +10,7 @@ import {readEventToken,taskWebhookEvents} from '../server/bitrix-events.js';
 import {backfillInboundTasks,discoverInboundTasks,enqueueInboundSnapshot,reconcileInboundTasks,tickInboundTasks} from '../server/bitrix-inbound.js';
 import {auditBitrixTasks} from '../server/bitrix-audit.js';
 import {inboundExchangeFailures} from '../server/bitrix-monitoring.js';
+import {tickBitrixStaffSync} from '../server/bitrix-staff-settings.js';
 import {syncBitrixStaff} from '../server/bitrix-staff.js';
 import {configureBitrixStaffExclusions} from '../server/bitrix-people.js';
 
@@ -78,18 +79,12 @@ try{
    console.log(JSON.stringify(await backfillInboundTasks(request,values.ids.split(','))));
   }else if(command==='watch'){
    let nextSnapshot=Date.now()+10*60*1000;
-   let nextStaffSync=Date.now();
    while(!stopped){
-    if(Date.now()>=nextStaffSync){
-     try{
-      const {summary}=await syncBitrixStaff(request,true);
-      console.log(JSON.stringify({staffSync:summary}));
-      nextStaffSync=Date.now()+60*60*1000;
-     }catch(error){
-      console.error(error instanceof AppError||error instanceof BitrixError?error.message:'Не удалось сверить сотрудников Битрикс24.');
-      nextStaffSync=Date.now()+5*60*1000;
-     }
-    }
+    try{
+     const staff=await tickBitrixStaffSync(request);
+     if(staff?.error)console.error(staff.error);
+     else if(staff?.summary)console.log(JSON.stringify({staffSync:staff.summary}));
+    }catch{console.error('Не удалось проверить очередь сотрудников Битрикс24.');}
     if(Date.now()>=nextSnapshot){
      try{
       console.log(JSON.stringify({reconciliation:await reconcileInboundTasks(request,async()=>{

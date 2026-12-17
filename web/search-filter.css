@@ -25,8 +25,9 @@
  border:1px solid var(--line); border-radius:7px;
  background:var(--theme-surface); box-shadow:0 7px 22px var(--theme-shadow);
 }
-.search-filter-menu ul { position:relative; list-style:none; max-height:242px; overflow:auto; overscroll-behavior:contain; margin:0; padding:4px; }
-.search-filter-menu li { display:grid; gap:2px; padding:7px 9px; border-radius:4px; cursor:pointer; font-size:13px; }
+.search-filter-menu:popover-open { position:fixed; inset:auto; margin:0; padding:0; min-width:0; }
+.search-filter-menu ul { position:relative; list-style:none; max-height:var(--search-filter-list-height,242px); overflow:auto; overscroll-behavior:contain; margin:0; padding:4px; }
+.search-filter-menu li { display:grid; gap:2px; padding:7px 9px; border-radius:4px; cursor:pointer; font-size:13px; overflow-wrap:anywhere; }
 .search-filter-menu li:hover,.search-filter-menu li.highlighted { background:var(--theme-surface-soft); }
 .search-filter-menu li[aria-selected=true] > span { font-weight:650; }
 .search-filter-menu li > span > small { display:block; margin-top:2px; font-weight:400; }

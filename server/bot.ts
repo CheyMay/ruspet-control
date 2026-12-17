@@ -27,7 +27,7 @@ import {acknowledgeAlert,userAlerts,listTaskReminders,saveTaskReminder,disableTa
 import {assert,AppError,canRequest,canSee} from './domain.js';
 import {bootstrap,detail,addComment,answerControl,requestApproval,decide,answerClarification,config,getReport,listReports} from './service.js';
 import {canEditTaskPrice} from '../shared/task-edit.js';
-import {canDelegateTask,createTask,delegateTask,delegationClients,delegationTargets,editTask,editTaskPrice,reviewTask,taskAssignees,type TaskInput} from './workflow.js';
+import {acceptCreatorHandoff,canDelegateTask,createTask,delegateTask,delegationClients,delegationTargets,editTask,editTaskPrice,reviewTask,taskAssignees,type TaskInput} from './workflow.js';
 import {businessDay,elapsedToday,taskQueue,taskRequiresResult} from '../shared/queues.js';
 import {requiresDeadlineReason} from '../shared/approval-policy.js';
 import {activeTaskApproval} from '../shared/actions.js';
@@ -482,6 +482,8 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   else if(p.kind==='reminder_cancel_once'){await cancelOneTimeReminder(u,p.target!);result='Разовое напоминание отменено.';}
   else if(p.kind==='reminder_cancel'){await disableTaskReminder(u,p.target!);result='Расписание выключено.'}
   else if(p.kind==='alert_ack'){await acknowledgeAlert(u,p.target!);result='ОК, получение напоминания подтверждено. Это не завершает задачу.'}
+  else if(p.kind==='accept_creator_handoff'){await acceptCreatorHandoff(u,p.id!);result='Ознакомление постановщика подтверждено.';}
+  else if(p.kind==='record'){await reviewTask(u,p.id!,'record',v.comment,p.version!);result='Результат добавлен. Задача остаётся в работе.';}
   else if(p.kind?.startsWith('edit_')){const d=await detail(u,p.id!,db),t=d.task;const input:TaskInput={title:t.title,description:t.description,assigneeId:t.assignee_id,deadline:t.deadline,plannedStart:t.planned_start||null,plannedEnd:t.planned_end,important:t.important,customerRisk:t.customer_risk,parentId:t.parent_id||null};if(p.kind==='edit_title'){assert(v.value.length<=500,400,'Название не длиннее 500 символов.');input.title=v.value;}else if(p.kind==='edit_description')input.description=v.value;else if(p.kind==='edit_price'){const price=parsePrice(v.price);assert(price!==null,400,'Укажите корректную цену в рублях.');input.price=price;}else input.assigneeId=v.assignee||p.target!;if(p.kind==='edit_price'&&canEditTaskPrice(u,t))await editTaskPrice(u,t.id,input.price!,p.version!,v.reason);
    else await editTask(u,t.id,input,p.version!,v.reason);
    result='Изменение сохранено в задаче и истории.'}
@@ -507,7 +509,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
     }
    }
   }
-  else if(p.kind==='deadline'){const outcome=await requestApproval(u,p.id!,{type:'deadline',reason:v.reason??'',proposedDeadline:v.deadline,expectedVersion:p.version!});result=outcome.applied?'Крайний срок изменён.':'Новый срок предложен. Текущий крайний срок изменится после согласования.'}
+  else if(p.kind==='deadline'){const outcome=await requestApproval(u,p.id!,{type:'deadline',reason:v.reason??'',proposedDeadline:v.deadline,plannedDay:v.plannedDay,expectedVersion:p.version!});result=outcome.applied?'Крайний срок изменён.':'Новый срок предложен. Текущий крайний срок изменится после согласования.'}
   else if(p.kind==='clarification'){
    await answerClarification(u,p.target!,v.answer,p.revision);
    result='Ответ добавлен в обсуждение. Запрос вернулся на решение тому же согласующему.';
@@ -516,7 +518,7 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   else if(['approve','approve_with_deadline','reject','later','clarify'].includes(p.kind!)){
    const adjusted=p.kind==='approve_with_deadline';
    const r=await decide(u,p.target!,{decision:adjusted?'approve':p.kind as 'approve'|'reject'|'later'|'clarify',
-    comment:v.comment||'',expectedStep:p.step,expectedRevision:p.revision,remindMinutes:p.minutes,forwardToBranch:v.forwardToBranch==='true',approvedDeadline:adjusted?v.deadline:undefined});result=r.state==='stale'?'Задача изменилась. Нужен новый запрос.':p.kind==='clarify'?'Вопрос добавлен в обсуждение. Решение на этом этапе ждёт ответа автора.':p.kind==='later'?'Напоминание назначено через час.':r.state==='pending'?'Ваш этап согласован. Запрос передан следующему руководителю.':p.kind==='reject'?'Запрос отклонён. Причина сохранена.':adjusted?'Срок согласован на '+date(v.deadline)+' МСК.':'Согласование завершено.'}
+    comment:v.comment||'',expectedStep:p.step,expectedRevision:p.revision,remindMinutes:p.minutes,forwardToBranch:v.forwardToBranch==='true',approvedDeadline:adjusted?v.deadline:undefined});result=r.state==='stale'?'Задача изменилась. Нужен новый запрос.':p.kind==='clarify'?'Вопрос добавлен в обсуждение. Решение на этом этапе ждёт ответа автора.':p.kind==='later'?'Напоминание назначено.':r.state==='pending'?'Ваш этап согласован. Запрос передан следующему руководителю.':p.kind==='reject'?'Запрос отклонён. Причина сохранена.':adjusted?'Срок согласован на '+date(v.deadline)+' МСК.':'Согласование завершено.'}
   else{
    const review=await reviewTask(u,p.id!,p.kind as 'submit'|'accept'|'return'|'complete',v.comment||'',p.version!);
    result=review.state==='review'?(p.kind==='submit'?'Результат передан на приёмку.':'Задача на приёмке.')+' Текущий согласующий указан в карточке.':
@@ -562,8 +564,22 @@ async function handleBotText(db:Db,u:User,ch:string,text:string,inputId:string):
   const f=d.fields[d.index];
   d.values[f.key]=await normalizeActionField(u,d.payload,f,text,db);
   if(planAction(d.payload.kind)&&f.key==='plannedDay'){
-   const {task}=await detail(u,d.payload.id!,db);
-   checkPersonalPlanDay(d.values.plannedDay,task.deadline);
+   const {task,approvals}=await detail(u,d.payload.id!,db);
+   const day=d.values.plannedDay,now=new Date();
+   if(task.deadline&&!task.fixed_start&&canRequest(u,task)&&day>=businessDay(now)&&
+    (day>businessDay(task.deadline)||Date.parse(task.deadline)<=+now)){
+    const pending=approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(task,approval));
+    const message='День работы '+dayText(day)+' требует переноса крайнего срока. ';
+    const next=pending?button('Открыть согласование','task_approval',{id:task.id,list:d.payload.list}):
+     button('Запросить перенос крайнего срока','form',{kind:'deadline',id:task.id,list:d.payload.list,version:task.version,values:{plannedDay:day,dueDay:day}});
+    const response=await screen(u,ch,message+(pending?'Перенос уже согласуют. Можно ввести другую дату или открыть запрос.':'Можно ввести другую дату или запросить перенос.'),[
+     [next],
+     [button('Отменить ввод','cancel',{id:task.id,list:d.payload.list})]
+    ],db);
+    await db.query('INSERT INTO bot_inputs(actor_id,channel,input_id,screen) VALUES($1,$2,$3,$4)',[u.id,ch,inputId,JSON.stringify(response)]);
+    return response;
+   }
+   checkPersonalPlanDay(day,task.deadline,now);
   }
   if(d.payload.kind==='delegate_client'){
    const id=d.payload.id!,clients=await delegationClients(u,id,d.values.client,db);

@@ -1,3 +1,4 @@
+import {approvalReminderMinutes} from '../shared/task-defaults.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
 import {AppError} from './domain.js';
@@ -11,14 +12,14 @@ import {compactTaskTitle} from '../shared/task-title.js';
 import {escapeHtml as h} from '../shared/report-links.js';
 import {formatPrice,priceBand,priceLabels} from '../shared/pricing.js';
 import {canRequest} from './domain.js';
-import {activeTaskApproval,bitrixAllowsDirectCompletion,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
+import {activeTaskApproval,bitrixAllowsDirectCompletion,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,requiresTaskReview,taskNextAction} from '../shared/actions.js';
 import {discussionMessages} from '../shared/task-discussion.js';
 import {detail,config,taskBitrixDiscussion,taskBitrixResults} from './service.js';
 import {canDelegateTask} from './workflow.js';
 import {lastUndo} from './undo.js';
 import {taskIntegration} from './bitrix-fields.js';
 import {integrationLabels} from '../shared/integration-status.js';
-import {elapsedToday,taskQueue} from '../shared/queues.js';
+import {elapsedToday,taskQueue,taskRequiresResult} from '../shared/queues.js';
 import {pool,type Db} from './db.js';
 import type {ControlRequest,Task,User} from '../shared/types.js';
 
@@ -51,6 +52,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  }
  const form=(label:string,kind:string,target?:string,step?:number)=>button(label,'form',{...extra,kind,version:t.version,target,step,revision:target===pending?.id?pending?.action_revision:undefined});
  const blockedByAcceptance=completionBlockedByAcceptance(t,d.personalPlan?.needsAcceptance,now);
+ const recordButton=t.status==='active'&&canRequest(u,t)?form('Добавить результат','record'):null;
  const resultButton=t.status==='active'&&pending?.type!=='completion'&&!blockedByAcceptance&&canRequest(u,t)?
   canComplete(u,t,d.approvalScope)?form('Завершить задачу','complete'):
    bitrixAllowsDirectCompletion(t)?null:form(last?.state==='returned'?'Отправить доработку':'Сдать результат','submit'):null;
@@ -59,26 +61,29 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const approvalRows:ReturnType<typeof button>[][]=[];
  if(pending){
   if(pending.type==='deadline'&&resultButton)approvalRows.push([resultButton]);
-  if(waiting&&pending.requester_id===u.id)approvalRows.push([form('Ответить на уточнение','clarification',pending.id,pending.current_step)]);
-  if(!waiting&&!change?.routeIssue&&pending.route[pending.current_step]?.userId===u.id){
+  if(waiting&&isWorkingUser(u,pending.requester_id))approvalRows.push([form('Ответить на уточнение','clarification',pending.id,pending.current_step)]);
+  if(!waiting&&!change?.routeIssue&&approver&&isWorkingUser(u,approver.userId)&&
+   (pending.type==='completion'&&!pending.cancel_task||!isWorkingUser(u,pending.requester_id))){
+   const settings=(await config(db)).config;
+   const reminder=approvalReminderMinutes(settings);
    const resultReview=t.status==='review'&&pending.type==='completion'&&!pending.cancel_task;
    const deadline=pending.type==='deadline';
    if(deadline)approvalRows.push([
     button('Согласовать','approval_deadline_prepare',{...extra,kind:'approve',target:pending.id,step:pending.current_step,
      revision:pending.action_revision,values:pending.approved_deadline||pending.proposed_deadline?{deadline:pending.approved_deadline??pending.proposed_deadline!}:{}}),
-    ...(canSetApprovedDeadline(u.id,pending,t,{deadlineApproverId:d.deadlineApproverId,creatorApproverId:d.approvalScope?.creatorApproverId})?[form('Выбрать другой срок','approve_with_deadline',pending.id,pending.current_step)]:[])
+    ...(canSetApprovedDeadline(approver.userId,pending,t,{deadlineApproverId:d.deadlineApproverId,creatorApproverId:d.approvalScope?.creatorApproverId,lowBudgetApprovalLimit:settings.lowBudgetApprovalLimit})?[form('Выбрать другой срок','approve_with_deadline',pending.id,pending.current_step)]:[])
    ]);
-   if(deadline&&canForwardDeadlineToBranch(u.id,pending,t)){
+   if(deadline&&canForwardDeadlineToBranch(approver.userId,pending,t,settings.lowBudgetApprovalLimit)){
     let lead:User|null=null;
     try{lead=await resolveBranchApprovalLead(db,t)}catch(error){if(!(error instanceof AppError)||error.status!==422)throw error;}
-    if(lead&&lead.id!==u.id&&lead.id!==pending.requester_id)approvalRows.push([button('Согласовать и передать рукфилу','approval_deadline_prepare',
+    if(lead&&!isWorkingUser(u,lead.id)&&lead.id!==pending.requester_id)approvalRows.push([button('Согласовать и передать рукфилу','approval_deadline_prepare',
      {...extra,kind:'approve',target:pending.id,step:pending.current_step,revision:pending.action_revision,
       values:{deadline:pending.approved_deadline??pending.proposed_deadline??'',forwardToBranch:'true'}})]);
    }
    if(deadline)approvalRows.push([form('Согласовать с комментарием','approve',pending.id,pending.current_step)]);
    approvalRows.push([...(deadline?[]:[button(pending.cancel_task?'Согласовать отмену':'Принять без комментария','approval_accept_prepare',{...extra,kind:'approve',target:pending.id,step:pending.current_step,revision:pending.action_revision})]),
     form(resultReview?'Вернуть с замечаниями':'Отклонить','reject',pending.id,pending.current_step)],
-    [form('Уточнить','clarify',pending.id,pending.current_step),button('Напомнить через час','confirm',{...extra,kind:'later',target:pending.id,step:pending.current_step,revision:pending.action_revision,minutes:60,values:{}})]);
+    [form('Уточнить','clarify',pending.id,pending.current_step),button('Напомнить через '+reminder+' мин.','confirm',{...extra,kind:'later',target:pending.id,step:pending.current_step,revision:pending.action_revision,minutes:reminder,values:{}})]);
    if(!deadline)approvalRows.push([form(pending.cancel_task?'Согласовать отмену с комментарием':'Принять с комментарием','approve',pending.id,pending.current_step)]);
   }
  }
@@ -126,7 +131,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(external?.state==='pending')sections.push('Результат из Битрикс24 загружается.');
   if(external?.state==='unavailable')sections.push('Результат из Битрикс24 временно недоступен.');
   return paged('Результат работы',sections.join('\n\n')||'Результат ещё не сдавали.',
-   [...reviewRows,...(external?.state==='pending'?[[button('Обновить результат','task_result',extra)]]:[])]);
+   [...reviewRows,...(recordButton?[[recordButton]]:[]),...(external?.state==='pending'?[[button('Обновить результат','task_result',extra)]]:[])]);
  }
  const changeText=change?[
   change.source==='bitrix'?'Изменения из Битрикс24':'Изменения в РУСПЭТ',
@@ -187,17 +192,18 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const rows:ReturnType<typeof button>[][]=[];
  const planningRows:ReturnType<typeof button>[][]=[];
  const plan=d.personalPlan;
+ if(d.creatorHandoffPending)rows.push([button('Ознакомился как постановщик','confirm',{...extra,kind:'accept_creator_handoff'})]);
  if(plan&&t.status==='active'){
   if(plan.needsAcceptance)context.push(t.fixed_start?'Подтвердите ознакомление с фиксированным временем.':'Подтвердите ознакомление и выберите день работы.');
   if(plan.needsAcceptance||!t.fixed_start)(plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedDay?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
    {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
  }
- const control=!pending&&d.controls.find(c=>['waiting','escalated'].includes(c.state)&&(c.assignee_id===u.id||u.role==='admin'));
+ const control=!pending&&d.controls.find(c=>['waiting','escalated'].includes(c.state)&&(isWorkingUser(u,c.assignee_id)||u.role==='admin'));
  const overdue=taskQueue(t,now)==='overdue'||elapsedToday(t,now);
  const explained=!control?d.controls.find(c=>c.state==='answered'&&c.assignee_id===t.assignee_id):undefined;
  if(pending){
   const participant=waiting?pending.requester_id:approver?.userId;
-  const mine=participant===u.id;
+  const mine=isWorkingUser(u,participant);
   if(participant)context.push(waiting?(mine?'От вас ждут уточнение':'Уточнение запрошено у '+name(participant)):'Решение за '+(mine?'вами':name(participant)));
   rows.push([button(mine?(waiting?'Ответить на уточнение':'Рассмотреть запрос'):'Посмотреть согласование','task_approval',extra)]);
   if(resultButton)rows.push([resultButton]);
@@ -211,8 +217,9 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  }
  rows.push(...planningRows);
  if(!plan?.needsAcceptance&&t.status==='active'&&d.assignmentReceipt?.state==='pending')context.push('Ждёт ознакомления исполнителя');
- if(t.status==='review'&&!pending&&next?.userId)context.push(next.userId===u.id?'Результат ждёт вашей приёмки':'Результат на приёмке у '+name(next.userId));
- if(last||t.status==='review'||d.bitrixLinked)rows.push([button(t.status==='review'&&canReview(u,t,d.approvalScope)?'Проверить результат':last?.state==='returned'?'Результат и замечания':'Результат работы','task_result',extra)]);
+ if(t.status==='review'&&!pending&&next?.userId)context.push(isWorkingUser(u,next.userId)?'Задача ждёт вашей приёмки':'Задача на приёмке у '+name(next.userId));
+ if(recordButton)rows.push([recordButton]);
+ if(d.submissions.length||t.status==='review'||d.bitrixLinked)rows.push([button(t.status==='review'&&canReview(u,t,d.approvalScope)?'Открыть приёмку':last?.state==='returned'?'Результат и замечания':'Результат работы','task_result',extra)]);
  if(control){context.push('Нужно объяснение по проверке');rows.push([form('Дать объяснение','answer',control.id)]);}
  if(canDecide||request?.state==='approved'&&request.requesterId===u.id)
   rows.push([button(canDecide?'Решить запрос на редактирование':'Редактировать задачу',canDecide?'task_edit_permission':'edit',extra)]);
@@ -222,7 +229,9 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  if(t.fixed_start&&t.fixed_end)facts.push('Фиксированное время · '+date(t.fixed_start)+' — '+date(t.fixed_end)+' МСК');
  if(d.delegationClarification&&t.status==='active')facts.push('Ждёт уточнения постановщика · '+d.delegationClarification.reason);
  facts.push(...taskFacts);
- if(d.bitrixLinked&&t.bitrix_task_control!=null)facts.push('Приёмка в Битрикс24 · '+(t.bitrix_task_control?'требуется':'выключена'));
+ if(t.status==='active'&&canRequest(u,t))facts.push(
+  'Результат · '+(taskRequiresResult(t)?'обязателен':'по желанию'),
+  'Приёмка задачи · '+(requiresTaskReview(t)?'обязательна':'по правилам задачи'));
  if(!plan&&d.assignmentReceipt)facts.push(d.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Исполнитель ещё не ознакомился');
  if(plan?.plannedDay&&!t.fixed_start)facts.push('Мой план · '+plan.plannedDay.split('-').reverse().join('.')+' МСК');
  if(t.status==='review'&&!pending&&canComplete(u,t,d.approvalScope))rows.push([form('Завершить задачу','complete')]);

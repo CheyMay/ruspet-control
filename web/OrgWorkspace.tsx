@@ -8,8 +8,9 @@ import {EmployeeProfileEditor} from './EmployeeProfileEditor.js';
 import {mayManageStaffIdentity} from '../shared/workspace-access.js';
 import {roleLabels} from './employee-roles.js';
 import type {User} from '../shared/types.js';
+import type {BitrixWorkDepartment} from '../shared/bitrix-staff.js';
 
-type Person=User&{manager_id:string|null};
+type Person=User&{manager_id:string|null;bitrix_departments:BitrixWorkDepartment[]|null};
 type Substitution={id:string;manager_id:string;deputy_id:string;starts_at:string;ends_at:string};
 type Directory={people:Person[];substitutions:Substitution[]};
 type Entry={id:string;title:string;sourceId:string|null;sourceTitle:string|null;status:'active'|'review'|'completed';deadline:string|null;assignee:string;manager:string;substitution:boolean};
@@ -26,7 +27,8 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
   return()=>{active=false;};
  },[reload]);
  const people=data?.people??[],managers=people.filter(person=>person.role!=='employee');
- const visible=people.filter(p=>[p.name,p.branch_id,p.position,roleLabels[p.role]].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+ const departmentNames=(p:Person)=>p.bitrix_departments?.map(dept=>dept.name||'#'+dept.id).join(' · ');
+ const visible=people.filter(p=>[p.name,p.branch_id,p.position,departmentNames(p),roleLabels[p.role]].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
  const name=(id:string)=>people.find(p=>p.id===id)?.name||'Сотрудник';
  async function save(path:string,method:string,body?:unknown){
   setBusy(true);setError('');setNotice('');
@@ -47,7 +49,7 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
    <div className="filters"><input aria-label="Найти сотрудника" placeholder="Имя, подразделение или должность" value={query} onChange={e=>setQuery(e.target.value)}/></div>
    {!data&&!error&&<p>Загружаем сотрудников…</p>}
    <div className="table-scroll"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Подразделение</th><th>Права в системе</th><th>Прямой руководитель</th></tr></thead><tbody>
-    {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{p.branch_id}</td>
+    {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{departmentNames(p)||p.branch_id}</td>
      <td>{roleLabels[p.role]}{mayManageStaffIdentity(currentUser,p)&&<div><button className="text-button" aria-label={'Изменить доступ для '+p.name} onClick={()=>setProfile(p)}>Изменить</button></div>}</td>
      <td><select aria-label={'Руководитель для '+p.name} value={p.manager_id??''} disabled={busy}
      onChange={e=>void save('/org/reporting/'+encodeURIComponent(p.id),'PUT',{managerId:e.target.value||null})}>

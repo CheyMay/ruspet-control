@@ -615,7 +615,7 @@ test('Bitrix task control follows incoming events and direct completion cannot a
  }
 });
 
-test('Bitrix staff sync adds confirmed identities without changing established profiles or opening logins',async()=>{
+test('Bitrix staff sync refreshes work profiles without changing local access or opening logins',async()=>{
  const {syncBitrixStaff}=await import('../server/bitrix-staff.js');
  const {missingBitrixStaff}=await import('../server/bitrix-people.js');
  await db.pool.query(`INSERT INTO users(id,name,role,branch_id,position) VALUES
@@ -636,10 +636,17 @@ test('Bitrix staff sync adds confirmed identities without changing established p
  const person=(id:number,name:string)=>({ID:String(id),NAME:name,LAST_NAME:'Сотрудник',ACTIVE:'Y',UF_DEPARTMENT:['1'],USER_TYPE:'employee'});
  // Force a second page while keeping the fixture roster small.
  const external=Array.from({length:50},(_,i)=>({...person(6951+i,'Гость '+i),USER_TYPE:'extranet'}));
- const rows=[...external,person(7001,'Изменённый'),person(7002,'Справочный'),person(7003,'Новый'),person(7004,'Одноименный'),
+ const rows=[...external,{...person(7001,'Изменённый'),WORK_POSITION:'Руководитель',WORK_PHONE:'123',UF_PHONE_INNER:42},
+  person(7002,'Справочный'),person(7003,'Новый'),person(7004,'Одноименный'),
   {...person(7005,'Уволенный'),ACTIVE:false},{...person(7006,'Без подразделения'),UF_DEPARTMENT:[]},person(7007,'Спорный')];
  let repeatPage=false;
- const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any)=>{
+ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any,observe?:Parameters<BitrixRequest>[2])=>{
+  if(method==='department.get'){
+   if(params.START===50)return [{ID:'2',NAME:'Другая команда'}] as T;
+   assert.equal(params.START,0);
+   observe?.({next:50});
+   return [{ID:'1',NAME:'Продажи',UF_HEAD:'7001'}] as T;
+  }
   assert.equal(method,'user.get');
   const cursor=params.FILTER['>ID'];
   assert.equal(params.FILTER.ACTIVE,'Y');
@@ -650,16 +657,21 @@ test('Bitrix staff sync adds confirmed identities without changing established p
  const before=await oldProfiles();
  const preview=await syncBitrixStaff(request);
  assert.equal(preview.applied,false);
- assert.deepEqual(preview.added.map(item=>item.id),['7002','7003']);
+ assert.deepEqual(preview.added.map(item=>item.id),['7002','7003','7006']);
  assert.deepEqual(preview.review.map(item=>item.id),['7004','7007']);
  assert.equal((await db.pool.query("SELECT id FROM users WHERE id='bitrix-7003'")).rowCount,0);
+ assert.deepEqual(await oldProfiles(),before);
  repeatPage=true;
  await assert.rejects(syncBitrixStaff(request,true),/вне порядка/);
  assert.equal((await db.pool.query("SELECT id FROM users WHERE id='bitrix-7003'")).rowCount,0);
  repeatPage=false;
  const result=await syncBitrixStaff(request,true);
- assert.deepEqual(result.summary,{existing:1,created:1,linkedExisting:1,needsReview:2,skipped:52,requeued:2,excluded:0});
- assert.deepEqual(await oldProfiles(),before);
+ assert.deepEqual(result.summary,{existing:1,created:2,linkedExisting:1,updated:1,needsReview:2,skipped:51,requeued:2,excluded:0,departmentsRead:true});
+ const linked=(await oldProfiles()).find(row=>row.id==='staff-linked-fixture')!;
+ assert.deepEqual([linked.name,linked.position,linked.role,linked.branch_id],['Сотрудник Изменённый','Руководитель','branch_manager','Тестовый филиал']);
+ const saved=(await db.pool.query("SELECT profile FROM bitrix_work_profiles WHERE external_id=7001")).rows[0].profile;
+ assert.deepEqual(saved.departments,[{id:'1',name:'Продажи',headId:'7001'}]);
+ assert.equal(saved.extension,'42');
  const profile=(await db.pool.query(`SELECT u.role,u.root_access,u.branch_id,u.name,l.external_id::text,
   EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id) AS login,
   EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id) AS telegram
@@ -668,7 +680,7 @@ test('Bitrix staff sync adds confirmed identities without changing established p
  assert.deepEqual((await db.pool.query("SELECT state FROM bitrix_refresh_queue WHERE portal=$1 AND external_id BETWEEN '7020' AND '7023' ORDER BY external_id",[portal])).rows,
   [{state:'pending'},{state:'pending'},{state:'blocked'},{state:'blocked'}]);
  const repeated=await syncBitrixStaff(request,true);
- assert.deepEqual(repeated.summary,{existing:3,created:0,linkedExisting:0,needsReview:2,skipped:52,requeued:0,excluded:0});
+ assert.deepEqual(repeated.summary,{existing:4,created:0,linkedExisting:0,updated:0,needsReview:2,skipped:51,requeued:0,excluded:0,departmentsRead:true});
 });
 
 test('excluded Bitrix staff stay out of staff sync, task import and active directory, with old tasks retained',async()=>{
@@ -696,6 +708,7 @@ test('excluded Bitrix staff stay out of staff sync, task import and active direc
 
  const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod)=>{
   if(method==='user.get')return ['7101','7102','7103'].map(id=>({ID:id,NAME:'Фикстура',LAST_NAME:id,ACTIVE:'Y',UF_DEPARTMENT:['1']})) as T;
+  if(method==='department.get')return [] as T;
   assert.equal(method,'tasks.task.list');
   return {tasks:[{...task('97114'),responsibleId:'7102',createdDate:'2026-11-15T10:00:00Z'}]} as T;
  },{portal,mode:'webhook' as const});
@@ -712,10 +725,50 @@ test('excluded Bitrix staff stay out of staff sync, task import and active direc
 
  assert(!(await newTaskAssignees(admin)).some(person=>person.id===former));
  assert(!(await api(admin,'/bootstrap')).body.users.some((person:User)=>person.id===former));
+ assert(!(await api(admin,'/system/access')).body.some((person:User)=>person.id===former));
  assert.equal((await fetch(base+'/api/auth/me',{headers:{Cookie:previousCookie}})).status,401);
  const detail=await api(admin,'/tasks/'+oldTask.id);
  assert.equal(detail.status,200);
  assert.equal(detail.body.task.assignee_id,former);
  assert.equal(detail.body.participants.find((person:User)=>person.id===former).name,'Сотрудник другого отдела');
  assert.equal((await db.pool.query('SELECT external_id::text FROM bitrix_user_links WHERE user_id=$1',[former])).rows[0].external_id,'7101');
+});
+
+test('owner can queue Bitrix employee refresh and resolve a duplicate name while periodic refresh is paused',async()=>{
+ const {bitrixStaffSettings,saveBitrixStaffSettings,requestBitrixStaffSync,tickBitrixStaffSync,linkBitrixStaffProfile}=await import('../server/bitrix-staff-settings.js');
+ const {BitrixError}=await import('../server/bitrix-rest.js');
+ const owner={...admin,root_access:true};
+ const original=await bitrixStaffSettings(owner);
+ assert(original.excludedIds.includes('7101'));
+ assert(original.excludedIds.includes('7102'));
+ await assert.rejects(saveBitrixStaffSettings({...admin,root_access:false},{enabled:false,intervalMinutes:30,excludedIds:original.excludedIds}),/владелец/);
+ const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod)=>{
+  if(method==='department.get')throw new BitrixError('insufficient_scope','rejected','insufficient_scope');
+  assert.equal(method,'user.get');
+  return [
+   {ID:'7001',NAME:'Изменённый',LAST_NAME:'Сотрудник',ACTIVE:'Y',UF_DEPARTMENT:['1']},
+   {ID:'7004',NAME:'Одноимённый',LAST_NAME:'Сотрудник',ACTIVE:'Y',UF_DEPARTMENT:['1']}
+  ] as T;
+ },{portal,mode:'webhook' as const});
+ await saveBitrixStaffSettings(owner,{enabled:false,intervalMinutes:30,excludedIds:original.excludedIds});
+ try{
+  assert.equal(await tickBitrixStaffSync(request),null);
+  assert((await requestBitrixStaffSync(owner)).requestedAt);
+  const job=await tickBitrixStaffSync(request);
+  assert.equal(job?.error,null);
+  assert.equal(job?.summary?.departmentsRead,false);
+  const refreshed=await bitrixStaffSettings(owner);
+  assert.equal(refreshed.requestedAt,null);
+  assert(refreshed.lastSuccessAt);
+  assert.deepEqual(refreshed.review.map(person=>person.id),['7004']);
+  await assert.rejects(linkBitrixStaffProfile(owner,'7004','staff-linked-fixture'),/без привязки/);
+  assert.equal((await linkBitrixStaffProfile(owner,'7004','staff-homonym-fixture')).review.length,0);
+  assert.equal((await tickBitrixStaffSync(request))?.summary?.existing,2);
+  const {rows:[match]}=await db.pool.query("SELECT user_id FROM bitrix_work_profiles WHERE external_id=7004");
+  assert.equal(match.user_id,'staff-homonym-fixture');
+  const saved=(await db.pool.query("SELECT profile FROM bitrix_work_profiles WHERE external_id=7001")).rows[0].profile;
+  assert.equal(saved.departments[0].name,'Продажи');
+ }finally{
+  await saveBitrixStaffSettings(owner,{enabled:original.enabled,intervalMinutes:original.intervalMinutes,excludedIds:original.excludedIds});
+ }
 });

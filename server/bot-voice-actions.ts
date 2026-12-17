@@ -11,6 +11,8 @@ import {delegationTargets,newTaskAssignees,taskAssignees} from './workflow.js';
 import {lastUndo} from './undo.js';
 import {isSelfAssignee,spokenDeadline,spokenPrice,spokenTime,type VoiceIntent,type VoiceKind} from './voice-intent.js';
 import type {Payload} from './bot-ui.js';
+import {config} from './service.js';
+import {defaultDeadlineTime} from '../shared/task-defaults.js';
 
 export type Field={key:string;label:string;min:number;max?:number};
 export const voiceLabels:Record<VoiceKind|'complete',string>={
@@ -51,6 +53,7 @@ export function taskActionFields(kind:string|undefined,min:number,withAssignee=t
   case 'permission_reject':return [field('comment','Почему редактирование отклонено?')];
   case 'permission_approve':return [];
   case 'complete':return [field('comment','Опишите готовый результат')];
+  case 'record':return [field('comment','Что уже сделали по задаче?',5,4000)];
   case 'delegate':return [assigneeField,field('instruction','Поручение сотруднику или «пропустить»',1)];
   case 'delegate_client':return [field('client','Введите название клиента или ИНН',2,150)];
   case 'answer':return [field('reason','Что помешало выполнить задачу?',min),field('progress','Что уже сделано?',min),field('plan','Что будете делать дальше?',min)];
@@ -131,7 +134,7 @@ export async function normalizeActionField(actor:User,payload:Payload,f:Field,in
  }
  if(f.key==='deadline'){
   if(payload.kind==='create_task'&&/^без срока$/iu.test(value))return 'none';
-  const defaultTime=['create_task','deadline','approve_with_deadline'].includes(payload.kind??'')?'18:00':undefined;
+  const defaultTime=['create_task','deadline','approve_with_deadline'].includes(payload.kind??'')?defaultDeadlineTime((await config(db)).config):undefined;
   return parseMoscowInput(value,now,{baseDay:payload.values?.dueDay,defaultTime});
  }
  if(f.key==='assignee'){

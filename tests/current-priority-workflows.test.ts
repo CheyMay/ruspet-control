@@ -36,6 +36,82 @@ after(async()=>{
  if(adminConnection){await adminConnection.query(`DROP DATABASE IF EXISTS ${database}`);await adminConnection.end();}
 });
 
+test('bot records an intermediate result and acknowledges the new creator without rescheduling the task',async()=>{
+ const bot=await import('../server/bot.js'),channel='fixture:result-and-handoff';
+ const {id}=await workflow.createTask(director,input(worker.id));
+ const token=(screen:import('../server/bot.js').BotScreen,label:string)=>{
+  const button=screen.buttons.flat().find(item=>item.text===label);
+  assert(button,screen.text);return button.token;
+ };
+ let screen=await bot.botView(worker,channel,{op:'task',id});
+ await bot.botClick(worker,channel,token(screen,'Добавить результат'));
+ screen=await bot.botText(worker,channel,'Клиент подтвердил реквизиты',randomUUID());
+ const confirm=token(screen,'Подтвердить и отправить');
+ assert.match((await bot.botClick(worker,channel,confirm)).text,/Задача остаётся в работе/);
+ await bot.botClick(worker,channel,confirm);
+ assert.equal((await task(id)).status,'active');
+ assert.equal((await service.detail(worker,id)).submissions.filter(item=>item.state==='recorded').length,1);
+ const screenWithResult=await bot.botView(worker,channel,{op:'task',id});
+ assert.match((await bot.botClick(worker,channel,token(screenWithResult,'Результат работы'))).text,/Клиент подтвердил реквизиты/);
+ const originalPlan=(await service.detail(worker,id)).personalPlan;
+ await workflow.transferTaskRole(director,id,'creator',head.id,(await task(id)).version);
+ screen=await bot.botView(head,channel,{op:'task',id});
+ await bot.botClick(head,channel,token(screen,'Ознакомился как постановщик'));
+ assert.equal((await service.detail(head,id)).creatorHandoffPending,false);
+ const currentPlan=(await service.detail(worker,id)).personalPlan;
+ assert.equal(currentPlan?.needsAcceptance,originalPlan?.needsAcceptance);
+ assert.equal(currentPlan?.plannedDay,originalPlan?.plannedDay);
+});
+
+test('bot starts a deadline request for a selected plan day and uses the configured default time',async()=>{
+ const bot=await import('../server/bot.js'),channel='fixture:plan-deadline';
+ const old=await service.config();
+ await service.saveRules(admin,{...old.config,defaultDeadlineTime:'16:45'},old.version);
+ try{
+  const days=(n:number)=>businessDay(new Date(Date.now()+n*86400000));
+  const {id}=await workflow.createTask(director,{...input(worker.id),deadline:days(1)+'T18:00:00+03:00'});
+  const {personalPlan}=await service.detail(worker,id);
+  assert(personalPlan);
+  await (await import('../server/personal-calendar.js')).saveTaskPlan(worker,id,{
+   epoch:personalPlan.epoch,revision:personalPlan.revision,accept:personalPlan.needsAcceptance,plannedDay:days(0)
+  });
+  let screen=await bot.botView(worker,channel,{op:'task',id});
+  const click=async(label:string)=>{
+   const button=screen.buttons.flat().find(item=>item.text===label);
+   assert(button,screen.text);screen=await bot.botClick(worker,channel,button.token);
+  };
+  await click('Изменить мой план');
+  screen=await bot.botText(worker,channel,days(3),randomUUID());
+  await click('Запросить перенос крайнего срока');
+  screen=await bot.botText(worker,channel,days(3).split('-').reverse().join('.'),randomUUID());
+  screen=await bot.botText(worker,channel,'Клиент подтвердил новый день работы',randomUUID());
+  assert.match(screen.text,/16:45/);
+  await click('Подтвердить и отправить');
+  const {rows:[approval]}=await db.pool.query("SELECT id,proposed_deadline,planning_intent FROM approvals WHERE task_id=$1 AND state='pending'",[id]);
+  assert.equal(approval.planning_intent.day,days(3));
+  assert.equal(approval.proposed_deadline,new Date(days(3)+'T16:45:00+03:00').toISOString());
+  await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
+  assert.equal((await service.detail(worker,id)).personalPlan?.plannedDay,days(3));
+ }finally{
+  await service.saveRules(admin,old.config,(await service.config()).version);
+ }
+});
+
+test('changing the small-budget limit routes new deadline requests without overriding the task letter',async()=>{
+ const old=await service.config();
+ const ordinary=(await workflow.createTask(director,input(worker.id))).id;
+ const required=(await workflow.createTask(director,{...input(worker.id),title:'РПМ* Запрос постановщику'})).id;
+ const preview=(actor:User,id:string)=>service.previewDeadlineApproval(actor,id);
+ assert.deepEqual((await preview(director,ordinary)).route,[]);
+ await service.saveRules(admin,{...old.config,lowBudgetApprovalLimit:1200},old.version);
+ try{
+  assert((await preview(director,ordinary)).route.length>0);
+  assert.deepEqual((await preview(worker,required)).route.map(step=>step.userId),[director.id]);
+ }finally{
+  await service.saveRules(admin,old.config,(await service.config()).version);
+ }
+});
+
 test('clarification stays in the queue and the original returns if its only delegation is canceled',async()=>{
  await db.pool.query("UPDATE users SET position='Аналитик' WHERE id=$1",[director.id]);
  const {id}=await workflow.createTask(director,input(lead.id));

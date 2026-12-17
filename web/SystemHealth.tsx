@@ -1,10 +1,11 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {User} from '../shared/types.js';
 import {api,viewAsLink} from './api.js';
 import {EmployeeProfileEditor,type StaffDraft} from './EmployeeProfileEditor.js';
 import {mayManageStaffAccounts,mayManageStaffIdentity} from '../shared/workspace-access.js';
 import {EmployeeFilter,matchesFilter} from './SearchFilter.js';
 import {useRememberedFilter} from './remembered-filter.js';
+import type {BitrixStaffReviewItem,BitrixStaffSyncSettings,BitrixWorkProfile} from '../shared/bitrix-staff.js';
 
 export function moscowTimestamp(value:string|null|undefined){
  return value?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'})+' МСК':'—';
@@ -83,7 +84,79 @@ export function SystemHealth(){
 }
 
 type AccessPerson=User&{suggestedLogin:string;accounts:{username:string;enabled:boolean;password_login?:boolean}[];visibleTasks:number;paired_at:string|null;telegram_id:string|null;invitation_expires:string|null;
+ bitrix_profile:BitrixWorkProfile|null;bitrix_synced_at:string|null;bitrix_external_id:string|null;
  work_groups:string[]|null;work_control_override:boolean|null;work_controlled:boolean;active_session:boolean};
+const workDepartments=(profile:BitrixWorkProfile|null)=>profile?.departments.map(dept=>dept.name||'#'+dept.id).join(' · ');
+
+function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:AccessPerson[];onSynced:()=>void}){
+ const {value,error,refresh}=usePanelData<BitrixStaffSyncSettings>('/system/bitrix-staff',10000);
+ const [saving,setSaving]=useState(false),[feedback,setFeedback]=useState('');
+ const [pending,setPending]=useState<BitrixStaffReviewItem|null>(null),[matched,setMatched]=useState('');
+ const latest=useRef<string|null>(null);
+ useEffect(()=>{
+  const at=value?.lastSuccessAt;
+  if(at&&latest.current!==at){latest.current=at;onSynced();}
+ },[latest,onSynced,value?.lastSuccessAt]);
+ async function save(form?:HTMLFormElement){
+  setSaving(true);setFeedback('');
+  try{
+   const fields=form?new FormData(form):null;
+   await (fields
+    ?api('/system/bitrix-staff','PUT',{enabled:fields.has('enabled'),intervalMinutes:Number(fields.get('interval')),excludedIds:String(fields.get('excluded')||'').split(/[\s,;]+/).filter(Boolean)})
+    :api('/system/bitrix-staff/refresh','POST'));
+   setFeedback(fields?'Настройки сохранены.':'Запрос поставлен в очередь.');refresh();
+  }catch(e){setFeedback((e as Error).message);}finally{setSaving(false);}
+ }
+ async function link(){
+  const person=people.find(item=>item.id===matched);
+  if(!pending||!person||!window.confirm('Профиль Битрикса «'+pending.name+'» и профиль «'+person.name+'» принадлежат одному сотруднику?'))return;
+  setSaving(true);setFeedback('');
+  try{
+   await api('/system/bitrix-staff/link','POST',{userId:matched,externalId:pending.id,confirmed:true});
+   setPending(null);setMatched('');setFeedback('Профили связаны. Данные обновятся при ближайшей сверке.');refresh();onSynced();
+  }catch(e){setFeedback((e as Error).message);}finally{setSaving(false);}
+ }
+ return <details className="report-more">
+  <summary>Сотрудники из Битрикс24{value&&' · '+value.profileCount+' профилей'}</summary>
+  {error&&<p role="alert" className="alert error">{error}</p>}
+  {value&&<>
+   <p>{value.requestedAt?'Запрошено обновление':value.enabled?'Автообновление включено':'Автообновление выключено'} · Последний успех {moscowTimestamp(value.lastSuccessAt)}</p>
+   {value.lastError&&<p role="alert" className="alert error">{value.lastError}</p>}
+   {value.summary&&<p>Добавлено {value.summary.created} · Сопоставлено {value.summary.linkedExisting} · Обновлено {value.summary.updated} · Нужна сверка {value.summary.needsReview} · Исключено {value.summary.excluded}
+    {!value.summary.departmentsRead&&' · Часть названий подразделений недоступна по текущему подключению'}</p>}
+   {owner&&<form key={JSON.stringify([value.enabled,value.intervalMinutes,value.excludedIds])} className="work-design-form"
+    onSubmit={e=>{e.preventDefault();void save(e.currentTarget);}}>
+    <div className="editor-grid">
+     <label className="staff-control-toggle"><input name="enabled" type="checkbox" defaultChecked={value.enabled}/>Автоматически обновлять профили</label>
+     <label>Интервал, минут<input name="interval" type="number" min={10} max={1440} required defaultValue={value.intervalMinutes}/></label>
+     <label>Исключённые ID Битрикс24<textarea name="excluded" rows={3} defaultValue={value.excludedIds.join(', ')}/></label>
+    </div>
+    <div className="task-scope-actions">
+     <button className="button primary" disabled={saving}>Сохранить настройки</button>
+     <button className="button secondary" type="button" disabled={saving||!!value.requestedAt} onClick={()=>void save()}>Обновить из Битрикса</button>
+    </div>
+   </form>}
+   {!!value.review.length&&<details className="report-more"><summary>Проверить совпадения · {value.review.length}</summary>
+    <ul className="bitrix-staff-review">
+     {value.review.map(item=><li key={item.id}>
+      <div><strong>{item.name} · #{item.id}</strong><small>{item.reason}</small></div>
+      {owner&&<button type="button" className="text-button" disabled={saving} onClick={()=>{setPending(item);setMatched('');}}>Сопоставить</button>}
+     </li>)}
+    </ul>
+    {owner&&pending&&<div className="work-design-form">
+     <p>Профиль Битрикса · {pending.name} · #{pending.id}</p>
+     <EmployeeFilter label="Существующий профиль РУСПЭТ" value={matched} disabled={saving} onChange={setMatched}
+      people={people.filter(person=>!person.root_access&&!person.bitrix_external_id)}/>
+     <div className="task-scope-actions">
+      <button type="button" className="button primary" disabled={!matched||saving} onClick={()=>void link()}>Подтвердить связь</button>
+      <button type="button" className="button secondary" onClick={()=>setPending(null)}>Отмена</button>
+     </div>
+    </div>}
+   </details>}
+   {feedback&&<p role="status">{feedback}</p>}
+  </>}
+ </details>;
+}
 const groupLabels:Record<string,string>={sales:'Продажи',analytics:'Аналитика',leadership:'Руководители'};
 type Rollout={enabled:boolean;missing:StaffDraft[]};
 const accessFilters={all:'Все',ready:'Вход настроен',setup:'Нужно подключить',disabled:'Вход отключён'} as const;
@@ -164,18 +237,19 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
  }
  const entries=value?.map(person=>({person,login:staffLogin(person)}));
  const working=entries?.filter(({person})=>person.work_controlled)??[];
- const scoped=entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!!person.work_groups&&!person.work_controlled:person.work_groups?.includes(group)));
+ const scoped=entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!!person.work_groups&&!person.work_controlled:group==='bitrix'?!!person.bitrix_external_id:person.work_groups?.includes(group)));
  const counts={all:scoped?.length??0,ready:0,setup:0,disabled:0};
  for(const entry of scoped??[])counts[entry.login.state]++;
  const rank=sort==='ready'?['ready','setup','disabled']:['setup','disabled','ready'];
  const people=scoped?.filter(({person:p,login})=>(access==='all'||access===login.state)&&
-  matchesFilter([p.name,p.position,p.branch_id,roles[p.role],login.label,...(p.work_groups??[]).map(g=>groupLabels[g]),...p.accounts.map(a=>a.username)].join(' '),query))
+  matchesFilter([p.name,p.position,p.branch_id,workDepartments(p.bitrix_profile),p.bitrix_external_id,roles[p.role],login.label,...(p.work_groups??[]).map(g=>groupLabels[g]),...p.accounts.map(a=>a.username)].join(' '),query))
   .sort((a,b)=>(sort==='name'?0:rank.indexOf(a.login.state)-rank.indexOf(b.login.state))||a.person.name.localeCompare(b.person.name,'ru'));
  return <section className="panel automation-settings">
   <div className="automation-heading"><div><h2>Сотрудники и права</h2><p className="muted">Вход, Telegram, роль и контроль сроков по каждому сотруднику.</p></div>
    <div className="task-scope-actions"><button className="button primary" onClick={()=>setDraft(true)}>Добавить сотрудника</button>
     <button className="button secondary" disabled={busy||rollout.busy} onClick={()=>{refresh();rollout.refresh();}}>Обновить</button></div>
   </div>
+  <BitrixRosterSettings owner={!!actor.root_access} people={value??[]} onSynced={refresh}/>
   {rollout.value&&value&&<div className="source-banner staff-rollout-status">
    <div><strong>{rollout.value.enabled?'Подключение продаж, аналитиков и руководителей':'Действует прежний список контроля'}</strong>
     <p>Под контролем {working.length} · Вход настроен у {working.filter(p=>p.login.state==='ready').length} · Telegram подключён у {working.filter(p=>p.person.paired_at).length}</p>
@@ -221,7 +295,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
      className={access===id?'selected':''} onClick={()=>setAccess(id)}>{accessFilters[id]} <small>{counts[id]}</small></button>)}
    </div>
    <div className="filters"><select aria-label="Группа сотрудников" value={group} onChange={e=>setGroup(e.target.value)}>
-     <option value="work">Под контролем</option><option value="off">Без контроля</option><option value="all">Вся компания</option>
+     <option value="work">Под контролем</option><option value="off">Без контроля</option><option value="all">Вся компания</option><option value="bitrix">Профили Битрикса</option>
      {Object.entries(groupLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
     </select><input aria-label="Поиск сотрудника" placeholder="Имя, должность, подразделение или логин" value={query} onChange={e=>setQuery(e.target.value)}/>
     <select aria-label="Сортировка сотрудников" value={sort} onChange={e=>setSort(e.target.value)}>
@@ -232,7 +306,14 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
    const editable=mayManageStaffIdentity(actor,p);
    const accountEditable=mayManageStaffAccounts(actor)&&!p.root_access&&p.id!==actor.id;
    return <tr key={p.id}>
-    <td><strong>{p.name}</strong><br/><small>{[p.position,p.branch_id].filter(Boolean).join(' · ')}</small></td>
+    <td><strong>{p.name}</strong><br/><small>{[p.position,workDepartments(p.bitrix_profile)||p.branch_id].filter(Boolean).join(' · ')}</small>
+     {p.bitrix_profile&&<details className="report-more"><summary>Рабочий профиль · #{p.bitrix_profile.id}</summary>
+      <small>{[p.bitrix_profile.company,p.bitrix_profile.departmentTitle,p.bitrix_profile.city].filter(Boolean).join(' · ')}</small>
+      {(p.bitrix_profile.email||p.bitrix_profile.phone||p.bitrix_profile.extension)&&<div><small>{[p.bitrix_profile.email,p.bitrix_profile.phone,p.bitrix_profile.extension&&'доб. '+p.bitrix_profile.extension].filter(Boolean).join(' · ')}</small></div>}
+      {p.bitrix_profile.workProfile&&<div><small>{p.bitrix_profile.workProfile}</small></div>}
+      <small>Обновлён {moscowTimestamp(p.bitrix_synced_at)}</small>
+     </details>}
+    </td>
     <td>{p.root_access?'Владелец':roles[p.role]}{editable&&<div><button className="text-button" aria-label={'Изменить доступ для '+p.name} onClick={()=>setProfile(p)}>Изменить</button></div>}</td>
     <td>
      {rollout.value?.enabled&&p.work_groups?<label className="staff-control-toggle">

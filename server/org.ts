@@ -12,7 +12,9 @@ function requireOrgAdmin(actor:User){
 export async function orgDirectory(actor:User){
  requireOrgAdmin(actor);
  const [people,substitutions]=await Promise.all([
-  pool.query('SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN org_reporting r ON r.employee_id=u.id WHERE NOT u.root_access ORDER BY u.name,u.id'),
+  pool.query(`SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id,p.profile->'departments' AS bitrix_departments
+   FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN org_reporting r ON r.employee_id=u.id
+   LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id WHERE NOT u.root_access ORDER BY u.name,u.id`),
   pool.query('SELECT * FROM org_substitutions WHERE revoked_at IS NULL AND ends_at>now() ORDER BY starts_at,id LIMIT 100')
  ]);
  return {people:people.rows,substitutions:substitutions.rows};

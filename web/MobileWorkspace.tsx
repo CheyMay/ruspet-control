@@ -47,7 +47,7 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
     <NotificationCenter userId={user.id} items={items} readOnly={false} refresh={refresh} open={openTask}/>}
    <details className="mobile-device-notifications"><summary>Настройки каналов</summary><NotificationSettings userId={user.id}/></details>
    <a className="button secondary" href="/mobile?view=account">Вход и пароль</a>
-  </>:<BotConversation mobile initial={lesson==='phoneDecision'?'inbox':'home'} refresh={refresh}/>}
+  </>:<BotConversation mobile initial={lesson==='phoneDecision'?'inbox':'home'} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>showTour(tour.steps,index)} end={()=>{setTour(null);setScreen('guide');window.scrollTo(0,0);}}/>}
  </main>;
 }

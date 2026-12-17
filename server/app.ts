@@ -1,3 +1,4 @@
+import {bitrixStaffSettings,bitrixStaffSettingsInput,linkBitrixStaffProfile,requestBitrixStaffSync,saveBitrixStaffSettings} from './bitrix-staff-settings.js';
 import {canComplete} from '../shared/actions.js';
 import {acceptCreatorHandoff,transferTaskRole} from './workflow.js';
 import {changeClientDeal,clientDealChange,clientDealTasks,createClientDeal,newClientDeal,setClientDealTasks} from './client-deals.js';
@@ -26,6 +27,7 @@ import {listCompanies,saveCompany,getCompany,companyContacts,recordCompanyContac
 import {saveSchedule,listSchedules,toggleSchedule,saveProcess,listProcesses,previewProcess,toggleProcess} from './work-design.js';
 import {taskInput,taskPriceInput} from './task-input.js';
 import {formatPrice,priceLabels,priceBand} from '../shared/pricing.js';
+import {defaultDeadlineTime} from '../shared/task-defaults.js';
 import {changeUserAccount,createUserAccount,ownAccounts,staffAccounts,updateOwnAccount} from './account-access.js';
 import {createEmployeeProfile,linkStaffProfile,updateEmployeeProfile} from './employee-profiles.js';
 import {setStaffRollout,setStaffWorkOverride,staffRolloutStatus} from './staff-rollout.js';
@@ -98,7 +100,7 @@ import type { Task,User } from '../shared/types.js';
 declare global { namespace Express { interface Request { actor:User } } }
 const text=z.string().trim().min(1).max(4000), date=z.iso.datetime({offset:true});
 const selector=z.enum(['branchManager','salesHead','director','creator']);
-const rules=z.object({requiredPrice:z.boolean().optional(),showPlanning:z.boolean().optional(),writtenRules:z.array(z.object({text:z.string().trim().min(1).max(500),severity:z.enum(['critical','warning','info'])})).max(30).optional(),overdue:z.boolean(),missingDeadline:z.boolean(),plannedOverdue:z.boolean(),requiredFields:z.boolean(),code:z.boolean(),planning:z.boolean().optional(),responseMinLength:z.number().int().min(5).max(200),reminderMinutes:z.number().int().min(1).max(1440),maxReminders:z.number().int().min(0).max(10),routes:z.object({deadline:z.array(selector).min(1).max(4),completion:z.array(selector).min(1).max(4)})});
+const rules=z.object({defaultDeadlineTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),approvalReminderMinutes:z.number().int().min(5).max(1440).optional(),lowBudgetApprovalLimit:z.number().int().min(0).max(999999999).optional(),requiredPrice:z.boolean().optional(),showPlanning:z.boolean().optional(),writtenRules:z.array(z.object({text:z.string().trim().min(1).max(500),severity:z.enum(['critical','warning','info'])})).max(30).optional(),overdue:z.boolean(),missingDeadline:z.boolean(),plannedOverdue:z.boolean(),requiredFields:z.boolean(),code:z.boolean(),planning:z.boolean().optional(),responseMinLength:z.number().int().min(5).max(200),reminderMinutes:z.number().int().min(1).max(1440),maxReminders:z.number().int().min(0).max(10),routes:z.object({deadline:z.array(selector).min(1).max(4),completion:z.array(selector).min(1).max(4)})});
 const reportView=z.enum(['mine','created','team','sales','company']);
 const reportParameters=z.object({view:reportView.optional(),actorId:z.string().max(100).optional(),from:date.optional(),to:date.optional(),assigneeId:z.string().max(100).optional(),creatorId:z.string().max(100).optional(),priceBand:z.enum(['low','medium','high','premium','unknown']).optional(),queue:z.enum(['all','front','overdue','today','review','completed','no_deadline']).optional()});
 const viewAsHeader='X-Ruspet-View-As';
@@ -378,6 +380,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/system/bitrix-archive',async(req,res)=>res.json(await archiveStatus(req.actor)));
  app.get('/api/system/selected-managers',async(req,res)=>res.json(await selectedPilotManagers(req.actor)));
  app.get('/api/system/status',async(req,res)=>res.json(await systemStatus(req.actor)));
+ app.get('/api/system/bitrix-staff',async(req,res)=>res.json(await bitrixStaffSettings(req.actor)));
+ app.put('/api/system/bitrix-staff',async(req,res)=>res.json(await saveBitrixStaffSettings(req.actor,bitrixStaffSettingsInput.parse(req.body))));
+ app.post('/api/system/bitrix-staff/refresh',async(req,res)=>res.status(202).json(await requestBitrixStaffSync(req.actor)));
+ app.post('/api/system/bitrix-staff/link',async(req,res)=>{
+  const {externalId,userId}=z.object({externalId:z.string().regex(/^[1-9]\d{0,17}$/),userId:z.string().min(1).max(100),confirmed:z.literal(true)}).parse(req.body);
+  res.json(await linkBitrixStaffProfile(req.actor,externalId,userId));
+ });
  app.get('/api/system/staff',async(req,res)=>res.json(await staffSummary(req.actor)));
  app.post('/api/system/staff/import',express.raw({type:'application/octet-stream',limit:'3mb'}),async(req,res)=>{assert(Buffer.isBuffer(req.body),400,'Нужен файл XLSX.');const expected=req.query.confirmed===undefined?undefined:z.string().regex(/^[a-f0-9]{64}$/).parse(req.query.confirmed);res.json(await importStaff(req.actor,req.body,expected));});
  app.get('/api/system/registrations',async(req,res)=>res.json(await listRegistrations(req.actor)));
@@ -415,7 +424,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/system/pilot/queue',async(req,res)=>{assert(req.actor.role==='admin',403,'Очередь пилота видит администратор.');res.json(await pilotQueue());});
  app.post('/api/system/access/:id/account',async(req,res)=>{const input=z.object({username:accountUsername}).parse(req.body);res.status(201).json(await createUserAccount(req.actor,String(req.params.id),input.username));});
  app.get('/api/operations',async(req,res)=>{assert(req.actor.role!=='employee',403,'Расписание доступно руководителю.');res.json(await operationsStatus());});
- app.put('/api/operations',async(req,res)=>{const time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);await saveAutomation(req.actor,z.object({enabled:z.boolean(),morning:time,evening:time}).parse(req.body));await tick();res.json({ok:true});});
+ app.put('/api/operations',async(req,res)=>{const time=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);await saveAutomation(req.actor,z.object({enabled:z.boolean(),morning:time,evening:time,plan_review_lead_minutes:z.number().int().min(0).max(240).optional()}).parse(req.body));await tick();res.json({ok:true});});
  app.post('/api/operations/retry',async(req,res)=>{await retryJob(req.actor,z.object({key:text}).parse(req.body).key);await tick();res.json({ok:true});});
  app.get('/api/telegram/status',async(req,res)=>{res.json(await pilotStatus(req.actor));});
  app.post('/api/telegram/pairing',async(req,res)=>res.json(await pairPilot(req.actor,z.object({userId:z.string().max(100).optional()}).parse(req.body||{}).userId)));
@@ -496,7 +505,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   if(!values.title)fieldsToCheck.push('название');
   if(values.assignee&&!person)fieldsToCheck.push('исполнителя');
   if(values.deadline&&!/^без срока$/iu.test(values.deadline)){
-   try{deadline=parseMoscowInput(values.deadline,now,{defaultTime:'18:00'});}catch{fieldsToCheck.push('крайний срок');}
+   try{deadline=parseMoscowInput(values.deadline,now,{defaultTime:defaultDeadlineTime((await service.config()).config)});}catch{fieldsToCheck.push('крайний срок');}
   }
   res.json({transcript,values,deadline,assigneeId:person?.id,fieldsToCheck});
  });

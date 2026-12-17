@@ -204,8 +204,8 @@ export function TaskHints({title,description,companyId,tasks,users,owner}:{title
   </li>)}</ul></>}
  </aside>;
 }
-export function deadlineShortcut(days:number){
+export function deadlineShortcut(days:number,time:string){
  const date=new Date(Date.now()+10800000);
- date.setUTCDate(date.getUTCDate()+days);date.setUTCHours(18,0,0,0);
- return date.toISOString().slice(0,16);
+ date.setUTCDate(date.getUTCDate()+days);
+ return date.toISOString().slice(0,10)+'T'+time;
 }

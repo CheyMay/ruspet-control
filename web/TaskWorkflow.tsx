@@ -168,8 +168,8 @@ function readDraft(key:string):Partial<TaskDraft>{
 function storeDraft(key:string,value?:TaskDraft){
  try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);}catch{}
 }
-export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,onConditional,companyId:initialCompany,deal,canLink,availableTasks}:{
- task:Task|null;showPlanning:boolean;users:User[];user:User;busy:boolean;save:Act;close:()=>void;
+export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,deadlineTime,onConditional,companyId:initialCompany,deal,canLink,availableTasks}:{
+ task:Task|null;showPlanning:boolean;deadlineTime:string;users:User[];user:User;busy:boolean;save:Act;close:()=>void;
  copyOf?:Task;parent?:Task;step?:TaskChecklistItem;
  saveError?:string;
  onConditional?:(draft:import('./WorkDesign.js').ProcessDraft)=>void;
@@ -182,7 +182,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const [error,setError]=useState(''),[assignees,setAssignees]=useState<User[]|null>(null),[assigneeRetry,setAssigneeRetry]=useState(0);
  const [title,setTitle]=useState(draft.title??initial?.title??step?.title??''),[description,setDescription]=useState(draft.description??initial?.description??'');
  const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):step&&parent?String(taskPrice(parent)??''):''));
- const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??(step?.dueDay?[step.dueDay+'T18:00',localDate(parent?.deadline)||'9999'].sort()[0]:localDate(step?parent?.deadline:copyOf?.deadline)));
+ const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??(step?.dueDay?[step.dueDay+'T'+deadlineTime,localDate(parent?.deadline)||'9999'].sort()[0]:localDate(step?parent?.deadline:copyOf?.deadline)));
  const [branch,setBranch]=useState(draft.branch??(initial&&initial.branch_id!==unassignedBranch?initial.branch_id:''));
  const [companyId,setCompanyId]=useState(()=>{
   if(deal)return deal.companyId;
@@ -322,8 +322,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
     mode==='once'?<div className="compose-deadline">
      <label>Крайний срок · МСК<input type="datetime-local" name="deadline" max={step?localDate(parent?.deadline)||undefined:undefined} value={deadline} onChange={e=>setDeadline(e.target.value)}/></label>
      <div className="compose-deadline-shortcuts" aria-label="Быстрые сроки">{[[0,'Сегодня'],[1,'Завтра'],[7,'Через неделю']].map(([days,label])=>
-      <button className="text-button" key={days} type="button" title="В 18:00 МСК" disabled={new Date(deadlineShortcut(Number(days))+':00+03:00')<=new Date()}
-       onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days)));}}>{label} · 18:00</button>)}</div>
+      <button className="text-button" key={days} type="button" title={'В '+deadlineTime+' МСК'} disabled={new Date(deadlineShortcut(Number(days),deadlineTime)+':00+03:00')<=new Date()}
+       onClick={()=>{setEdited(true);setDeadline(deadlineShortcut(Number(days),deadlineTime));}}>{label} · {deadlineTime}</button>)}</div>
      {deadline&&new Date(deadline+':00+03:00')<new Date()&&<small className="muted">Этот срок уже прошёл</small>}
     </div>:mode==='repeat'&&<label>Первый запуск · МСК<input type="datetime-local" name="startsAt" required value={schedule.startsAt??''} onChange={e=>setSchedule({...schedule,startsAt:e.target.value})}/></label>}
   </div>

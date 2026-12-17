@@ -68,8 +68,10 @@ export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previou
 
 export async function savedPolicyRoute(db:Db,task:Task,approval:Approval):Promise<Step[]>{
  const policyBase=approval.type==='completion'?await completionPolicySteps(db,task,approval.requester_id):
-  await policyApprovalSteps(db,task,approval.requester_id,async()=>
-   legacyDeadlineSteps(db,task,approval.requester_id,(await config(db)).config.routes.deadline));
+  await policyApprovalSteps(db,task,approval.requester_id,async()=>{
+   const {routes,lowBudgetApprovalLimit}=(await config(db)).config;
+   return legacyDeadlineSteps(db,task,approval.requester_id,routes.deadline,lowBudgetApprovalLimit);
+  });
  const base=await withBranchReview(db,task,approval.requester_id,policyBase,approval.branch_review_user_id)??[];
  return appendTaskReviewers(base,approval.additional_reviewers??[],approval.requester_id).map(step=>{
   if(step.requiredByPolicy)return step;
@@ -149,6 +151,7 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
   AND state='pending' AND canceled_at IS NULL AND task_version=$2 FOR UPDATE`,[after.id,before.version]);
  if(!rows.length)return;
  const hierarchy=await approvalHierarchy(db);
+ const {lowBudgetApprovalLimit}=(await config(db)).config;
  const changes=fields.map(field=>{
   const value=(t:Task)=>{const v=fieldValue(t,field);return typeof v==='string'||typeof v==='number'||typeof v==='boolean'?v:null;};
   return {field,before:value(before),after:value(after)};
@@ -169,11 +172,11 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
    continue;
   }
   const recheck=fields.some(field=>['price','assignee_id','creator_id','branch_id'].includes(field));
-  const low=!policyApplies&&recheck&&approval.type==='deadline'?lowBudgetDeadlineRoute(after,approval.requester_id):undefined;
+  const low=!policyApplies&&recheck&&approval.type==='deadline'?lowBudgetDeadlineRoute(after,approval.requester_id,lowBudgetApprovalLimit):undefined;
   if(low===null&&!approval.additional_reviewers?.length){await cancelTaskApproval(db,approval,actorId,'Постановщик может изменить срок низкобюджетной задачи без дополнительного этапа',{source,fields});continue;}
   const calculated=policyApplies?null:approval.type==='completion'?completionApprovalRoute(after):
    low===null?[]:low!==undefined?await withBranchReview(db,after,approval.requester_id,low,approval.branch_review_user_id):
-   hierarchy&&recheck?(hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,after,approval.requester_id,approval.branch_review_user_id):configuredApprovalRoute(hierarchy,after,approval.requester_id)):null;
+   hierarchy&&recheck?(hierarchy.creator_first?await creatorFirstRoute(db,hierarchy,after,approval.requester_id,approval.branch_review_user_id,lowBudgetApprovalLimit):configuredApprovalRoute(hierarchy,after,approval.requester_id,lowBudgetApprovalLimit)):null;
   let policyRoute:Step[]|null=null,policyIssue=false;
   if(policyApplies){
    try{policyRoute=await savedPolicyRoute(db,after,approval);}
