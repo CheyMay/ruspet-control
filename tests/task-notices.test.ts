@@ -144,7 +144,7 @@ test('turning off work control stops automatic checks while new assignments and 
 test('a fixed-time reminder is delivered once with general digests off',async()=>{
  const {saveFixedTime}=await import('../server/fixed-task-time.js');
  const {deliver}=await import('../server/telegram-pilot.js');
- const day=futureDay(3),now=at(day,'08:02');
+ const day=futureDay(3),now=at(day,'10:32');
  const id=await makeTask('Фиксированная встреча',null);
  await saveFixedTime(director,id,{start:at(day,'11:00').toISOString(),end:at(day,'12:00').toISOString(),version:1,revision:0});
  const config=(await db.pool.query('SELECT delivery,task_delivery,deadline_delivery FROM telegram_settings WHERE id=1')).rows[0];
@@ -671,7 +671,7 @@ test('Telegram topics and push settings are independent',async()=>{
   telegramDigest:true,telegramTopics:{assignments:false},pushEnabled:false,pushTopics:{deadlines:false}
  })).status,200);
  const saved=await api(worker,'/notifications/preferences');
- assert.deepEqual(saved.body,{telegramDigest:true,telegramTopics:{assignments:false},pushEnabled:false,pushTopics:{deadlines:false}});
+ assert.deepEqual(saved.body,{telegramDigest:true,telegramTopics:{assignments:false},pushEnabled:false,pushTopics:{deadlines:false},fixedLeadMinutes:30});
  const id=await makeTask('Проверка подписки на назначения',null);
  const now=at('2035-02-01','10:15');
  await assignmentTime(id,at('2035-02-01','10:00'));
@@ -697,9 +697,12 @@ test('an unacknowledged assignment stays pending and combined acceptance with pl
  const month=await calendar.personalCalendar(actor,'2035-03');
  assert.equal(Date.parse(month.deadlines?.find(task=>task.id===id)?.deadline??''),+stamp);
  assert.equal(month.scheduled.find(task=>task.id===id)!.plan.plannedDay,plannedDay);
- const reminder=(await db.pool.query('SELECT body,due_at FROM task_alerts WHERE task_id=$1',[id])).rows[0];
- assert.match(reminder.body,/Ваш план на 11\.03\.2035/);
- assert.equal(reminder.due_at,at(plannedDay,'09:00').toISOString());
+ const {notifyWorkPlans}=await import('../server/workday-digests.js');
+ await notifyWorkPlans(at(plannedDay,'09:00'),'morning');
+ const {rows:[notice]}=await db.pool.query('SELECT body FROM outbox WHERE dedupe_key=$1',['work-plan:morning:'+plannedDay+':'+actor.id]);
+ assert.match(notice.body,/День работы/);
+ assert.match(notice.body,/Назначение с отдельным личным планом/);
+ assert.equal((await db.pool.query('SELECT 1 FROM task_alerts WHERE task_id=$1',[id])).rowCount,0);
 });
 
 test('clearing existing assignments leaves the task active without recording acceptance',async()=>{
@@ -763,7 +766,7 @@ test('Telegram plans new assignments and can submit expired work directly from a
  assert.equal(planned.personalPlan?.plannedDay,'2035-03-20');
  assert(planned.personalPlan?.plannedAt&&planned.personalPlan?.acceptedAt);
  assert.equal(planned.events.filter(event=>event.kind==='assignment_accepted').length,1);
- assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[assigned])).rowCount,1);
+ assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[assigned])).rowCount,0);
  assert.equal(planned.task.deadline,at('2035-03-20','16:00').toISOString());
  assert(!(await api(manager,'/notifications')).body.some((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment));
  assert.equal(await notices.claimTelegramTaskNotice(manager,chatId,at('2035-03-13','10:10')),null);
@@ -837,7 +840,7 @@ test('web acknowledgement requires a plan and cannot schedule beyond the task de
   const after=await service.detail(manager,id);
   assert.equal(after.task.deadline,before.task.deadline);assert.equal(after.task.version,before.task.version);
   assert.equal(after.assignmentReceipt?.state,'accepted');assert.equal(after.events.filter(event=>event.kind==='assignment_accepted').length,1);
-  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[id])).rowCount,1);
+  assert.equal((await db.pool.query('SELECT id FROM task_alerts WHERE task_id=$1 AND personal_plan_epoch IS NOT NULL',[id])).rowCount,0);
   const submitted=await api(manager,path+'/review','POST',{action:'submit',comment:'Готовый результат после ознакомления',expectedVersion:after.task.version});
   assert.equal(submitted.status,200);assert.equal((await service.detail(manager,id)).task.status,'review');
   assert.equal((await api(director,path+'/review','POST',{action:'accept',comment:'',expectedVersion:after.task.version+1})).status,200);

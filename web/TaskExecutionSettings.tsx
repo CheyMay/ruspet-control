@@ -135,7 +135,7 @@ export function TaskLifecycle({detail,user,busy,act}:{detail:TaskDetail;user:Use
  const manage=user.role==='admin'||isWorkingUser(user,task.creator_id);
  const actions:(keyof typeof lifecycleLabels)[]=[];
  if(task.status==='review'&&submission&&!submission.automatic&&(user.role==='admin'||isWorkingUser(user,submission.author_id))&&
-  (!approval||approval.type==='completion'&&approval.current_step===0))actions.push('withdraw');
+  (!approval||approval.type==='completion'&&!approval.cancel_task&&approval.current_step===0))actions.push('withdraw');
  if(manage)actions.push(task.status==='active'||task.status==='review'?'cancel':'reopen');
  if(!actions.length)return null;
  return <div className="calendar-actions">

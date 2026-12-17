@@ -19,7 +19,7 @@ export function evaluate(task: Task, rules: Rules, now = new Date(), allTasks:Ta
  if(task.status==='completed'||task.status==='canceled'||isSelfTask(task)||exclusionReason(task)) return [];
  const result: {rule:string;severity:string;message:string}[]=[];
  const add=(rule:string,message:string,severity='warning')=>result.push({rule,message,severity});
- if(rules.requiredPrice!==false&&taskPrice(task)===null)add('missing_price','Не заполнена обязательная цена задачи');
+ if((task.price_required??(rules.requiredPrice!==false))&&taskPrice(task)===null)add('missing_price','Не заполнена обязательная цена задачи');
  if(rules.overdue && taskQueue(task,now)==='overdue') add('overdue','Срок прошёл до начала сегодняшнего дня','critical');
  if(rules.overdue && elapsedToday(task,now)) add('elapsed_today','Время выполнения истекло сегодня','warning');
  if(rules.missingDeadline && !task.deadline) add('missing_deadline','Не указан крайний срок');

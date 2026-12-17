@@ -28,7 +28,7 @@ export async function changeTaskLifecycle(actor:User,id:string,input:z.infer<typ
    const submission=(await db.query("SELECT * FROM task_submissions WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL FOR UPDATE",[id])).rows[0];
    assert(task.status==='review'&&submission,409,'На приёмке уже нет открытой сдачи.');
    assert(!submission.automatic&&(isWorkingUser(actor,submission.author_id)||actor.role==='admin'),403,'Отозвать сдачу может её автор или администратор.');
-   assert(!pending||pending.type==='completion'&&pending.current_step===0,409,'Решение по сдаче уже принято на одном из этапов.');
+   assert(!pending||pending.type==='completion'&&!pending.cancel_task&&pending.current_step===0,409,'Решение по сдаче уже принято на одном из этапов.');
   }else{
    assert(canConfigureTaskReviewers(actor,task),403,'Действие доступно постановщику или администратору.');
    assert(action==='cancel'?task.status==='active'||task.status==='review':task.status==='completed'||task.status==='canceled',

@@ -132,8 +132,11 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  const owner=delegated?(await db.query<User>('SELECT * FROM users WHERE id=$1',[input.assigneeId])).rows[0]:await validateTaskAssignment(db,u,input),id='L-'+randomUUID().slice(0,8);
  assert(!input.workDay||!input.fixedTime,400,'Выберите день работы или фиксированное время.');
  if(input.workDay||input.fixedTime)assert(isWorkingUser(u,owner.id)&&!delegated,403,'Запланировать при создании можно задачу для себя.');
+ const source=delegated??copy;
+ const priceRequired=input.priceRequired??(source?source.price_required??null:input.price===undefined?false:null);
+ if(input.priceRequired===true)assert(input.price!==undefined,400,'Укажите цену или снимите требование к цене.');
  const branch=delegated?.branch_id??await resolveTaskBranch(db,u,owner,input.branchId,copy);
- const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical,delegation_part,client_deal_id) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20,$21,$22) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,delegated?.code??input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price??null,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??true,input.critical??copy?.critical??false,origin?.part??null,clientDealId??null])).rows[0];
+ const task=(await db.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,price,deadline,original_deadline,planned_start,planned_end,status,priority,code,important,customer_risk,parent_id,custom_fields,company_id,delegated_from_id,result_required,critical,delegation_part,client_deal_id,price_required) VALUES($1,$2,$3,$4,$5,$6,$14,$7,$7,$8,$9,'active',$18,$10,$11,$12,$13,$15,$16,$17,$19,$20,$21,$22,$23) RETURNING *",[id,input.title,input.description,branch,owner.id,u.id,input.deadline,input.plannedStart,input.plannedEnd,delegated?.code??input.title.split(/\s/)[0],input.important,input.customerRisk,input.parentId,input.price??null,JSON.stringify(input.customFields??[]),input.companyId??null,delegated?.id??null,input.priority??copy?.priority??'normal',resultRequiredByCode(input.title)??input.resultRequired??copy?.result_required??true,input.critical??copy?.critical??false,origin?.part??null,clientDealId??null,priceRequired])).rows[0];
  if(input.groupId)await groupTask(u,id,input.groupId,db,task);
  if(input.companyEpicId)await groupCompanyTask(u,id,input.companyEpicId,db,task);
  if(delegated){
@@ -186,11 +189,11 @@ async function delegationContext(actor:User,id:string,db:Db){
  const people=(await newTaskAssignees(actor,db)).filter(person=>person.id!==actor.id);
  return {task,team,people};
 }
-export async function delegationTargets(actor:User,id:string,companyId?:string,db:Db=pool){
+export async function delegationTargets(actor:User,id:string,companyId?:string,db:Db=pool,allStaff=false){
  const {task,team,people}=await delegationContext(actor,id,db);
  const responsibility=await resolveCompanyResponsibility(task,team,db,companyId);
  if(companyId&&!globalAccess(actor))assert(responsibility.managerId,403,'Выберите клиента, с которым работает ваш подчинённый.');
- const recipients=[actor,...people];
+ const recipients=[actor,...team];
  const rows=(await db.query<{id:string;active:number;overdue:number;today:number}>(`SELECT t.assignee_id AS id,count(*)::int active,
   count(*) FILTER(WHERE t.deadline<now())::int overdue,
   count(*) FILTER(WHERE (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=(now() AT TIME ZONE 'Europe/Moscow')::date)::int today
@@ -201,7 +204,7 @@ export async function delegationTargets(actor:User,id:string,companyId?:string,d
   const days=calendar[person.id];
   return [person.id,{...(rows.find(row=>row.id===person.id)??{active:0,overdue:0,today:0}),days,suggestedDay:suggestWorkDay(days)}];
  }));
- return {version:task.version,people,selfId:actor.id,responsibility,workload};
+ return {version:task.version,people:allStaff?people:team,selfId:actor.id,responsibility,workload};
 }
 export async function delegationClients(actor:User,id:string,query:string,db:Db=pool){
  const {task,team}=await delegationContext(actor,id,db);

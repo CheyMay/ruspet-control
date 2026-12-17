@@ -597,7 +597,15 @@ test('a cancellation requiring the sales head stays open until approval',async()
  const approval=(await service.detail(head,id)).approvals.find(item=>item.cancel_task&&item.state==='pending')!;
  assert.ok(approval);
  assert.equal(approval.route[0].userId,head.id);
- await service.decide(head,approval.id,{decision:'approve',comment:'',expectedStep:0,expectedRevision:approval.action_revision});
+ const {botView,botClick}=await import('../server/bot.js');
+ const channel='web:cancel-check';
+ const review=await botView(head,channel,{op:'task_approval',id});
+ assert.match(review.text,/Запрос: отмена задачи/);
+ const action=review.buttons.flat().find(button=>button.text==='Согласовать отмену')!;
+ const confirmation=await botClick(head,channel,action.token);
+ assert.match(confirmation.text,/Согласовать отмену задачи/);
+ const confirm=confirmation.buttons.flat().find(button=>button.text==='Да, согласовать отмену')!;
+ await botClick(head,channel,confirm.token);
  assert.equal((await task(id)).status,'canceled');
 });
 

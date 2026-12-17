@@ -220,7 +220,7 @@ export async function deliver(now=new Date()){
   (${topicOn('telegram','approvals')} OR ${topicOn('telegram','acceptance')} OR ${topicOn('telegram','changes')} OR ${topicOn('telegram','assignments')}) AS approvals_enabled
   FROM telegram_binding b JOIN users u ON u.id=b.user_id JOIN ruspet_active_staff s ON s.id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id
   CROSS JOIN (SELECT staff_work_ids() ids) scope
-  WHERE ($1 OR EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.management_notice->>'kind'='work-plan'
+  WHERE ($1 OR EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay')
    AND o.created_at>=greatest(b.paired_at,now()-interval '24 hours')) OR u.role IN ('admin','branch_manager','sales_head','director') OR EXISTS(
     SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.read_at IS NULL AND o.withdrawn_at IS NULL
      AND o.created_at>now()-interval '2 days' AND (${approvalNoticeKind})
@@ -320,7 +320,7 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
   AND o.created_at BETWEEN $2::timestamptz-interval '24 hours' AND $2
   AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests','work-plan')) OR ($4 AND o.management_notice->>'kind' IN ('workday','client-requests')
    AND (staff_work_ids() IS NULL OR o.recipient_id=ANY(staff_work_ids()))
-   AND o.dedupe_key=(o.management_notice->>'kind')||':'||$5||':'||$1 AND o.created_at>=$6::timestamptz) OR ($7 AND o.management_notice->>'kind'='work-plan' AND o.created_at>=$6::timestamptz))
+   AND o.dedupe_key=(o.management_notice->>'kind')||':'||$5||':'||$1 AND o.created_at>=$6::timestamptz) OR ($7 AND (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND o.created_at>=$6::timestamptz))
   AND (o.management_notice->>'kind'<>'approval-batch-ready' OR
    (o.created_at AT TIME ZONE 'Europe/Moscow')::date=($2::timestamptz AT TIME ZONE 'Europe/Moscow')::date
    AND ($2::timestamptz AT TIME ZONE 'Europe/Moscow')::time<'15:00')

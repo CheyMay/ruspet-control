@@ -16,7 +16,7 @@ export type CustomField=z.infer<typeof customFieldsInput>;
 export const taskPriceInput=z.number().finite().min(0).max(999999999999.99).refine(n=>Math.abs(n*100-Math.round(n*100))<0.001);
 
 export const taskInput=z.object({
- price:taskPriceInput.optional(),
+ price:taskPriceInput.optional(),priceRequired:z.boolean().optional(),
  codeOptions:z.object({frequency:z.enum(['once','repeat']),route:z.enum(['В','П','З']),size:z.enum(['Б','М'])}).optional(),
  workDay:z.iso.date().optional(),fixedTime:z.object({start:z.iso.datetime({offset:true}),end:z.iso.datetime({offset:true})}).optional(),
  acceptanceRequired:z.boolean().nullable().optional(),resultRequired:z.boolean().optional(),

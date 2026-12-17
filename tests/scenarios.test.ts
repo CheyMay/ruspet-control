@@ -947,9 +947,15 @@ test('planning is hidden by default, preserves archived reports and enables the 
  try{assert((await service.listReports(admin,{kind:'nextday',page:0})).items.some((r:any)=>r.id===report.id));await automation.saveAutomation(admin,{enabled:true,morning:'09:00',evening:'18:00'});await automation.tick(new Date('2035-01-11T18:01:00+03:00'));assert.equal((await db.pool.query("SELECT count(*)::int n FROM reports WHERE day='2035-01-11' AND kind='daily' AND slot='scheduled-evening'")).rows[0].n,1);}finally{const current=await service.config();await service.saveRules(admin,cfg.config,current.version);await automation.saveAutomation(admin,{enabled:false,morning:'09:00',evening:'18:00'});}
 });
 
-test('price is required for new tasks, can be edited with audit, and stays unchanged when omitted in an unrelated edit',async()=>{
- const {price:_,...without}=taskInput;assert.equal((await request('admin','/tasks',without)).status,400);assert.equal((await request('admin','/tasks',{...taskInput,price:-1})).status,400);
- const created=await request('admin','/tasks',{...taskInput,price:0});assert.equal(created.status,201);const id=created.data.id;
+test('price may be omitted on creation and changes only on an explicit edit',async()=>{
+ const {price:_,...without}=taskInput;assert.equal((await request('admin','/tasks',{...taskInput,price:-1})).status,400);
+ const created=await request('admin','/tasks',without);assert.equal(created.status,201);const id=created.data.id;
+ const noPrice=(await service.detail(users.find(u=>u.id==='admin')!,id)).task;
+ assert.equal(noPrice.price,null);
+ assert.equal(noPrice.price_required,false);
+ const {evaluate}=await import('../server/domain.js');
+ assert(!evaluate(noPrice,{...(await service.config()).config,requiredPrice:true}).some(item=>item.rule==='missing_price'));
+ assert.equal((await request('admin','/tasks',{...without,priceRequired:true})).status,400);
  assert.equal((await request('admin',`/tasks/${id}`,{...taskInput,price:55000,expectedVersion:1,reason:'Уточнение цены по документам'},'PUT')).status,200);
  assert.equal((await request('admin',`/tasks/${id}`,{...without,description:'Описание с сохранением цены',expectedVersion:2,reason:'Уточнение содержания работы'},'PUT')).status,200);
  const t=(await service.detail(users.find(u=>u.id==='admin')!,id)).task;assert.equal(Number(t.price),55000);assert.equal((await db.pool.query("SELECT data FROM task_events WHERE task_id=$1 AND kind='task_edited' ORDER BY created_at",[id])).rows[0].data.after.price,'55000.00');
@@ -1637,7 +1643,7 @@ test('repeating a task write after a lost response returns the saved result once
  assert.equal((await db.pool.query('SELECT id FROM decisions WHERE approval_id=$1',[approval.data.id])).rowCount,1);
 });
 
-test('sales assignment needs acceptance in web and bot, creates a private calendar entry and one reminder',async t=>{
+test('sales assignment needs acceptance in web and bot, adds a private calendar entry and includes it in the morning digest',async t=>{
  const initial=users.find(user=>user.id==='anna')!;
  await db.pool.query("UPDATE users SET position='Менеджер по продажам' WHERE id=$1",[initial.id]);
  t.after(()=>db.pool.query('UPDATE users SET position=$1 WHERE id=$2',[initial.position,initial.id]));
@@ -1678,12 +1684,14 @@ test('sales assignment needs acceptance in web and bot, creates a private calend
  assert.equal(own.canLogWork,false);assert.equal(own.scheduled.find((row:{id:string})=>row.id===id).plan.plannedDay,plannedDay);
  assert(!(await request('admin','/personal-calendar?month='+month)).data.scheduled.some((row:{id:string})=>row.id===id));
 
- const {generateWebPlanNotices}=await import('../server/personal-calendar.js');
+ const {notifyWorkPlans}=await import('../server/workday-digests.js');
  const {pendingAlerts}=await import('../server/reminders.js');
  const due=new Date(plannedDay+'T09:00:01+03:00');
- await generateWebPlanNotices(due);await generateWebPlanNotices(due);
- assert.equal((await pendingAlerts(manager,due,null,false)).filter(a=>a.task_id===id&&a.personal_plan_epoch).length,1);
- assert.equal((await request(manager.id,'/notifications')).data.filter((n:{task_id:string;body:string})=>n.task_id===id&&n.body.includes('Ваш план')).length,1);
+ await notifyWorkPlans(due,'morning');await notifyWorkPlans(due,'morning');
+ assert.equal((await pendingAlerts(manager,due,null,false)).filter(a=>a.task_id===id&&a.personal_plan_epoch).length,0);
+ const planNotices=(await request(manager.id,'/notifications')).data.filter((n:{management_notice?:{kind:string};body:string})=>
+  n.management_notice?.kind==='work-plan'&&n.body.includes(template.title));
+ assert.equal(planNotices.length,1);
  const reminders=(await request('admin',path+'/reminders')).data;
  assert(!(reminders.alerts??[]).some((alert:{body:string})=>alert.body.includes('Ваш план')));
 

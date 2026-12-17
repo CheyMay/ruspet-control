@@ -1,3 +1,4 @@
+import {useState} from 'react';
 import {TaskId} from './TaskId.js';
 import {taskNumber} from '../shared/task-number.js';
 import {ArrowRight,CalendarDays,Clock3,ListTodo} from 'lucide-react';
@@ -13,6 +14,7 @@ type Props={data:Bootstrap;queue:WorkQueue;open:(id:string,tab?:string)=>void;ta
 const timestamp=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 
 export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,calendar,complete,busy=false,legacy=false}:Props){
+ const [waitingOpen,setWaitingOpen]=useState(false),[waitingLimit,setWaitingLimit]=useState(3);
  const own=data.tasks.filter(task=>task.assignee_id===data.user.id&&(task.status==='active'||task.status==='review'));
  const focus=[...new Map([...queue.overdue,...queue.today,...queue.next].map(item=>[item.task.id,item])).values()];
  const metrics=[{bucket:'overdue',Icon:Clock3},{bucket:'today',Icon:CalendarDays},{bucket:'next',Icon:ListTodo},{bucket:'waiting',Icon:Clock3},{bucket:'planned',Icon:ListTodo}] as const;
@@ -28,9 +30,22 @@ export function ManagerHome({data,queue,open,tasks,placed,actions,team,sales,cal
    </div>
   </section>
   <div className="personal-metrics">
-   {metrics.filter(({bucket})=>legacy||bucket==='overdue'||bucket==='today'||bucket==='waiting').map(({bucket,Icon})=><button type="button" key={bucket} onClick={()=>actions(bucket)}>
+   {metrics.filter(({bucket})=>legacy||bucket==='overdue'||bucket==='today'||bucket==='waiting').map(({bucket,Icon})=><button type="button" key={bucket} aria-expanded={!legacy&&bucket==='waiting'?waitingOpen:undefined}
+    onClick={()=>{if(!legacy&&bucket==='waiting'){setWaitingOpen(!waitingOpen);setWaitingLimit(3);}else actions(bucket);}}>
     <Icon size={19}/><strong>{queue[bucket].length}</strong><span>{workLabels[bucket]}</span><ArrowRight size={15}/></button>)}
   </div>
+  {!legacy&&waitingOpen&&<section className="panel personal-focus" aria-label="Ждут действия коллеги">
+   <div className="panel-heading"><h2>Ждут действия коллеги</h2></div>
+   {queue.waiting.slice(0,waitingLimit).map(item=><div className="personal-task-row" key={item.task.id}>
+    <TaskId number={taskNumber(item.task)} className="home-task-number"/>
+    <button type="button" className="focus-task" onClick={()=>open(item.task.id,item.tab)}>
+     <div><strong>{item.task.title}</strong><small>{[item.label,data.users.find(person=>person.id===item.ownerId)?.name].filter(Boolean).join(' · ')}</small></div>
+     <ArrowRight size={17}/>
+    </button>
+   </div>)}
+   {!queue.waiting.length&&<p className="personal-empty">Задач в ожидании нет.</p>}
+   {queue.waiting.length>waitingLimit&&<button type="button" className="text-button" onClick={()=>setWaitingLimit(waitingLimit+5)}>Показать ещё</button>}
+  </section>}
   <section className="panel personal-focus">
    <div className="panel-heading"><div><h2>С чего начать</h2><p>Ближайшие задачи, по которым сейчас ход за вами.</p></div>
     {legacy&&<button type="button" className="text-button" onClick={()=>actions()}>Все сроки и действия <ArrowRight size={15}/></button>}</div>

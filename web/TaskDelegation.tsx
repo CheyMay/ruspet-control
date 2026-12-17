@@ -48,8 +48,8 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   if(!show||!available)return;
   let active=true;
   setTargets(null);
-  const query=clientId?'?companyId='+encodeURIComponent(clientId):'';
-  void api<DelegationTargets>('/tasks/'+encodeURIComponent(task.id)+'/delegation-targets'+query)
+  const query=new URLSearchParams({allStaff:'1',...(clientId?{companyId:clientId}:{})});
+  void api<DelegationTargets>('/tasks/'+encodeURIComponent(task.id)+'/delegation-targets?'+query)
    .then(result=>{
     if(!active)return;
     if(result.version!==task.version){setError('Карточка изменилась. Откройте задачу заново.');return;}

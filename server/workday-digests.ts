@@ -8,6 +8,7 @@ import type {User} from '../shared/types.js';
 
 export async function prepareWorkdayDigests(now:Date){
  const day=businessDay(now);
+ const evening=await workPlanBodies(now,'evening');
  const people=(await pool.query<User&{plan:boolean;creator:boolean}>(`WITH scope AS (
   SELECT staff_work_ids() ids
  ), work AS (
@@ -29,7 +30,9 @@ export async function prepareWorkdayDigests(now:Date){
   const plan=person.plan?await makeReport(person,'nextday','scheduled-workday-plan',now,{view:'mine'},true):null;
   const placed=person.creator?await makeReport(person,'daily','scheduled-workday-created',now,{view:'created'},true):null;
   const lines=['РУСПЭТ · Итоги рабочего дня'];
-  if(plan?.summary?.stateAvailable){
+  const body=evening.bodies.get(person.id);
+  if(body)lines.push(body);
+  if(plan?.summary?.stateAvailable&&(!body||plan.summary.tomorrow.day!==evening.day)){
    const next=plan.summary.tomorrow;
    const date=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Moscow'}).format(new Date(next.day+'T12:00:00+03:00'));
    lines.push('План · '+date, next.total?`Начать с просрочек · ${next.overdue}. Срок в этот день · ${next.today}.`:'Задач с крайним сроком на этот день или раньше сейчас нет.');
@@ -44,15 +47,17 @@ export async function prepareWorkdayDigests(now:Date){
   if(plan||placed){
    if(lines.length===1)lines.push('Сводка доступна в отчётах.');
    await managementNotice(pool,person.id,lines.join('\n'),'workday:'+day+':'+person.id,
-    {kind:'workday',...(plan?{planReportId:plan.id}:{}),...(placed?{creatorReportId:placed.id}:{})},now);
+    {kind:'workday',...(body?{workPlanDay:evening.day}:{}),...(plan?{planReportId:plan.id}:{}),...(placed?{creatorReportId:placed.id}:{})},now);
+   evening.bodies.delete(person.id);
    if(plan)ids.push(plan.id);
    if(placed)ids.push(placed.id);
   }
  }
+ await publishWorkPlans(now,'evening',evening);
  return ids;
 }
 
-export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){
+async function workPlanBodies(now:Date,slot:'morning'|'evening'){
  const today=businessDay(now);
  const tomorrow=businessDay(new Date(+now+86400000));
  const day=slot==='morning'?today:tomorrow;
@@ -72,6 +77,7 @@ export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){
   const list=users.get(task.user_id)??[];
   list.push(task);users.set(task.user_id,list);
  }
+ const bodies=new Map<string,string>();
  for(const [userId,list] of users){
   const lines=[slot==='morning'?'На сегодня':'На завтра'];
   const append=(heading:string,rows:typeof list)=>{
@@ -85,6 +91,17 @@ export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){
   append('Фиксированное время',list.filter(task=>task.fixed_start&&businessDay(task.fixed_start)===day)
    .map(task=>({...task,title:new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(new Date(task.fixed_start!))+' · '+task.title})));
   if(slot==='evening')append('Осталось по плану сегодня',list.filter(task=>task.plan_day===today||task.fixed_start&&businessDay(task.fixed_start)===today));
-  if(lines.length>1)await managementNotice(pool,userId,lines.join('\n'),'work-plan:'+slot+':'+today+':'+userId,{kind:'work-plan',day},now);
+  if(lines.length>1)bodies.set(userId,lines.join('\n'));
  }
+ return {day,bodies};
+}
+
+async function publishWorkPlans(now:Date,slot:'morning'|'evening',{day,bodies}:{day:string;bodies:Map<string,string>}){
+ const today=businessDay(now);
+ for(const [userId,body] of bodies)await managementNotice(pool,userId,body,
+  'work-plan:'+slot+':'+today+':'+userId,{kind:'work-plan',day},now);
+}
+
+export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){
+ await publishWorkPlans(now,slot,await workPlanBodies(now,slot));
 }

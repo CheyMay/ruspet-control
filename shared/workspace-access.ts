@@ -14,10 +14,13 @@ export type WorkspacePage='monitoring'|'org'|'delegations'|'processes'|'catalog'
 const personal=new Set<WorkspacePage>(['overview','actions','tasks','approvals','reports','notifications','bot','settings','calendar','guide','okb','catalog']);
 
 export function canOpenWorkspacePage(user:User,page:WorkspacePage,analytics?:AnalyticsAccess|null){
- if(page==='catalog'||page==='bot')return user.root_access===true;
  if(page==='monitoring')return mayMonitorPilot(user);
  if(page==='analytics')return !!analytics;
  if(user.role==='employee')return personal.has(page);
  if(page==='org')return user.role==='admin'||user.role==='director';
  return true;
+}
+
+export function canOpenFullWorkspacePage(user:User,page:WorkspacePage,analytics?:AnalyticsAccess|null){
+ return (user.root_access===true||page!=='catalog'&&page!=='bot')&&canOpenWorkspacePage(user,page,analytics);
 }

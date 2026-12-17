@@ -348,7 +348,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/delegations/intake',async(req,res)=>res.json(await delegationIntake(req.actor)));
  app.get('/api/delegations',async(req,res)=>res.json(await myDelegations(req.actor)));
  app.get('/api/tasks/:id/delegation',async(req,res)=>res.json(await delegationLinks(req.actor,String(req.params.id))));
- app.get('/api/tasks/:id/delegation-targets',async(req,res)=>res.json(await delegationTargets(req.actor,String(req.params.id),z.uuid().optional().parse(req.query.companyId))));
+ app.get('/api/tasks/:id/delegation-targets',async(req,res)=>res.json(await delegationTargets(req.actor,String(req.params.id),z.uuid().optional().parse(req.query.companyId),pool,req.query.allStaff==='1')));
  app.get('/api/tasks/:id/delegation-clients',async(req,res)=>res.json(await delegationClients(req.actor,String(req.params.id),z.string().trim().min(2).max(150).parse(req.query.q))));
  app.post('/api/tasks/:id/delegation-clarification',async(req,res)=>{
   const {expectedVersion,reason}=z.object({expectedVersion:z.number().int().positive(),reason:z.string().trim().min(5).max(1000)}).parse(req.body);

@@ -240,6 +240,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const frequency=mode==='repeat'?'repeat':'once';
  const explicitAcceptance=codeRoute!=='З'||important===true;
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
+ const priceRequired=(extra.priceRequired??String(copyOf?.price_required===true))==='true';
  const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';
  const taskLinks=parent&&!availableTasks.some(item=>item.id===parent.id)?[parent,...availableTasks]:availableTasks;
  const heading=task?'Редактировать задачу':copyOf?'Копия задачи':parent?'Новая подзадача':'Новая задача';
@@ -254,7 +255,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    const value=f.get(key);
    return value?original&&localDate(original)===value?original:new Date(String(value)+':00+03:00').toISOString():null;
   };
-  const common={price:price===''?undefined:Number(price),title:String(f.get('title')),description:String(f.get('description')),
+  const common={price:price===''?undefined:Number(price),...(!task?{priceRequired}:{}),title:String(f.get('title')),description:String(f.get('description')),
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
    critical:(extra.critical??String(initial?.critical??false))==='true',
    ...(canChooseResult&&(!task||extra.resultRequired!==undefined)?{resultRequirementOverride:resultRequired}:{}),
@@ -331,7 +332,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {policy==='excessive'&&<p className="alert error" role="alert">Выберите срок в пределах шести месяцев.</p>}
   <label>Описание<textarea name="description" rows={3} maxLength={10000} placeholder="Что нужно сделать и какой результат ожидается" value={description} onChange={e=>setDescription(e.target.value)}/></label>
   <div className="editor-grid compose-core">
-   <label>Цена задачи · ₽<input name="price" type="number" required={mode==='conditional'} min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
+   <label>Цена задачи · ₽<input name="price" type="number" required={mode==='conditional'||!task&&priceRequired} min="0" max="999999999999.99" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
    {canSetBranch&&mode!=='conditional'&&<label>Филиал или подразделение<select value={branch} onChange={e=>setBranch(e.target.value)}>
     <option value="">По умолчанию · {initial?.assignee_id===owner?initial.branch_id:allowedOwners.find(person=>person.id===owner)?.branch_id??unassignedBranch}</option>
     {branch&&!branches.includes(branch)&&<option value={branch}>{branch}</option>}
@@ -380,6 +381,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {!initial&&<TaskTemplates user={user} canShare={canLink} read={()=>({title,description,price:price===''?undefined:Number(price),customFields:fields,important,customerRisk:risk})} apply={applyTemplate}/>}
   <details className="compose-extra"><summary>Дополнительные параметры{fields.length?' · '+fields.length+' доп. полей':''}</summary>
   {mode!=='conditional'&&<>
+   {!task&&<label className="toggle-row"><span>Обязательна цена задачи</span>
+    <input type="checkbox" checked={priceRequired} onChange={event=>setExtra({...extra,priceRequired:String(event.target.checked)})}/></label>}
    <fieldset className="compose-flags"><legend>Приоритет задачи</legend>
    <label><input type="checkbox" checked={(extra.priority??initial?.priority)==='high'} onChange={e=>setExtra({...extra,priority:e.target.checked?'high':'normal'})}/>Высокий приоритет</label>
    <label><input type="checkbox" checked={(extra.critical??String(initial?.critical??false))==='true'} onChange={e=>setExtra({...extra,critical:String(e.target.checked)})}/>Критичная задача</label>

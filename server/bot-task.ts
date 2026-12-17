@@ -33,7 +33,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   ({...await baseHtmlScreen(user,channel,text,rows,db),copyTaskNumber:taskNumber(t)});
  const taskFacts=['Создана: '+date(t.created_at)+' МСК',
   ...(t.client_names?.length?['Клиент: '+botExcerpt(t.client_names.join(' · '),240)]:[])];
- const pending=d.approvals.find(a=>activeTaskApproval(t,a)),last=d.submissions[0];
+ const pending=d.approvals.find(a=>activeTaskApproval(t,a)),last=d.submissions.find(item=>item.state!=='recorded');
  const next=taskNextAction(t,pending,d.approvalScope);
  const {canEdit,canRequest:canRequestEdit,canDecide,request}=d.editAccess;
  const approver=pending?.route[pending.current_step];
@@ -61,7 +61,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(pending.type==='deadline'&&resultButton)approvalRows.push([resultButton]);
   if(waiting&&pending.requester_id===u.id)approvalRows.push([form('Ответить на уточнение','clarification',pending.id,pending.current_step)]);
   if(!waiting&&!change?.routeIssue&&pending.route[pending.current_step]?.userId===u.id){
-   const resultReview=t.status==='review'&&pending.type==='completion';
+   const resultReview=t.status==='review'&&pending.type==='completion'&&!pending.cancel_task;
    const deadline=pending.type==='deadline';
    if(deadline)approvalRows.push([
     button('Согласовать','approval_deadline_prepare',{...extra,kind:'approve',target:pending.id,step:pending.current_step,
@@ -76,10 +76,10 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
       values:{deadline:pending.approved_deadline??pending.proposed_deadline??'',forwardToBranch:'true'}})]);
    }
    if(deadline)approvalRows.push([form('Согласовать с комментарием','approve',pending.id,pending.current_step)]);
-   approvalRows.push([...(deadline?[]:[button('Принять без комментария','approval_accept_prepare',{...extra,kind:'approve',target:pending.id,step:pending.current_step,revision:pending.action_revision})]),
+   approvalRows.push([...(deadline?[]:[button(pending.cancel_task?'Согласовать отмену':'Принять без комментария','approval_accept_prepare',{...extra,kind:'approve',target:pending.id,step:pending.current_step,revision:pending.action_revision})]),
     form(resultReview?'Вернуть с замечаниями':'Отклонить','reject',pending.id,pending.current_step)],
     [form('Уточнить','clarify',pending.id,pending.current_step),button('Напомнить через час','confirm',{...extra,kind:'later',target:pending.id,step:pending.current_step,revision:pending.action_revision,minutes:60,values:{}})]);
-   if(!deadline)approvalRows.push([form('Принять с комментарием','approve',pending.id,pending.current_step)]);
+   if(!deadline)approvalRows.push([form(pending.cancel_task?'Согласовать отмену с комментарием':'Принять с комментарием','approve',pending.id,pending.current_step)]);
   }
  }
  const reviewRows=t.status==='review'&&!pending&&canReview(u,t,d.approvalScope)?[
@@ -117,6 +117,8 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   const external=d.bitrixLinked?await taskBitrixResults(u,t.id):null;
   const sections:string[]=[];
   if(last)sections.push(`Сдача №${last.round}${last.restored_from?' · восстановлена после отмены':''}\n${date(last.submitted_at)} МСК\n\n${last.result}${last.remark?'\n\nЗамечания:\n'+last.remark:''}`);
+  for(const result of d.submissions.filter(item=>item.state==='recorded'))sections.push(
+   ['Промежуточный результат · '+date(result.submitted_at)+' МСК',result.result,...(result.files??[]).map((file:{name:string})=>file.name)].filter(Boolean).join('\n'));
   for(const result of external?.items??[]){
    const files=result.files.map(file=>file.name??'Файл '+file.id);
    sections.push(['Битрикс24 · '+result.author+(result.occurred_at?' · '+date(result.occurred_at)+' МСК':''),result.body,...files].filter(Boolean).join('\n'));
@@ -133,7 +135,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   ...(change.routeIssue?['Нужен другой согласующий.']:[])
  ].join('\n')+'\n\n':'';
  if(p.op==='task_approval')return paged('Согласование',pending?taskFacts.join('\n')+'\n\n'+
-  `Запрос: ${pending.type==='deadline'?'перенос срока':'закрытие задачи'}\nЦена задачи: ${formatPrice(t)}\nЭтап ${pending.current_step+1} из ${pending.route.length}\nАвтор: ${name(pending.requester_id)}\n${waiting?'Ждём уточнения от: '+name(pending.requester_id):(pending.clarification_answered_at?'Ответ получен. Решение за: ':'Решение за: ')+name(approver?.userId??'')}\nТекущий крайний срок: ${date(t.deadline)}${pending.proposed_deadline?'\nПредложенный крайний срок: '+date(pending.proposed_deadline):''}\n\n${changeText}Причина:\n${pending.reason}${pending.type==='completion'?'\n\nРезультат работы:\n'+pending.plan:''}${pending.clarification_question?'\n\nВопрос:\n'+pending.clarification_question:''}${pending.clarification_answer?'\n\nОтвет:\n'+pending.clarification_answer:''}${d.deadlineHistory.length?'\n\nПрошлые переносы:\n'+d.deadlineHistory.map(item=>[date(item.from)+' → '+date(item.to)+' МСК · '+item.author,
+  `Запрос: ${pending.type==='deadline'?'перенос срока':pending.cancel_task?'отмена задачи':'закрытие задачи'}\nЦена задачи: ${formatPrice(t)}\nЭтап ${pending.current_step+1} из ${pending.route.length}\nАвтор: ${name(pending.requester_id)}\n${waiting?'Ждём уточнения от: '+name(pending.requester_id):(pending.clarification_answered_at?'Ответ получен. Решение за: ':'Решение за: ')+name(approver?.userId??'')}\nТекущий крайний срок: ${date(t.deadline)}${pending.proposed_deadline?'\nПредложенный крайний срок: '+date(pending.proposed_deadline):''}\n\n${changeText}Причина:\n${pending.reason}${pending.type==='completion'&&!pending.cancel_task?'\n\nРезультат работы:\n'+pending.plan:''}${pending.clarification_question?'\n\nВопрос:\n'+pending.clarification_question:''}${pending.clarification_answer?'\n\nОтвет:\n'+pending.clarification_answer:''}${d.deadlineHistory.length?'\n\nПрошлые переносы:\n'+d.deadlineHistory.map(item=>[date(item.from)+' → '+date(item.to)+' МСК · '+item.author,
    ...(item.reason?['Причина: '+item.reason]:[]),...(item.comments??[]).map(note=>(note.source==='result'?'Результат работы · ':'')+note.author+': '+note.text)].join('\n')).join('\n'):''}`:'Текущих согласований нет.',approvalRows);
  if(p.op==='discussion'){
   const external=d.bitrixLinked?await taskBitrixDiscussion(u,t.id):null;
@@ -173,7 +175,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(await canDelegateTask(u,t))rows.push([button('Делегировать задачу','delegate_list',extra)]);
   const submission=d.submissions.find(item=>item.state==='review');
   if(t.status==='review'&&submission&&!submission.automatic&&(isWorkingUser(u,submission.author_id)||u.role==='admin')&&
-   (!pending||pending.type==='completion'&&pending.current_step===0))rows.push([form('Отозвать сдачу','withdraw_submission')]);
+   (!pending||pending.type==='completion'&&!pending.cancel_task&&pending.current_step===0))rows.push([form('Отозвать сдачу','withdraw_submission')]);
   if(isWorkingUser(u,t.creator_id)||u.role==='admin')rows.push([
    ...(t.status==='active'||t.status==='review'?[form('Отменить задачу','cancel_task')]:[form('Открыть задачу повторно','reopen_task')])
   ]);

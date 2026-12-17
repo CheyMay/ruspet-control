@@ -45,7 +45,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
   {approvalFilter&&requests.map(request=>{
    const task=decisions?.tasks.find(task=>task.id===request.task_id);
    return task&&<article className="notice-group" key={request.id}><Bell size={17}/><div>
-    <p>{request.type==='deadline'?'Перенос крайнего срока':'Приёмка задачи'}</p>
+    <p>{request.type==='deadline'?'Перенос крайнего срока':request.cancel_task?'Отмена задачи':'Приёмка задачи'}</p>
     <button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title} <ArrowUpRight size={14}/></button>
    </div></article>;
   })}

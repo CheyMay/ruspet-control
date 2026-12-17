@@ -62,7 +62,7 @@ import {ImportantNotices,NotificationCenter,NotificationSettings} from './Notifi
 import {syncDeviceNotifications} from './DeviceNotifications.js';
 import {playNotificationSound,unlockNotificationSound} from './NotificationSound.js';
 import {SettingsSections} from './SettingsSections.js';
-import {canOpenWorkspacePage,type WorkspacePage as Page} from '../shared/workspace-access.js';
+import {canOpenFullWorkspacePage as canOpenWorkspacePage,type WorkspacePage as Page} from '../shared/workspace-access.js';
 import {TaskReminders} from './TaskReminders.js';
 import {QualityWorkspace} from './QualityWorkspace.js';
 import {WrittenRules} from './WrittenRules.js';
@@ -868,7 +868,6 @@ export function App(){
   {page==='overview'&&!showingQuickReview&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>{
     if(data.user.root_access){go('actions',undefined,undefined,bucket);return;}
     if(bucket==='next'||bucket==='planned'){go('calendar',undefined,undefined,'all',true,{plan:'today'});return;}
-    if(bucket==='waiting'){go('approvals',undefined,undefined,'all',true,{'approval-tab':'requests'});return;}
     if(bucket==='overdue'||bucket==='today'){go('tasks',bucket,'mine');return;}
     showQuickReview();
    }} legacy={!!data.user.root_access} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
@@ -881,6 +880,7 @@ export function App(){
    {data.user.root_access&&<section className="panel"><div className="panel-heading"><h2>Учёт времени</h2><a className="button secondary" href="/time">Открыть личный планер</a></div></section>}
    <PersonalCalendar open={id=>void openTask(id)} refreshKey={data.serverTime} showFact={!!data.user.root_access}
     changed={refresh} deadlineRequest={(id,plannedDay)=>{
+     if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
      if(taskIndex.has(id)){setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T18:00'});}
     }} actions={id=>{
      const task=taskIndex.get(id);

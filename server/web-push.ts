@@ -113,7 +113,7 @@ export async function deliverWebPush(now=new Date()){
    o.task_notice IS NOT NULL AND (
     COALESCE((o.task_notice->>'hasAssignments')::boolean,false) AND ${topicOn('push','assignments')}
     OR COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')})
-   OR o.management_notice->>'kind'='work-plan' AND ${topicOn('push','digests')}
+   OR (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND ${topicOn('push','digests')}
    OR (o.management_notice IS NOT NULL AND o.management_notice->>'kind'<>'work-plan' OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
@@ -136,7 +136,7 @@ export async function deliverWebPush(now=new Date()){
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
    const body=row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
     row.fixed_plan?row.body.slice(0,200):row.personal_plan?'На сегодня запланирована задача.':
-    row.management_notice?.kind==='work-plan'?row.body.slice(0,220):row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
+    (row.management_notice?.kind==='work-plan'||row.management_notice?.kind==='workday'&&row.management_notice.workPlanDay)?row.body.slice(0,220):row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
     row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':
     hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
    await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},

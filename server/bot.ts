@@ -425,10 +425,13 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    [button(p.values?.forwardToBranch==='true'?'Да, передать рукфилу':'Да, согласовать','confirm',{...p,op:'confirm',values:{...p.values,comment:''}})],
    [button('К согласованию','task_approval',{id:p.id,list:p.list})]
   ],db);
-  if(p.op==='approval_accept_prepare')return screen(u,ch,`Принять результат по задаче #${await displayTaskNumber(p.id!,db)} без комментария?`,[
-   [button('Да, принять результат','confirm',{...p,op:'confirm',values:{comment:''}})],
-   [button('К согласованию','task_approval',{id:p.id,list:p.list})]
-  ],db);
+  if(p.op==='approval_accept_prepare'){
+   const cancelTask=(await db.query<{cancel_task:boolean}>('SELECT cancel_task FROM approvals WHERE id=$1 AND task_id=$2',[p.target,p.id])).rows[0]?.cancel_task;
+   return screen(u,ch,`${cancelTask?'Согласовать отмену задачи':'Принять результат по задаче'} #${await displayTaskNumber(p.id!,db)} без комментария?`,[
+    [button(cancelTask?'Да, согласовать отмену':'Да, принять результат','confirm',{...p,op:'confirm',values:{comment:''}})],
+    [button('К согласованию','task_approval',{id:p.id,list:p.list})]
+   ],db);
+  }
   if(p.op==='undo_prepare'){const last=await lastUndo(u,p.id,db);assert(last&&last.id===p.target,409,'Отмена недоступна: действие изменилось или прошло пять минут.');return screen(u,ch,`Отменить «${last.label}» по задаче #${await displayTaskNumber(last.task_id,db)}? История сохранится, участники получат уточнение.`,[[button('Да, отменить действие','confirm',{kind:'undo',id:last.task_id,list:p.list,target:last.id})],[button('Оставить действие','cancel')]],db);}
   if(p.op==='form'){
    const min=(await config(db)).config.responseMinLength;
@@ -459,8 +462,8 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   }
   else if(p.kind==='withdraw_submission'||p.kind==='cancel_task'||p.kind==='reopen_task'){
    const action=p.kind==='withdraw_submission'?'withdraw':p.kind==='cancel_task'?'cancel':'reopen';
-   await changeTaskLifecycle(u,p.id!,lifecycleInput.parse({action,version:p.version,reason:v.reason}));
-   result=action==='cancel'?'Задача отменена.':action==='withdraw'?'Сдача отозвана.':'Задача снова в работе.';
+   const changed=await changeTaskLifecycle(u,p.id!,lifecycleInput.parse({action,version:p.version,reason:v.reason}));
+   result=changed.state==='pending'?'Отмена задачи отправлена на согласование.':action==='cancel'?'Задача отменена.':action==='withdraw'?'Сдача отозвана.':'Задача снова в работе.';
   }
   else if(p.kind==='notify_branch_lead'){
    const notice=await notifyTaskBranchLead(u,p.id!,p.version!,v.note);
