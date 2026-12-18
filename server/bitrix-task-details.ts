@@ -1,5 +1,5 @@
 import {pool,transaction} from './db.js';
-import {assert,canSee} from './domain.js';
+import {assert,canRequest,canSee} from './domain.js';
 import {bitrixBoolean,fieldValue,fetchResultRequired,readResultRequired} from './bitrix-fields.js';
 import {bitrixId} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
@@ -9,6 +9,9 @@ import {keepTaskApprovals} from './approval-updates.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
 import type {Task,User} from '../shared/types.js';
 import type {BitrixChecklistItem,BitrixTaskDetails,BitrixTaskReference} from '../shared/bitrix-task-details.js';
+import {canTransferTaskRole,newTaskAssignees} from './workflow.js';
+import {bitrixUserIds,excludedBitrixIds} from './bitrix-people.js';
+import {normalizeMembers} from './bitrix-task-content.js';
 
 export const checklistResource='task_inbound_checklist';
 export const resultSettingResource='task_inbound_result_setting';
@@ -92,9 +95,9 @@ export async function refreshBitrixResultSetting(request:BitrixRequest,externalI
 export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,expanded:boolean):Promise<BitrixTaskDetails|null>{
  const {rows:[row]}=await pool.query<Task&{external_id:string;portal:string|null;raw:Raw|null;preferences:Raw|null;fetched_at:string|null;items:BitrixChecklistItem[]|null;bitrix_result_required:boolean|null;
   preferences_state:string|null;preferences_due:boolean|null;
-  checklist_state:string|null;checklist_due:boolean|null;result_state:string|null;result_due:boolean|null;can_queue:boolean}>(`SELECT t.*,
+  checklist_state:string|null;checklist_due:boolean|null;result_state:string|null;result_due:boolean|null;can_queue:boolean;sync_linked_tasks:boolean}>(`SELECT t.*,
   l.external_id::text,s.raw,s.fetched_at,b.items,p.data AS preferences,coalesce($2,c.portal,g.portal) AS portal,
-  (c.enabled OR l.live_enabled) AS can_queue,
+  (c.enabled OR l.live_enabled) AS can_queue,live.sync_linked_tasks,
   q.state AS checklist_state,q.updated_at<now()-interval '5 minutes' AS checklist_due,
   r.state AS result_state,r.updated_at<now()-interval '5 minutes' AS result_due,
   a.state AS preferences_state,a.updated_at<now()-interval '5 minutes' AS preferences_due
@@ -102,11 +105,11 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
   LEFT JOIN bitrix_task_snapshots s ON s.external_id=l.external_id
   LEFT JOIN bitrix_task_checklists b ON b.task_id=t.id AND b.external_id=l.external_id
   LEFT JOIN bitrix_task_preferences p ON p.task_id=t.id AND p.external_id=l.external_id
-  CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g
+  CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g CROSS JOIN bitrix_live_config live
   LEFT JOIN bitrix_refresh_queue q ON q.portal=coalesce($2,c.portal,g.portal) AND q.resource=$3 AND q.external_id=l.external_id::text
   LEFT JOIN bitrix_refresh_queue r ON r.portal=coalesce($2,c.portal,g.portal) AND r.resource=$4 AND r.external_id=l.external_id::text
   LEFT JOIN bitrix_refresh_queue a ON a.portal=coalesce($2,c.portal,g.portal) AND a.resource=$5 AND a.external_id=l.external_id::text
-  WHERE t.id=$1`,[id,process.env.BITRIX_PORTAL??null,checklistResource,resultSettingResource,preferencesResource]);
+  WHERE t.id=$1 AND live.id=1`,[id,process.env.BITRIX_PORTAL??null,checklistResource,resultSettingResource,preferencesResource]);
  assert(row&&canSee(actor,row),404,'Задача недоступна.');
  if(!row.external_id)return null;
  const portal=row.portal&&/^[a-z0-9.-]+$/.test(row.portal)?row.portal:null;
@@ -135,6 +138,22 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
  const actors=(role:'auditors'|'accomplices')=>Array.isArray(preferences[role])?(preferences[role] as unknown[]).map(object):[];
  const audience=ids(value('AUDITORS')??actors('auditors').map(person=>person.id));
  const helpers=ids(value('ACCOMPLICES')??actors('accomplices').map(person=>person.id));
+ const editable=expanded&&allowQueue&&row.sync_linked_tasks&&row.status==='active'&&canRequest(actor,row);
+ const memberDataAvailable=(Array.isArray(value('AUDITORS'))||Array.isArray(preferences.auditors))&&
+  (Array.isArray(value('ACCOMPLICES'))||Array.isArray(preferences.accomplices));
+ let members:BitrixTaskDetails['members'];
+ if(editable&&memberDataAvailable&&canTransferTaskRole(actor,row)){
+  const choices=(await newTaskAssignees(actor)).filter(person=>person.id!==row.creator_id&&person.id!==row.assignee_id);
+  const mapped=await bitrixUserIds(choices.map(person=>person.id));
+  const excluded=await excludedBitrixIds([...mapped.values()]);
+  members={current:normalizeMembers({auditors:audience,accomplices:helpers}),candidates:choices.flatMap(person=>{
+   const externalId=mapped.get(person.id);
+   return externalId&&!excluded.has(externalId)?[{id:person.id,name:person.name,externalId}]:[];
+  })};
+ }
+ const writeRow=expanded&&row.sync_linked_tasks?(await pool.query<{state:string;error:string|null}>(`SELECT state,error FROM bitrix_operations
+  WHERE task_id=$1 AND payload->>'kind' IN ('bitrix_checklist_change','bitrix_members_change')
+   AND state NOT IN ('sent','canceled') ORDER BY sequence LIMIT 1`,[id])).rows[0]:undefined;
  const related=object(value('RELATED_TASKS')),parent=bitrixId(value('PARENT_ID'));
  const relatedIds=Array.isArray(value('RELATED_TASKS'))?ids(value('RELATED_TASKS')):Object.keys(related).filter(id=>bitrixId(id));
  const [people,linked,catalog]=await Promise.all([
@@ -190,6 +209,8 @@ export async function bitrixTaskDetails(actor:User,id:string,allowQueue:boolean,
    [{label:description.title,value:String(rawValue)}]:[];
  });
  return {externalId:row.external_id,portal,expanded,pending,checkedAt:row.fetched_at,
+  checklistEditable:editable&&checklistState==='ready',members,
+  write:writeRow?{pending:['pending','processing'].includes(writeRow.state),error:writeRow.error}:undefined,
   people:[...audience.map(id=>({role:'auditor' as const,id})),...helpers.map(id=>({role:'accomplice' as const,id}))].map(person=>{
    const names=object(value(person.role==='auditor'?'AUDITORS_DATA':'ACCOMPLICES_DATA'));
    const record=object(names[person.id]);

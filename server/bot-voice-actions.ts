@@ -34,7 +34,7 @@ const descriptionField=field('description','Описание задачи или
 
 export function taskActionFields(kind:string|undefined,min:number,withAssignee=true):Field[]{
  switch(kind){
-  case 'create_task':return [field('title','Название задачи',3,500),assigneeField,priceField,field('deadline','Крайний срок по Москве или «без срока»',1),descriptionField];
+  case 'create_task':return [field('title','Название задачи',3,500),assigneeField,field('price','Цена задачи в рублях или «без цены»',1,80),field('deadline','Крайний срок по Москве или «без срока»',1),descriptionField];
   case 'withdraw_submission':return [field('reason','Почему нужно отозвать сдачу?',5,2000)];
   case 'cancel_task':return [field('reason','Почему задача отменяется?',5,2000)];
   case 'reopen_task':return [field('reason','Почему задачу нужно открыть и какой результат нужен?',5,2000)];
@@ -143,6 +143,7 @@ export async function normalizeActionField(actor:User,payload:Payload,f:Field,in
   return person.id;
  }
  if(f.key==='price'){
+  if(payload.kind==='create_task'&&/^без цены$/iu.test(value))return 'none';
   const price=parsePrice(spokenPrice(value));
   assert(price!==null,400,'Укажите цену в рублях, например 1500 или 5 тысяч.');
   return String(price);

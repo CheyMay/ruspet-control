@@ -46,7 +46,7 @@ export async function discoverTaskFields(request:BitrixRequest){
  for(const [code,description] of rows)await pool.query('INSERT INTO bitrix_field_catalog(code,description) VALUES($1,$2) ON CONFLICT(code) DO UPDATE SET description=excluded.description,fetched_at=now()',[code,JSON.stringify(description)]);
  return rows.map(([code,description])=>({code,...description}));
 }
-export async function fullSelection(db:Db=pool){return ['*',...(await db.query("SELECT code FROM bitrix_field_catalog WHERE code LIKE 'UF\\_%' ESCAPE '\\' ORDER BY code")).rows.map(r=>r.code),'UF_CRM_TASK','UF_TASK_WEBDAV_FILES','UF_MAIL_MESSAGE','CHAT_ID','RELATED_TASKS','TASK_CONTROL'];}
+export async function fullSelection(db:Db=pool){return ['*',...(await db.query("SELECT code FROM bitrix_field_catalog WHERE code LIKE 'UF\\_%' ESCAPE '\\' ORDER BY code")).rows.map(r=>r.code),'UF_CRM_TASK','UF_TASK_WEBDAV_FILES','UF_MAIL_MESSAGE','CHAT_ID','RELATED_TASKS','TASK_CONTROL','AUDITORS','ACCOMPLICES'];}
 export async function mapBitrixUser(request:BitrixRequest,userId:string,externalId:string,confirmed:boolean){
  const local=(await pool.query('SELECT id,name,role FROM users WHERE id=$1',[userId])).rows[0];assert(local,404,'Локальный пользователь не найден.');
  assert(bitrixId(externalId),400,'Нужен числовой ID пользователя Битрикс24.');

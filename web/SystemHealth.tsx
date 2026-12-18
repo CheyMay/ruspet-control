@@ -173,7 +173,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
  const currentUserId=actor.id;
  const {value,error,busy,refresh}=usePanelData<AccessPerson[]>('/system/access');
  const rollout=usePanelData<Rollout>('/system/staff-rollout');
- const [group,setGroup]=useRememberedFilter(currentUserId,'AccessDirectory.group','work');
+ const [group,setGroup]=useRememberedFilter(currentUserId,'AccessDirectory.group','all');
  const [controlBusy,setControlBusy]=useState(false),[controlError,setControlError]=useState('');
  const [draft,setDraft]=useState<true|StaffDraft|null>(null);
  const [matching,setMatching]=useState<StaffDraft|null>(null),[matchId,setMatchId]=useState('');
@@ -237,7 +237,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
  }
  const entries=value?.map(person=>({person,login:staffLogin(person)}));
  const working=entries?.filter(({person})=>person.work_controlled)??[];
- const scoped=entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!!person.work_groups&&!person.work_controlled:group==='bitrix'?!!person.bitrix_external_id:person.work_groups?.includes(group)));
+ const scoped=entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!person.work_controlled:group==='bitrix'?!!person.bitrix_external_id:person.work_groups?.includes(group)));
  const counts={all:scoped?.length??0,ready:0,setup:0,disabled:0};
  for(const entry of scoped??[])counts[entry.login.state]++;
  const rank=sort==='ready'?['ready','setup','disabled']:['setup','disabled','ready'];
@@ -295,7 +295,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
      className={access===id?'selected':''} onClick={()=>setAccess(id)}>{accessFilters[id]} <small>{counts[id]}</small></button>)}
    </div>
    <div className="filters"><select aria-label="Группа сотрудников" value={group} onChange={e=>setGroup(e.target.value)}>
-     <option value="work">Под контролем</option><option value="off">Без контроля</option><option value="all">Вся компания</option><option value="bitrix">Профили Битрикса</option>
+     <option value="all">Вся компания</option><option value="work">Под контролем</option><option value="off">Без контроля</option><option value="bitrix">Профили Битрикса</option>
      {Object.entries(groupLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
     </select><input aria-label="Поиск сотрудника" placeholder="Имя, должность, подразделение или логин" value={query} onChange={e=>setQuery(e.target.value)}/>
     <select aria-label="Сортировка сотрудников" value={sort} onChange={e=>setSort(e.target.value)}>

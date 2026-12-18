@@ -6,6 +6,7 @@ import {bitrixId} from './bitrix-sync.js';
 import {resultsResource} from './bitrix-results.js';
 import {checklistResource,preferencesResource,resultSettingResource} from './bitrix-task-details.js';
 import type {BitrixRequest} from './bitrix-rest.js';
+import {registerBitrixComment} from './bitrix-comment-exchange.js';
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const requiredEvents=['ONTASKADD','ONTASKUPDATE','ONTASKDELETE','ONTASKCOMMENTADD',
  ...['COMPANY','CONTACT','DEAL','LEAD'].flatMap(entity=>['ADD','UPDATE','DELETE'].map(action=>'ONCRM'+entity+action)),
@@ -83,9 +84,14 @@ export async function receiveBitrixEvent(input:any){
     state='pending',retry_at=NULL,error=NULL,updated_at=now() WHERE portal=$1 AND resource=$2 AND external_id=$3
     AND state='done'`,[cfg.portal,resultSettingResource,id]);
    const removed=input.event==='ONTASKCOMMENTDELETE'?bitrixId(input.data?.FIELDS_BEFORE?.ID):null;
-   if(removed)await db.query(`DELETE FROM bitrix_task_activity a USING bitrix_task_links l,bitrix_task_snapshots s
-    WHERE l.external_id=$1 AND NOT l.live_enabled AND s.external_id=l.external_id AND s.snapshot->>'chatId' IS NULL
-    AND a.task_id=l.task_id AND a.kind='comment' AND a.external_id=$2`,[id,removed]);
+   if(removed){
+    const {rows:[linked]}=await db.query<{task_id:string}>(`SELECT l.task_id FROM bitrix_task_links l JOIN bitrix_task_snapshots s USING(external_id)
+     WHERE l.external_id=$1 AND NOT l.live_enabled AND s.snapshot->>'chatId' IS NULL`,[id]);
+    if(linked){
+     await db.query("DELETE FROM bitrix_task_activity WHERE task_id=$1 AND kind='comment' AND external_id=$2",[linked.task_id,removed]);
+     await registerBitrixComment(db,linked.task_id,null,removed,'',true);
+    }
+   }
   }
   return {accepted:!!inserted.rowCount};
  });

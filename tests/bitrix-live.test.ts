@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import {syncBuiltinESMExports} from 'node:module';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import pg from 'pg';
@@ -465,6 +465,130 @@ test('deadline requests become Bitrix results without changing status and a lost
   assert.equal((await db.pool.query('SELECT result_external_id FROM bitrix_operations WHERE event_id=$1',[op.event_id])).rows[0].result_external_id,'2');
  }finally{
   loseResultAck=false;
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
+test('result files reach Bitrix and a lost attachment acknowledgement does not duplicate the file',async()=>{
+ const task=await makeLinked('9717'),portal=remote.get('9717')!;
+ const {uploadResultFile}=await import('../server/task-result-files.js');
+ const {BitrixError}=await import('../server/bitrix-rest.js');
+ const file=await uploadResultFile(anna,task.id,randomUUID(),'fixture.txt',Buffer.from('fixture'));
+ const originalFolder=process.env.BITRIX_TASK_FILES_FOLDER_ID;
+ process.env.BITRIX_TASK_FILES_FOLDER_ID='871';
+ portal.ufTaskWebdavFiles=[];
+ let uploads=0,attachments=0;
+ const request:BitrixRequest=async<T>(method:BitrixMethod,body:any,observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3]):Promise<T>=>{
+  if(method==='disk.folder.uploadfile'){
+   uploads++;
+   assert.equal(body.id,871);
+   assert.deepEqual(body.fileContent,[body.data.NAME,Buffer.from('fixture').toString('base64')]);
+   return {ID:'811',NAME:body.data.NAME} as T;
+  }
+  if(method==='tasks.task.files.attach'){
+   attachments++;
+   assert.deepEqual(body,{taskId:9717,fileId:811});
+   portal.ufTaskWebdavFiles=['812'];
+   throw new BitrixError('Подтверждение потеряно','uncertain');
+  }
+  if(method==='disk.attachedObject.get'&&body.id===812)return {ID:'812',OBJECT_ID:'811'} as T;
+  return transport<T>(method,body,observe,options);
+ };
+ request.portal='fixture.bitrix24.ru';
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ try{
+  await workflow.reviewTask(anna,task.id,'record','Проверка передачи файла',task.version,[file.id]);
+  assert.equal((await live.tickLiveSync(request,{taskIds:[task.id],poll:false})).sent,0);
+  const {rows:[op]}=await db.pool.query("SELECT event_id,state,phase FROM bitrix_operations WHERE task_id=$1 AND payload->>'kind'='result_recorded'",[task.id]);
+  assert.deepEqual([op.state,op.phase],['uncertain','tasks.task.files.attach']);
+  await live.recoverOperation(request,op.event_id,'verify');
+  assert.equal((await live.tickLiveSync(request,{taskIds:[task.id],poll:false})).sent,1);
+  assert.deepEqual([uploads,attachments],[1,1]);
+  assert.equal(nativeResults.get('9717')?.length,1);
+  assert.equal((await db.pool.query('SELECT attachment_id FROM bitrix_result_attachments WHERE result_file_id=$1',[file.id])).rows[0].attachment_id,'812');
+ }finally{
+  if(originalFolder===undefined)delete process.env.BITRIX_TASK_FILES_FOLDER_ID;
+  else process.env.BITRIX_TASK_FILES_FOLDER_ID=originalFolder;
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
+test('a linked comment is edited and removed without leaving a duplicate in the task discussion',async()=>{
+ const task=await makeLinked('9718');
+ const request:BitrixRequest=async<T>(method:BitrixMethod,body:any,observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3]):Promise<T>=>{
+  if(method==='im.message.update'||method==='im.message.delete'){
+   const list=messages.get('9718')!;
+   const index=list.findIndex(item=>String(item.id)===body.MESSAGE_ID);
+   assert(index>=0);
+   if(method==='im.message.update')list[index].text=body.MESSAGE;
+   else list.splice(index,1);
+   return true as T;
+  }
+  return transport<T>(method,body,observe,options);
+ };
+ request.portal='fixture.bitrix24.ru';
+ const {syncActivity}=await import('../server/bitrix-sync.js');
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ try{
+  await service.addComment(anna,task.id,'Первоначальный комментарий');
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  await syncActivity(request,task.id,undefined,{commentsOnly:true});
+  const {rows:[comment]}=await db.pool.query("SELECT id,revision FROM comments WHERE task_id=$1",[task.id]);
+  assert.equal((await service.taskBitrixDiscussion(anna,task.id,false)).messages.length,0);
+  await service.changeOwnComment(anna,task.id,comment.id,comment.revision,'Исправленный комментарий');
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  assert.match(messages.get('9718')![0].text,/Исправленный комментарий/);
+  messages.get('9718')![0].text='Уточнение из Битрикса';
+  await syncActivity(request,task.id,undefined,{commentsOnly:true});
+  const {rows:[updated]}=await db.pool.query("SELECT body,revision FROM comments WHERE id=$1",[comment.id]);
+  assert.equal(updated.body,'Уточнение из Битрикса');
+  await service.changeOwnComment(anna,task.id,comment.id,updated.revision,null);
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  assert.equal(messages.get('9718')?.length,0);
+  assert.equal((await service.detail(anna,task.id)).comments.length,0);
+ }finally{
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
+test('checklist edits and participant changes are written and verified without replacing an external observer',async()=>{
+ const task=await makeLinked('9719'),portal=remote.get('9719')!;
+ portal.auditors=['799'];portal.accomplices=[];
+ const {queueBitrixChecklistChange,queueBitrixMemberChange}=await import('../server/bitrix-task-content.js');
+ const {refreshBitrixChecklist}=await import('../server/bitrix-task-details.js');
+ const item={ID:'81',TASK_ID:'9719',PARENT_ID:'0',TITLE:'Подготовить документы',IS_COMPLETE:'N'};
+ const request:BitrixRequest=async<T>(method:BitrixMethod,body:any,observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3]):Promise<T>=>{
+  if(method==='task.checklistitem.getlist')return [{...item}] as T;
+  if(method==='task.checklistitem.update'){
+   assert.equal(body.ITEMID,item.ID);
+   Object.assign(item,body.FIELDS);
+   return null as T;
+  }
+  if(method==='tasks.task.update'&&body.fields.AUDITORS){
+   portal.auditors=body.fields.AUDITORS;
+   if(body.fields.ACCOMPLICES)portal.accomplices=body.fields.ACCOMPLICES;
+   return {task:{...portal}} as T;
+  }
+  return transport<T>(method,body,observe,options);
+ };
+ request.portal='fixture.bitrix24.ru';
+ await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true WHERE id=1');
+ try{
+  await live.readLiveTask(request,'9719');
+  await refreshBitrixChecklist(request,'9719');
+  await queueBitrixChecklistChange(anna,task.id,{action:'update',before:{id:'81',title:item.TITLE,done:false},
+   title:'Проверить документы',done:true});
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  assert.equal(item.IS_COMPLETE,'Y');
+  assert.equal((await db.pool.query('SELECT items FROM bitrix_task_checklists WHERE task_id=$1',[task.id])).rows[0].items[0].title,item.TITLE);
+  const {operationId}=await queueBitrixMemberChange(director,task.id,{before:{auditors:['799'],accomplices:[]},editAuditors:[ivan.id],editAccomplices:[]});
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  assert.deepEqual(portal.auditors,['203','799']);
+  assert.equal((await db.pool.query('SELECT state FROM bitrix_operations WHERE event_id=$1',[operationId])).rows[0].state,'sent');
+ }finally{
   await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=false WHERE id=1');
   await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
  }

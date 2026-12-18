@@ -63,6 +63,65 @@ test('bot records an intermediate result and acknowledges the new creator withou
  assert.equal(currentPlan?.plannedDay,originalPlan?.plannedDay);
 });
 
+test('one task draft can move from the panel to Telegram and back without creating duplicates',async()=>{
+ const bot=await import('../server/bot.js'),drafts=await import('../server/shared-task-draft.js');
+ const channel='fixture:shared-task-draft',title='Сверить документы с клиентом';
+ const original=await drafts.saveSharedDraft(worker,{values:{title,assignee:worker.id,price:'none',deadline:'none'},
+  settings:{resultRequirementOverride:true,workDay:businessDay(new Date())}});
+ assert.equal(await drafts.activeSharedDraft(other),null);
+ let screen=await bot.botView(worker,channel);
+ const click=async(label:string)=>{
+  const found=screen.buttons.flat().find(item=>item.text===label);
+  assert(found,screen.text);screen=await bot.botClick(worker,channel,found.token);
+ };
+ await click('Продолжить общий черновик');
+ screen=await bot.botText(worker,channel,'Уточнить статус подписания документов',randomUUID());
+ await click('Сохранить для панели');
+ const saved=await drafts.activeSharedDraft(worker);
+ assert(saved);
+ assert.equal(saved.id,original.id);
+ assert.equal(saved.revision,2);
+ assert.equal(saved.data.settings?.resultRequirementOverride,true);
+ assert.equal(saved.data.values.description,'Уточнить статус подписания документов');
+ await assert.rejects(drafts.saveSharedDraft(worker,original.data,original),{status:409});
+ await click('Продолжить здесь');
+ await click('Подтвердить и отправить');
+ assert.match(screen.text,/поставлена/);
+ const published=await drafts.readSharedDraft(worker,saved);
+ assert(published.task_id);
+ const again=await drafts.publishSharedDraft(worker,saved,input(worker.id));
+ assert.equal(again.id,published.task_id);
+ assert.equal(await drafts.activeSharedDraft(worker),null);
+ assert.equal((await task(again.id)).description,saved.data.values.description);
+});
+
+test('Telegram adds two reviewers to a deadline request and lets the creator hand over another task',async()=>{
+ const bot=await import('../server/bot.js'),channel='fixture:reviewers-and-creator';
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РПМ* Проверить документы клиента'});
+ let actor=worker,screen=await bot.botView(actor,channel,{op:'task_more',id});
+ const click=async(label:string)=>{
+  const found=screen.buttons.flat().find(item=>item.text===label);
+  assert(found,screen.text);screen=await bot.botClick(actor,channel,found.token);
+ };
+ await click('Предложить новый срок');
+ screen=await bot.botText(actor,channel,'через 4 дня в 17:00',randomUUID());
+ screen=await bot.botText(actor,channel,'Клиент попросил дополнительное время',randomUUID());
+ await click('Дополнительные согласующие');
+ await click(admin.name);
+ await click(head.name);
+ await click('К подтверждению');
+ await click('Подтвердить и отправить');
+ const approval=(await service.detail(worker,id)).approvals.find(entry=>entry.type==='deadline');
+ assert.deepEqual(approval?.route.map(step=>step.userId),[director.id,admin.id,head.id]);
+ const next=await workflow.createTask(director,input(worker.id));
+ actor=director;screen=await bot.botView(actor,channel,{op:'task_more',id:next.id});
+ await click('Передать роль постановщика');
+ await click(head.name);
+ await click('Подтвердить передачу');
+ assert.equal((await task(next.id)).creator_id,head.id);
+ assert((await service.detail(head,next.id)).creatorHandoffPending);
+});
+
 test('bot starts a deadline request for a selected plan day and uses the configured default time',async()=>{
  const bot=await import('../server/bot.js'),channel='fixture:plan-deadline';
  const old=await service.config();

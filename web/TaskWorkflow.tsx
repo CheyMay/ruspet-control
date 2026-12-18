@@ -1,3 +1,4 @@
+import type {SharedDraft,SharedDraftRef} from '../server/shared-task-draft.js';
 import type {ClientDealRef} from '../shared/client-deals.js';
 import type {TaskChecklistItem} from '../shared/types.js';
 import {isWorkingUser} from '../shared/work-user.js';
@@ -160,7 +161,7 @@ const localDate=(value:string|null|undefined)=>value?new Date(new Date(value).ge
 type TaskDraft={
  title:string;description:string;price:string;owner:string;deadline:string;branch:string;companyId:string|null;
  important:boolean|null;risk:boolean|null;mode:string;fields:NonNullable<Task['custom_fields']>;
- schedule:Record<string,string>;extra:Record<string,string>;copyRequestId?:string;
+ schedule:Record<string,string>;extra:Record<string,string>;copyRequestId?:string;handoff?:SharedDraftRef;
 };
 function readDraft(key:string):Partial<TaskDraft>{
  try{return JSON.parse(sessionStorage.getItem(key)||'{}')??{};}catch{return {};}
@@ -195,6 +196,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const [mode,setMode]=useState(step||deal?'once':draft.mode==='conditional'&&!onConditional?'once':draft.mode??'once'),[fields,setFields]=useState(draft.fields??initial?.custom_fields??[]);
  const [schedule,setSchedule]=useState(draft.schedule??{});
  const [extra,setExtra]=useState(draft.extra??{});
+ const [handoff,setHandoff]=useState<SharedDraftRef|undefined>(draft.handoff);
+ const [handoffBusy,setHandoffBusy]=useState(false),[handoffMessage,setHandoffMessage]=useState('');
  const [edited,setEdited]=useState(false),[voice,setVoice]=useState(false),[voiceHint,setVoiceHint]=useState(''),[voiceTranscript,setVoiceTranscript]=useState('');
  useEffect(()=>{
   if(initial)return;
@@ -203,8 +206,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   return()=>{live=false;};
  },[initial]);
  useEffect(()=>{
-  if(edited)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId});
- },[edited,draftKey,title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId]);
+  if(edited)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId,handoff});
+ },[edited,draftKey,title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId,handoff]);
  useEffect(()=>{
   let live=true;
   setError('');setAssignees(null);
@@ -235,7 +238,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const resultRequired=(extra.resultRequired??String(task?currentResultRequirement:initial?.result_requirement_override??false))==='true';
  const codePrefix=taskCode(initial?.title??title).code;
  const inheritedRoute=codePrefix.match(/^[РЕП]([ВПЗ])/u)?.[1];
- const codeRoute=(extra.route??inheritedRoute??(assignedToCreator||acceptanceChoice==='false'?'З':'П')) as 'В'|'П'|'З';
+ const codeRoute=((extra.route||undefined)??inheritedRoute??(assignedToCreator||acceptanceChoice==='false'?'З':'П')) as 'В'|'П'|'З';
  const size=(extra.size??codePrefix.match(/^[РЕП][ВПЗ]([БМ])/u)?.[1]??'М') as 'Б'|'М';
  const frequency=mode==='repeat'?'repeat':'once';
  const explicitAcceptance=codeRoute!=='З'||important===true;
@@ -244,13 +247,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const policy=!task&&mode==='once'?deadlinePolicy(deadline&&deadline+':00+03:00'):'normal';
  const taskLinks=parent&&!availableTasks.some(item=>item.id===parent.id)?[parent,...availableTasks]:availableTasks;
  const heading=task?'Редактировать задачу':copyOf?'Копия задачи':parent?'Новая подзадача':'Новая задача';
- return <div className="modal-backdrop"><form className="modal task-editor task-compose-editor" role="dialog" aria-modal="true" aria-label={heading}
-  onChangeCapture={()=>setEdited(true)}
-  onInvalid={event=>{const section=(event.target as HTMLElement).closest('details');if(section)section.open=true;}}
-  onSubmit={async e=>{
-  e.preventDefault();
-  if(busy||!ownerAllowed||companySaving||policy==='excessive')return;
-  const f=new FormData(e.currentTarget);
+ const shareable=!initial&&!step&&!deal&&!parent&&mode==='once';
+ function composeTask(f:FormData){
   const date=(key:string,original?:string|null)=>{
    const value=f.get(key);
    return value?original&&localDate(original)===value?original:new Date(String(value)+':00+03:00').toISOString():null;
@@ -273,22 +271,74 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    ...(!task&&mode==='once'&&extra.groupId?{groupId:extra.groupId}:{}),
    ...(!task&&mode==='once'&&extra.companyEpicId?{companyEpicId:extra.companyEpicId}:{}),
    ...(task?{expectedVersion:task.version,reason:f.get('reason')}:copyOf?{requestId:copyRequestId}:{})};
+  return {body,common,date};
+ }
+ async function shareDraft(form:HTMLFormElement){
+  setHandoffBusy(true);setError('');setHandoffMessage('');
+  try{
+   const {body}=composeTask(new FormData(form));
+   const {title,description,assigneeId,price,deadline,...settings}=body;
+   const saved=await api<SharedDraft>('/shared-task-draft','PUT',{ref:handoff,data:{
+    values:{title,description,assignee:assigneeId,price:price===undefined&&!priceRequired?'none':price===undefined?undefined:String(price),deadline:deadline??'none'},settings
+   }});
+   setHandoff({id:saved.id,revision:saved.revision});setEdited(true);
+   setHandoffMessage('Черновик сохранён. В меню Telegram выберите «Продолжить общий черновик».');
+  }catch(e){setError((e as Error).message);}finally{setHandoffBusy(false);}
+ }
+ async function loadSharedDraft(){
+  setHandoffBusy(true);setError('');setHandoffMessage('');
+  try{
+   const saved=await api<SharedDraft|null>('/shared-task-draft');
+   if(!saved){setHandoffMessage('Общего черновика пока нет.');return;}
+   if((edited||draft.title!==undefined)&&saved.id!==handoff?.id&&
+    !window.confirm('Заменить текущую форму общим черновиком?'))return;
+   const {values,settings}=saved.data;
+   setHandoff({id:saved.id,revision:saved.revision});
+   setTitle(values.title??'');setDescription(values.description??'');setOwner(values.assignee??user.id);
+   setPrice(values.price==='none'?'':values.price??'');setDeadline(localDate(values.deadline==='none'?null:values.deadline));
+   setBranch(settings?.branchId??'');setCompanyId(settings?.companyId??null);setImportant(settings?.important??null);
+   setRisk(settings?.customerRisk??null);setFields(settings?.customFields??[]);
+   setExtra({route:settings?.codeOptions?.route??'',size:settings?.codeOptions?.size??'М',
+    priceRequired:String(settings?.priceRequired??false),
+    ...(settings?.resultRequirementOverride==null?{}:{resultRequired:String(settings.resultRequirementOverride)}),
+    priority:settings?.priority??'normal',critical:String(settings?.critical??false),
+    parentId:settings?.parentId??'',groupId:settings?.groupId??'',companyEpicId:settings?.companyEpicId??'',
+    plannedStart:localDate(settings?.plannedStart),plannedEnd:localDate(settings?.plannedEnd),deadlineReason:settings?.deadlineReason??'',
+    ...(settings?.workDay?{ownPlan:'day',workDay:settings.workDay}:settings?.fixedTime?{
+     ownPlan:'fixed',fixedStart:localDate(settings.fixedTime.start),fixedEnd:localDate(settings.fixedTime.end)
+    }:{})});
+   setEdited(true);setHandoffMessage('Общий черновик открыт.');
+  }catch(e){setError((e as Error).message);}finally{setHandoffBusy(false);}
+ }
+ return <div className="modal-backdrop"><form className="modal task-editor task-compose-editor" role="dialog" aria-modal="true" aria-label={heading}
+  onChangeCapture={()=>setEdited(true)}
+  onInvalid={event=>{const section=(event.target as HTMLElement).closest('details');if(section)section.open=true;}}
+  onSubmit={async e=>{
+  e.preventDefault();
+  if(busy||handoffBusy||!ownerAllowed||companySaving||policy==='excessive')return;
+  const f=new FormData(e.currentTarget);
+  const {body,common,date}=composeTask(f);
   if(mode==='conditional'&&onConditional){storeDraft(draftKey);onConditional({...common,price:Number(price)});return;}
-  if(copyRequestId)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId});
+  if(copyRequestId)storeDraft(draftKey,{title,description,price,owner,deadline,branch,companyId,important,risk,mode,fields,schedule,extra,copyRequestId,handoff});
   const success=mode==='repeat'?await save('/work-design/schedules',{
    template:body,frequency:f.get('frequency'),every:Number(f.get('every')),startsAt:date('startsAt'),
    deadlineHours:f.get('deadlineHours')?Number(f.get('deadlineHours')):null
-  },'POST','Расписание сохранено'):await save(task?`/tasks/${encodeURIComponent(task.id)}`:copyOf?`/tasks/${encodeURIComponent(copyOf.id)}/copy`:'/tasks',body,task?'PUT':'POST',copyOf?'Копия создана':undefined);
+  },'POST','Расписание сохранено'):await save(task?`/tasks/${encodeURIComponent(task.id)}`:copyOf?`/tasks/${encodeURIComponent(copyOf.id)}/copy`:'/tasks',handoff&&shareable?{...body,sharedDraft:handoff}:body,task?'PUT':'POST',copyOf?'Копия создана':undefined);
   if(success){storeDraft(draftKey);close();}
  }}>
   <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={busy||companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
-  <div className="task-compose-body" inert={busy}>
+  <div className="task-compose-body" inert={busy||handoffBusy}>
+  {shareable&&<div className="task-draft-banner">
+   <button type="button" className="text-button" onClick={e=>{if(e.currentTarget.form)void shareDraft(e.currentTarget.form);}}>Сохранить для Telegram</button>
+   <button type="button" className="text-button" onClick={()=>void loadSharedDraft()}>Загрузить общий черновик</button>
+   {handoffMessage&&<span role="status">{handoffMessage}</span>}
+  </div>}
   {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
   {!initial&&!step&&!deal&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
    {([{id:'once',label:'Разовая'},{id:'repeat',label:'По расписанию'},
     ...(onConditional?[{id:'conditional',label:'По условию'}]:[])]).map(item=><label key={item.id}>
-    <input type="radio" name="createMode" value={item.id} checked={mode===item.id} onChange={()=>setMode(item.id)}/>
+    <input type="radio" name="createMode" value={item.id} disabled={!!handoff} checked={mode===item.id} onChange={()=>setMode(item.id)}/>
     <span>{item.label}</span>
    </label>)}
   </div></fieldset>}
@@ -407,6 +457,6 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {!initial&&<TaskHints title={title} description={description} companyId={companyId} tasks={availableTasks} users={users} owner={owner}/>}
   {task&&<label>Причина изменения<textarea name="reason" required minLength={5} maxLength={4000} placeholder="Что меняется и почему" value={extra.reason??''} onChange={e=>setExtra({...extra,reason:e.target.value})}/></label>}
   </div>
-  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" disabled={busy||companySaving} onClick={close}>Отмена</button><button disabled={busy||companySaving||!ownerAllowed||policy==='excessive'} className="button primary">{busy?'Сохраняем…':mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
+  <div className="drawer-actions task-editor-actions"><button type="button" className="button secondary" disabled={busy||companySaving} onClick={close}>Отмена</button><button disabled={busy||handoffBusy||companySaving||!ownerAllowed||policy==='excessive'} className="button primary">{busy?'Сохраняем…':mode==='conditional'?'Настроить условие':mode==='repeat'?'Сохранить расписание':copyOf?'Создать копию':task?'Сохранить изменения':'Создать задачу'}</button></div>
  </form></div>;
 }

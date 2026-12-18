@@ -19,6 +19,9 @@ import {bitrixAllowsDirectCompletion,requiresTaskReview,taskAcceptanceSetting} f
 import {parsePrice,taskPrice} from '../shared/pricing.js';
 import {MockTaskProvider} from './providers.js';
 import {assert} from './domain.js';
+import {bitrixChecklistChange,contentKinds,markBitrixContentSent,syncBitrixChecklistChange,syncBitrixMembers} from './bitrix-task-content.js';
+import {syncBitrixCommentChange} from './bitrix-comment-exchange.js';
+import {attachmentPhases,publishResultAttachments} from './bitrix-result-attachments.js';
 import type {Task} from '../shared/types.js';
 
 type Values={title:string;description:string;deadline:string|null;assignee_id:string;creator_id:string;price:number|null;status:Task['status'];bitrix_task_control:boolean|null;result_required:boolean|null};
@@ -156,7 +159,9 @@ export async function deactivateLiveTask(id:string){return transaction(async db=
 });}
 export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,kind:string,message:string,data:Record<string,unknown>,actorId:string|null){
  const supported=['created','task_edited','review_submitted','review_returned','result_recorded','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone','comment','explanation','approval_requested','approval_rejected','approval_later','approval_clarification_requested','approval_clarification_answered','step_approved'];
- if(!supported.includes(kind))return;
+ const content=contentKinds.includes(kind);
+ if(!content&&!supported.includes(kind))return;
+ if((kind==='comment_edited'||kind==='comment_deleted')&&!data.originEventId)return;
  if(kind==='task_reopened'&&(data.before as Task|undefined)?.status==='canceled'){
   const prior=(await db.query(`SELECT 1 FROM bitrix_task_links WHERE task_id=$1 UNION ALL SELECT 1 FROM bitrix_operations
    WHERE task_id=$1 AND payload->>'kind'='created' AND state<>'canceled' LIMIT 1`,[taskId])).rowCount;
@@ -170,11 +175,12 @@ export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,
     WHERE o.task_id=$1 AND o.payload->>'kind'='created' AND o.state<>'canceled')))
   AND ($2<>'created' OR c.sync_linked_tasks AND l.task_id IS NULL AND $1 ~ '^L-[0-9a-f]{8}$')`,[taskId,kind])).rows[0];
  if(!linked)return;
+ if(content&&!linked.sync_linked_tasks)return;
  const after=data.after as Task|undefined;
  const before=data.before as Task|undefined;
  const native=linked.sync_linked_tasks&&!!resultText(kind,data);
  if(!native&&(kind==='approval_requested'&&data.direct===true||kind==='review_submitted'&&after&&(data.localReview||!canSendReviewToBitrix(after))))return;
- if(linked.sync_linked_tasks&&!native&&!['created','comment'].includes(kind)&&(!before||!after||!writeFields(before,after,linked,data.localReview===true).length))return;
+ if(linked.sync_linked_tasks&&!content&&!native&&!['created','comment'].includes(kind)&&(!before||!after||!writeFields(before,after,linked,data.localReview===true).length))return;
  if(after&&!linked.sync_linked_tasks){const people=(await db.query('SELECT user_id FROM bitrix_pilot_members WHERE user_id=ANY($1)',[[after.assignee_id,after.creator_id]])).rows;assert(new Set(people.map(p=>p.user_id)).size===new Set([after.assignee_id,after.creator_id]).size,409,'Для связанной задачи выбирайте исполнителя и постановщика из участников пилота.');}
  await db.query('INSERT INTO bitrix_operations(event_id,task_id,payload) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[eventId,taskId,JSON.stringify({kind,message,data,actorId})]);
 }
@@ -192,8 +198,9 @@ const commentPhases=['tasks.task.chat.message.send','task.commentitem.add'];
 const nativeResultPhase='tasks.task.result.add';
 const verifyPhases=[...commentPhases,nativeResultPhase];
 function recoverableFieldWrite(op:QueueOperation|undefined,cfg:Config){
- return cfg.sync_linked_tasks&&op?.state==='uncertain'&&op.attempts<8&&!!op.payload.data?.before&&!!op.payload.data.after&&
-  op.payload.kind!=='created'&&!verifyPhases.includes(op.phase??'');
+ return cfg.sync_linked_tasks&&op?.state==='uncertain'&&op.attempts<8&&(
+  contentKinds.includes(op.payload.kind)||attachmentPhases.includes(op.phase??'')||!!op.payload.data?.before&&!!op.payload.data.after&&
+  op.payload.kind!=='created'&&!verifyPhases.includes(op.phase??''));
 }
 
 function matchesPortalValue(field:keyof Values,observed:Values,expected:Values){
@@ -334,11 +341,13 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
   // A previous process may have died after the portal accepted a request.
   await pool.query(`UPDATE bitrix_operations SET
    state=CASE WHEN payload->>'kind'='created' AND (created_external_id IS NOT NULL OR phase='reading')
-    OR $1 AND phase='reading' AND payload->>'kind' IN ('approval_requested','review_submitted','task_completed')
+    OR $1 AND phase='reading' AND (payload->>'kind' IN ('approval_requested','review_submitted','task_completed')
+     OR payload->>'kind'=ANY($3) AND result_receipt IS NULL)
     THEN 'failed' ELSE 'uncertain' END,
    retry_at=CASE WHEN payload->>'kind'='created' OR $1 AND (phase=ANY($2)
-    OR phase='reading' AND payload->>'kind' IN ('approval_requested','review_submitted','task_completed')) THEN now() ELSE NULL END,
-  error='Обработчик прерван. Требуется сверка с Битрикс24.' WHERE state='processing'`,[cfg.sync_linked_tasks,verifyPhases]);
+    OR phase='reading' AND payload->>'kind' IN ('approval_requested','review_submitted','task_completed')
+    OR payload->>'kind'=ANY($3)) THEN now() ELSE NULL END,
+  error='Обработчик прерван. Требуется сверка с Битрикс24.' WHERE state='processing'`,[cfg.sync_linked_tasks,[...verifyPhases,...attachmentPhases],contentKinds]);
   const verification=(await pool.query<{event_id:string}>(`SELECT event_id FROM bitrix_operations
    WHERE state='uncertain' AND verification_requested_at IS NOT NULL AND ($1::text[] IS NULL OR task_id=ANY($1))
    ORDER BY verification_requested_at,event_id LIMIT 1`,[options.taskIds??null])).rows[0];
@@ -417,9 +426,29 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
      await pool.query('UPDATE bitrix_operations SET phase=$2 WHERE event_id=$1',[op.event_id,method]);writing=true;
      return request(method,body,undefined,{operationId:op.event_id});
     };
+    if(op.payload.kind==='bitrix_checklist_change'||op.payload.kind==='bitrix_members_change'){
+     const parties=data.partyIds;
+     assert(parties&&bitrixId(fieldValue(raw,'CREATED_BY'))===parties.creator&&bitrixId(fieldValue(raw,'RESPONSIBLE_ID'))===parties.assignee&&remote.status==='active',
+      409,'В Битриксе изменились участники или статус. Сначала обновите карточку.');
+     if(op.payload.kind==='bitrix_checklist_change'){
+      const items=await syncBitrixChecklistChange(request,externalId,op,bitrixChecklistChange.parse(data.input),write);
+      await transaction(db=>markBitrixContentSent(db,request,op,externalId,'checklist',items));
+     }else{
+      await syncBitrixMembers(request,externalId,data.membersBefore,data.membersAfter,raw,write,fetchCurrent);
+      await transaction(db=>markBitrixContentSent(db,request,op,externalId,'members'));
+     }
+     sent++;continue;
+    }
+    if(op.payload.kind==='comment_edited'||op.payload.kind==='comment_deleted'){
+     const chatId=bitrixId(fieldValue(raw,'CHAT_ID'));
+     await syncBitrixCommentChange(request,id,externalId,chatId,data,write);
+     await transaction(db=>markBitrixContentSent(db,request,op,externalId,'discussion'));
+     sent++;continue;
+    }
     const nativeText=cfg.sync_linked_tasks?resultText(op.payload.kind,data):null;
     const publishResult=async()=>{
      if(!nativeText||op.result_external_id)return;
+     await publishResultAttachments(request,id,externalId,data.files,write,fetchCurrent);
      const actor=(await pool.query('SELECT name FROM users WHERE id=$1',[op.payload.actorId])).rows[0];
      const text=resultText(op.payload.kind,data,actor?.name||'Система')!;
      const previous=await readPublishedResults(request,externalId);
@@ -462,6 +491,10 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
       await write('tasks.task.chat.message.send',{fields:{taskId:Number.isSafeInteger(Number(externalId))?Number(externalId):externalId,text}});
      assert(ack===true||bitrixId(ack)!==null||typeof ack==='object'&&ack!==null&&
       ((ack as Record<string,unknown>).result===true||bitrixId((ack as Record<string,unknown>).id)!==null),502,'Отправка комментария не подтверждена.');
+     const commentId=typeof data.commentId==='string'?data.commentId:null;
+     const externalComment=bitrixId(ack)??(ack&&typeof ack==='object'?bitrixId((ack as Record<string,unknown>).id):null);
+     if(commentId&&externalComment&&cfg.sync_linked_tasks)await pool.query(`INSERT INTO bitrix_comment_links(comment_id,task_id,origin_event_id,external_id,chat_id)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,[commentId,id,op.event_id,externalComment,legacy?null:bitrixId(fieldValue(raw,'CHAT_ID'))]);
     }
     await transaction(async db=>{
      await lockDelegationChain(db,id);
@@ -497,10 +530,15 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
    }catch(error){
     const message=error instanceof BitrixError||error instanceof Error&&'status' in error?error.message:'Не удалось сверить задачу с Битрикс24.';
     if(op){
-     const uncertain=writing&&(!(error instanceof BitrixError)||error.disposition==='uncertain');
+     const uncertain=writing&&(!(error instanceof BitrixError)||error.disposition==='uncertain')||
+      !writing&&op.recovering&&error instanceof BitrixError&&(
+       error.disposition==='uncertain'||attachmentPhases.includes(op.phase)||
+       op.payload.kind==='bitrix_checklist_change'&&!!op.result_receipt);
      const denied=error instanceof BitrixError&&['ACCESS_DENIED','insufficient_scope','NO_AUTH_FOUND','ERROR_TASK_NOT_FOUND','ERROR_METHOD_NOT_FOUND'].includes(error.code??'');
      const state=uncertain?'uncertain':denied||error instanceof Error&&'status' in error?'blocked':'failed';
-     await pool.query('UPDATE bitrix_operations SET state=$2,error=$3,retry_at=$4 WHERE event_id=$1',[op.event_id,state,message,new Date(Date.now()+Math.min(3600000,30000*2**Math.min(op.attempts,7))).toISOString()]);
+     await pool.query('UPDATE bitrix_operations SET state=$2,error=$3,retry_at=$4,phase=coalesce($5,phase) WHERE event_id=$1',
+      [op.event_id,state,message,new Date(Date.now()+Math.min(3600000,30000*2**Math.min(op.attempts,7))).toISOString(),
+       uncertain&&!writing?op.phase:null]);
     }
     await pool.query('UPDATE bitrix_task_links SET conflict=$2,checked_at=now() WHERE task_id=$1',[id,message]);
    }
@@ -527,6 +565,10 @@ export async function recoverOperation(request:BitrixRequest,id:string,mode:'ret
  assert(op.state==='uncertain',409,'Сверка требуется операции с неизвестным результатом.');
  const cfg=await config();
  if(op.payload.kind==='created')return verifyBitrixCreation(request,op,cfg);
+ if(contentKinds.includes(op.payload.kind)||attachmentPhases.includes(op.phase)){
+  await pool.query("UPDATE bitrix_operations SET retry_at=now(),attempts=least(attempts,7) WHERE event_id=$1 AND state='uncertain'",[id]);
+  return {state:'pending'};
+ }
  if(op.phase===nativeResultPhase){
   const resultId=op.result_external_id??await findPublishedResult(request,String(op.external_id),id,op.result_receipt);
   const result=await pool.query(`UPDATE bitrix_operations SET result_external_id=$2,state='pending',

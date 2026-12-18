@@ -151,19 +151,30 @@ export function SearchFilter(props:SearchFilterProps){
  </div>;
 }
 
-type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{people:Pick<User,'id'|'name'|'branch_id'|'position'>[];departments?:boolean};
+type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{
+ people:Pick<User,'id'|'name'|'branch_id'|'position'|'bitrix_departments'>[];departments?:boolean;
+};
 
 export function EmployeeFilter({people,departments=false,...props}:EmployeeFilterProps){
- const groups=new Map<string,string[]>();
+ const groups=new Map<string,{name:string;source:string;members:string[]}>();
  if(departments&&props.values!==undefined){
+  function addMember(key:string,name:string,source:string,id:string){
+   const group=groups.get(key);
+   if(group)group.members.push(id);
+   else groups.set(key,{name,source,members:[id]});
+  }
   for(const person of people){
-   if(person.branch_id)groups.set(person.branch_id,[...(groups.get(person.branch_id)??[]),person.id]);
+   for(const department of person.bitrix_departments??[])
+    addMember('bitrix:'+department.id,department.name||'Отдел #'+department.id,'Отдел Битрикса',person.id);
+   if(person.branch_id)addMember('branch:'+person.branch_id,person.branch_id,'Филиал РУСПЭТ',person.id);
   }
  }
  return <SearchFilter placeholder="Имя или подразделение" {...props} options={[
-  ...[...groups].sort(([a],[b])=>a.localeCompare(b,'ru')).map(([name,members])=>({
-   value:'department:'+name,label:name,hint:'Подразделение · '+members.length,members
+  ...[...groups].sort(([,a],[,b])=>a.name.localeCompare(b.name,'ru')).map(([value,{name,source,members}])=>({
+   value,label:name,hint:source+' · '+members.length,members
   })),
-  ...people.map(person=>({value:person.id,label:person.name,hint:[person.position,person.branch_id].filter(Boolean).join(' · ')}))
+  ...people.map(person=>({value:person.id,label:person.name,hint:[
+   person.position,...(person.bitrix_departments??[]).map(department=>department.name||'#'+department.id),person.branch_id
+  ].filter(Boolean).join(' · ')}))
  ]}/>;
 }

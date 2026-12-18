@@ -7,6 +7,7 @@ import {MockTaskProvider} from './providers.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {normalizeFile} from './bitrix-task-files.js';
 import {fullSelection} from './bitrix-fields.js';
+import {bitrixMessageDeleted,registerBitrixComment} from './bitrix-comment-exchange.js';
 
 type Values={title:string;description:string;deadline:string|null};
 type Remote=Values&{id:string;status:string|null;responsibleId:string|null;createdBy:string|null;chatId:string|null};
@@ -138,6 +139,11 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
    for(const record of records){
     const id=bitrixId(record.id),when=date(kind==='comment'?record.date:record.createdDate);
     if(!id||!when)continue;
+    if(kind==='comment'&&bitrixMessageDeleted(record)){
+     await db.query("DELETE FROM bitrix_task_activity WHERE task_id=$1 AND kind='comment' AND external_id=$2",[taskId,id]);
+     await registerBitrixComment(db,taskId,task.chatId,id,'',true);
+     continue;
+    }
     const person=record.user as {name?:string;lastName?:string}|undefined;
     const author=kind==='comment'?(result.users||[]).find(u=>String(u.id)===String(record.author_id))?.name||String(record.author??''):[person?.name,person?.lastName].filter(Boolean).join(' ');
     const value=record.value as {from?:unknown;to?:unknown}|undefined;
@@ -147,10 +153,18 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
      const file=files.get(bitrixId(ref)??'');
      return file?[file]:[];
     }):[];
-    await db.query(`INSERT INTO bitrix_task_activity(task_id,kind,external_id,occurred_at,author,body,files) VALUES($1,$2,$3,$4,$5,$6,$7)
-     ON CONFLICT(task_id,kind,external_id) DO UPDATE SET occurred_at=excluded.occurred_at,author=excluded.author,body=excluded.body,files=excluded.files`,
-    [taskId,kind,id,when,author||'Битрикс24',body,JSON.stringify(attachments)]);
+    await db.query(`INSERT INTO bitrix_task_activity(task_id,kind,external_id,occurred_at,author,body,files,chat_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+     ON CONFLICT(task_id,kind,external_id) DO UPDATE SET occurred_at=excluded.occurred_at,author=excluded.author,body=excluded.body,files=excluded.files,chat_id=excluded.chat_id`,
+    [taskId,kind,id,when,author||'Битрикс24',body,JSON.stringify(attachments),kind==='comment'?task.chatId:null]);
+    if(kind==='comment')await registerBitrixComment(db,taskId,task.chatId,id,body);
    }
+  }
+  const ids=result.messages.map(message=>bitrixId(message.id));
+  if(task.chatId&&ids.length>=2&&ids.every((id):id is string=>!!id)){
+   const min=ids.reduce((a,b)=>BigInt(a)<BigInt(b)?a:b),max=ids.reduce((a,b)=>BigInt(a)>BigInt(b)?a:b);
+   const {rows:missing}=await db.query<{external_id:string}>(`DELETE FROM bitrix_task_activity WHERE task_id=$1 AND kind='comment' AND chat_id=$2
+    AND external_id BETWEEN $3 AND $4 AND NOT (external_id=ANY($5::bigint[])) RETURNING external_id::text`,[taskId,task.chatId,min,max,ids]);
+   for(const removed of missing)await registerBitrixComment(db,taskId,task.chatId,removed.external_id,'',true);
   }
  });
  const oldest=result.messages.map(m=>bitrixId(m.id)).filter((id):id is string=>!!id).reduce<string|null>((min,id)=>!min||BigInt(id)<BigInt(min)?id:min,null);

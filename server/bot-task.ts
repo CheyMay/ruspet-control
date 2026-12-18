@@ -15,7 +15,7 @@ import {canRequest} from './domain.js';
 import {activeTaskApproval,bitrixAllowsDirectCompletion,canComplete,canSetApprovedDeadline,canReview,completionBlockedByAcceptance,requiresTaskReview,taskNextAction} from '../shared/actions.js';
 import {discussionMessages} from '../shared/task-discussion.js';
 import {detail,config,taskBitrixDiscussion,taskBitrixResults} from './service.js';
-import {canDelegateTask} from './workflow.js';
+import {canDelegateTask,canTransferTaskRole} from './workflow.js';
 import {lastUndo} from './undo.js';
 import {taskIntegration} from './bitrix-fields.js';
 import {integrationLabels} from '../shared/integration-status.js';
@@ -178,6 +178,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   if(!pending&&!t.fixed_start&&t.status==='active'&&canRequest(u,t))rows.push([form('Предложить новый срок','deadline')]);
   if(t.creator_id===u.id)rows.push([form('Уведомить рукфила','notify_branch_lead')]);
   if(await canDelegateTask(u,t))rows.push([button('Делегировать задачу','delegate_list',extra)]);
+  if(!t.workspace_read_only&&canTransferTaskRole(u,t))rows.push([button('Передать роль постановщика','creator_transfer',extra)]);
   const submission=d.submissions.find(item=>item.state==='review');
   if(t.status==='review'&&submission&&!submission.automatic&&(isWorkingUser(u,submission.author_id)||u.role==='admin')&&
    (!pending||pending.type==='completion'&&!pending.cancel_task&&pending.current_step===0))rows.push([form('Отозвать сдачу','withdraw_submission')]);

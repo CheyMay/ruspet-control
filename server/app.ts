@@ -26,6 +26,7 @@ import {clientPeople,saveClientPerson,archiveClientPerson,listProducts,saveProdu
 import {listCompanies,saveCompany,getCompany,companyContacts,recordCompanyContact} from './okb.js';
 import {saveSchedule,listSchedules,toggleSchedule,saveProcess,listProcesses,previewProcess,toggleProcess} from './work-design.js';
 import {taskInput,taskPriceInput} from './task-input.js';
+import {activeSharedDraft,publishSharedDraft,saveSharedDraft,sharedDraftData,sharedDraftRef} from './shared-task-draft.js';
 import {formatPrice,priceLabels,priceBand} from '../shared/pricing.js';
 import {defaultDeadlineTime} from '../shared/task-defaults.js';
 import {changeUserAccount,createUserAccount,ownAccounts,staffAccounts,updateOwnAccount} from './account-access.js';
@@ -38,6 +39,7 @@ import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSumma
 import {meetingMaxParts} from '../shared/meetings.js';
 import {requestTaskReconciliation,taskIntegration,taskReconciliationStatus} from './bitrix-fields.js';
 import {bitrixTaskDetails} from './bitrix-task-details.js';
+import {bitrixChecklistChange,bitrixMemberChange,queueBitrixChecklistChange,queueBitrixMemberChange} from './bitrix-task-content.js';
 import {taskBitrixFile} from './bitrix-task-files.js';
 import {readResultFile,removeResultFileDraft,resultFileIds,resultFileName,uploadResultFile} from './task-result-files.js';
 import {pilotReadiness,pilotQueue} from './pilot-readiness.js';
@@ -285,11 +287,19 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/tasks/:id/bitrix-activity',async(req,res)=>{assert(req.actor.role==='admin',403,'История интеграции доступна администратору.');res.json((await pool.query('SELECT kind,external_id,occurred_at,author,body FROM bitrix_task_activity WHERE task_id=$1 AND kind=$2 ORDER BY occurred_at DESC,external_id DESC LIMIT 100',[req.params.id,req.query.kind==='history'?'history':'comment'])).rows);});
  app.get('/api/tasks/:id/discussion',compress,async(req,res)=>res.json(
   await service.taskBitrixDiscussion(req.actor,String(req.params.id),req.get(viewAsHeader)===undefined,z.string().regex(/^[1-9]\d{0,17}$/).optional().parse(req.query.focus))));
+ app.patch('/api/tasks/:id/comments/:comment',async(req,res)=>taskWrite(req,res,200,()=>{
+  const {revision,body}=z.object({revision:z.number().int().positive(),body:z.string().trim().min(1).max(4000).nullable()}).parse(req.body);
+  return service.changeOwnComment(req.actor,String(req.params.id),z.uuid().parse(req.params.comment),revision,body);
+ }));
  app.get('/api/tasks/:id/results',compress,async(req,res)=>res.json(
   await service.taskBitrixResults(req.actor,String(req.params.id),req.get(viewAsHeader)===undefined)));
  app.get('/api/tasks/:id/integration',async(req,res)=>res.json(await taskIntegration(req.actor,String(req.params.id))));
  app.get('/api/tasks/:id/bitrix-details',compress,async(req,res)=>res.json(await bitrixTaskDetails(
   req.actor,String(req.params.id),req.get(viewAsHeader)===undefined,req.query.expanded==='1')));
+ app.post('/api/tasks/:id/bitrix-checklist',async(req,res)=>taskWrite(req,res,202,()=>
+  queueBitrixChecklistChange(req.actor,String(req.params.id),bitrixChecklistChange.parse(req.body))));
+ app.put('/api/tasks/:id/bitrix-members',async(req,res)=>taskWrite(req,res,202,()=>
+  queueBitrixMemberChange(req.actor,String(req.params.id),bitrixMemberChange.parse(req.body))));
  app.get('/api/tasks/:id/bitrix-files/:source/:owner/:file',async(req,res)=>{
   const source=z.enum(['task','chat','result']).parse(req.params.source);
   const reference=z.string().regex(/^[1-9]\d{0,17}$/);
@@ -577,7 +587,15 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const change=z.object({enabled:z.boolean(),expectedRevision:z.number().int().positive().optional()}).parse(req.body);
   await toggleProcess(req.actor,z.uuid().parse(req.params.id),change.enabled,change.expectedRevision);res.json({ok:true});
  });
- app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>createTask(req.actor,taskInput.extend({checklistItemId:z.uuid().optional(),clientDealId:z.uuid().optional()}).parse(req.body))));
+ app.get('/api/shared-task-draft',async(req,res)=>res.json(await activeSharedDraft(req.actor)));
+ app.put('/api/shared-task-draft',async(req,res)=>{
+  const {data,ref}=z.object({data:sharedDraftData,ref:sharedDraftRef.optional()}).parse(req.body);
+  res.json(await saveSharedDraft(req.actor,data,ref));
+ });
+ app.post('/api/tasks',async(req,res)=>taskWrite(req,res,201,()=>{
+  const {sharedDraft,...input}=taskInput.extend({checklistItemId:z.uuid().optional(),clientDealId:z.uuid().optional(),sharedDraft:sharedDraftRef.optional()}).parse(req.body);
+  return sharedDraft?publishSharedDraft(req.actor,sharedDraft,input):createTask(req.actor,input);
+ }));
  app.post('/api/tasks/:id/copy',async(req,res)=>{
   const {requestId,...input}=taskInput.extend({requestId:z.uuid()}).parse(req.body);
   res.status(201).json(await createTaskCopy(req.actor,String(req.params.id),requestId,input));

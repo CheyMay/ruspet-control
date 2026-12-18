@@ -34,7 +34,7 @@ import {plannedMinutesOn,plannedInterval} from '../shared/analytics.js';
 import { taskQueue, taskRequiresResult } from '../shared/queues.js';
 import { randomUUID } from 'node:crypto';
 import { pool, transaction, type Db } from './db.js';
-import type { Task, User, Rules, Approval, ControlRequest, Step, BitrixDiscussion, TaskApprovalProgress, DeadlineRoutePreview } from '../shared/types.js';
+import type { Task, User, Rules, Approval, Comment, ControlRequest, Step, BitrixDiscussion, TaskApprovalProgress, DeadlineRoutePreview } from '../shared/types.js';
 import { assert, canAccess, canSee, canRequest, canManage, globalAccess, evaluate, metrics, moscowDay } from './domain.js';
 import { providers } from './providers.js';
 import {applyPlanningIntent,capturePlanningIntent,pendingAssignmentTasks,registerTaskAcceptance,requireTaskAcceptance,taskAssignmentSummary,taskPersonalPlan} from './personal-calendar.js';
@@ -150,7 +150,9 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const branchLeads=await branchApprovalLeads(db);
  const people=new Set([...tasks.flatMap(t=>[t.assignee_id,t.creator_id]),...approvals.flatMap((a:Approval)=>a.route.map(step=>step.userId))]);
  for(const binding of branchLeads)if(binding.userId&&tasks.some(task=>branchCovers(binding.branchId,task.branch_id)))people.add(binding.userId);
- const users=(await db.query<User>('SELECT u.* FROM users u JOIN ruspet_active_staff a USING(id) ORDER BY u.name')).rows.filter(u=>globalAccess(user)||branchCovers(user.branch_id,u.branch_id)||u.id===user.id||people.has(u.id)||
+ const users=(await db.query<User>(`SELECT u.*,p.profile->'departments' AS bitrix_departments
+  FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id ORDER BY u.name`)).rows
+  .filter(u=>globalAccess(user)||branchCovers(user.branch_id,u.branch_id)||u.id===user.id||people.has(u.id)||
   canApproveBranch(u)&&tasks.some(task=>branchCovers(u.branch_id,task.branch_id)));
  const teamIds=await teamMemberIds(user,db);
  const pendingAssignmentIds=includePrivate?await pendingAssignmentTasks(user,ids,db):[];
@@ -260,6 +262,8 @@ export async function taskBitrixDiscussion(user:User,id:string,allowQueue=true,f
  const [stored,links,results]=await Promise.all([
   pool.query<BitrixDiscussion['messages'][number]>(`SELECT external_id,occurred_at,author,body,files FROM bitrix_task_activity a
    WHERE task_id=$1 AND kind='comment' AND NOT EXISTS(
+    SELECT 1 FROM bitrix_comment_links m WHERE m.task_id=a.task_id AND m.external_id=a.external_id AND m.chat_id IS NOT DISTINCT FROM a.chat_id)
+   AND NOT EXISTS(
     SELECT 1 FROM bitrix_operations o WHERE o.task_id=a.task_id AND o.payload->>'kind'='comment'
     AND position('[ruspet:'||o.event_id::text||']' IN a.body)>0)
    ORDER BY (external_id::text=$2) DESC NULLS LAST,occurred_at DESC,external_id DESC LIMIT 100`,[id,focus??null]),
@@ -289,10 +293,38 @@ async function addCommentCore(user:User,id:string,body:string,approvalId?:string
   assert(!approvalId||approval,404,'Согласование не найдено для этой задачи.');
   assert(canSee(user,task)||approval&&activeTaskApproval(task,approval)&&approval.route.some((step:Step)=>isWorkingUser(user,step.userId)),
    403,'Обсуждение доступно участникам текущего согласования.');
-  await db.query('INSERT INTO comments(id,task_id,author_id,body,approval_id) VALUES($1,$2,$3,$4,$5)',[randomUUID(),id,user.id,body,approvalId||null]);
-  await event(db,id,user.id,'comment',approval?'Сообщение в обсуждении согласования':'Добавлен комментарий',{body,approvalId:approvalId||null});
+  const commentId=randomUUID();
+  await db.query('INSERT INTO comments(id,task_id,author_id,body,approval_id) VALUES($1,$2,$3,$4,$5)',[commentId,id,user.id,body,approvalId||null]);
+  await event(db,id,user.id,'comment',approval?'Сообщение в обсуждении согласования':'Добавлен комментарий',{body,approvalId:approvalId||null,commentId});
   const recipients=approval?[approval.requester_id,approval.route[approval.current_step]?.userId]:[task.assignee_id,task.creator_id];
   const key=randomUUID();for(const recipient of new Set(recipients.filter(Boolean)))if(recipient!==user.id)await notify(db,id,recipient,`${user.name} · #${id}${approval?' · обсуждение согласования':''}: ${body}`,`comment:${key}:${recipient}`);
+ });
+}
+export async function changeOwnComment(actor:User,taskId:string,commentId:string,revision:number,body:string|null){
+ return transaction(async db=>{
+  const task=await taskFor(db,taskId,actor,true);
+  const {rows:[current]}=await db.query<Comment&{revision:number;withdrawn_at:string|null}>(`SELECT * FROM comments
+   WHERE id=$1 AND task_id=$2 FOR UPDATE`,[commentId,taskId]);
+  assert(current&&canSee(actor,task)&&isWorkingUser(actor,current.author_id),404,'Сообщение недоступно.');
+  assert(!current.withdrawn_at&&current.revision===revision,409,'Сообщение изменилось. Обновите обсуждение.');
+  if(current.body===body)return {ok:true};
+  const {rows:origins}=await db.query<{event_id:string}>(`SELECT o.event_id FROM bitrix_operations o
+   JOIN task_events e ON e.id=o.event_id JOIN comments c ON c.id=$2
+   WHERE o.task_id=$1 AND o.payload->>'kind'='comment'
+   AND (o.payload#>>'{data,commentId}'=c.id::text OR o.payload#>>'{data,commentId}' IS NULL AND e.created_at=c.created_at
+    AND e.actor_id=c.author_id AND e.data->>'body'=c.body)
+   AND o.state<>'canceled' LIMIT 2`,[taskId,commentId]);
+  const eventIds=(await db.query(`SELECT coalesce(
+   (SELECT origin_event_id::text FROM bitrix_comment_links WHERE comment_id=$1),
+   (SELECT data->>'originEventId' FROM task_events WHERE task_id=$2 AND data->>'commentId'=$1::text
+    AND kind IN ('comment_edited','comment_deleted') AND data ? 'originEventId' ORDER BY created_at DESC LIMIT 1)) origin_event_id`,
+  [commentId,taskId])).rows[0];
+  const originEventId=eventIds?.origin_event_id??(origins.length===1?origins[0].event_id:undefined);
+  await db.query(`UPDATE comments SET body=coalesce($2,body),edited_at=now(),
+   withdrawn_at=CASE WHEN $2 IS NULL THEN now() END,revision=revision+1 WHERE id=$1`,[commentId,body]);
+  await event(db,taskId,actor.id,body===null?'comment_deleted':'comment_edited',body===null?'Удалён комментарий':'Изменён комментарий',
+   {commentId,originEventId,beforeBody:current.body,nextBody:body,fromApproval:!!current.approval_id});
+  return {ok:true};
  });
 }
 export async function refreshTaskFindings(db:Db,task:Task,user:User){
