@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {assert} from './domain.js';
-import {groqRequest} from './groq.js';
+import {groqLongAudioModel,groqRequest} from './groq.js';
 import type {DialogueActionEvidence,DialogueAnalysis,DialogueCheck,DialogueItem,DialogueSegment} from '../shared/client-dialogues.js';
 
 const modelItem=z.strictObject({
@@ -27,7 +27,7 @@ export function textSegments(text:string):DialogueSegment[]{
 export async function transcribeClientCall(audio:Blob,extension:string){
  const form=new FormData();
  form.set('file',audio,'call.'+extension);
- form.set('model','whisper-large-v3-turbo');
+ form.set('model',groqLongAudioModel());
  form.set('language','ru');
  form.set('temperature','0');
  form.set('response_format','verbose_json');

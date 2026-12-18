@@ -2,7 +2,7 @@ import {z} from 'zod';
 import {assert,AppError} from './domain.js';
 import {voiceMaxBytes} from '../shared/voice.js';
 import {ownerControls} from './owner-controls.js';
-import {groqConfigured,groqRequest} from './groq.js';
+import {groqConfigured,groqLongAudioModel,groqRequest} from './groq.js';
 
 const limits=new Map<string,{started:number;count:number}>();
 const active=new Set<string>();
@@ -34,7 +34,7 @@ export async function transcribeAudio(audio:Blob,format:AudioFormat,userId:strin
  return withSpeechSlot(userId,meeting?'meeting':'voice',meeting?90:20,async()=>{
   const form=new FormData();
   form.set('file',audio,'voice.'+format);
-  form.set('model','whisper-large-v3-turbo');
+  form.set('model',meeting?groqLongAudioModel():'whisper-large-v3-turbo');
   form.set('language','ru');form.set('response_format','json');form.set('temperature','0');
   const response=await groqRequest<{text?:unknown}|null>('transcription',form);
   const text=response?.text;

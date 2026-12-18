@@ -26,6 +26,10 @@ const keyFile=(slot:Slot)=>slot==='primary'?process.env.GROQ_API_KEY_FILE:
 const inlineKey=(slot:Slot)=>slot==='primary'?process.env.GROQ_API_KEY:process.env.GROQ_FALLBACK_API_KEY;
 export const groqConfigured=()=>!!(inlineKey('primary')||keyFile('primary')||inlineKey('fallback')||keyFile('fallback'));
 
+export function groqLongAudioModel(){
+ return process.env.GROQ_LONG_AUDIO_MODEL?.trim()==='whisper-large-v3-turbo'?'whisper-large-v3-turbo':'whisper-large-v3';
+}
+
 async function readKey(slot:Slot,operation:Operation):Promise<Key|null>{
  const inline=inlineKey(slot),file=keyFile(slot);
  if(!inline&&!file)return null;

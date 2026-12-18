@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {transcribeClientCall} from '../server/client-dialogue-analysis.js';
 import {groqConfigured,groqRequest} from '../server/groq.js';
 import {summarizeMeeting,transcribeAudio} from '../server/transcription.js';
 
 const variables=['GROQ_API_KEY','GROQ_API_KEY_FILE','GROQ_FALLBACK_API_KEY','GROQ_FALLBACK_API_KEY_FILE',
- 'GROQ_TUNNEL_PORT','GROQ_HTTPS_PROXY','GROQ_FALLBACK_TUNNEL_PORT','GROQ_FALLBACK_HTTPS_PROXY','GROQ_FALLBACK_DIRECT'] as const;
+ 'GROQ_TUNNEL_PORT','GROQ_HTTPS_PROXY','GROQ_FALLBACK_TUNNEL_PORT','GROQ_FALLBACK_HTTPS_PROXY','GROQ_FALLBACK_DIRECT',
+ 'GROQ_LONG_AUDIO_MODEL'] as const;
 const env=Object.fromEntries(variables.map(name=>[name,process.env[name]]));
 const realFetch=globalThis.fetch;
 let serial=0,primary:string,fallback:string;
-const calls:{key:string|null;proxy:string|null;url:string}[]=[];
+const calls:{key:string|null;proxy:string|null;url:string;form:FormData|null}[]=[];
 const configure=()=>{process.env.GROQ_API_KEY=primary;process.env.GROQ_FALLBACK_API_KEY=fallback;};
 const audio=new Blob(['fixture audio']);
 const recognize=(userId='groq-test-'+serial)=>transcribeAudio(audio,'wav',userId);
@@ -21,7 +23,8 @@ const summary=()=>Response.json({choices:[{message:{content:JSON.stringify({disc
 function mock(answer:(call:(typeof calls)[number],index:number)=>Response){
  globalThis.fetch=async (url,options)=>{
   const client=options as (RequestInit&{dispatcher?:{constructor:{name:string}}})|undefined;
-  const call={key:new Headers(options?.headers).get('authorization'),proxy:client?.dispatcher?.constructor.name??null,url:String(url)};
+  const call={key:new Headers(options?.headers).get('authorization'),proxy:client?.dispatcher?.constructor.name??null,url:String(url),
+   form:options?.body instanceof FormData?options.body:null};
   calls.push(call);
   return answer(call,calls.length);
  };
@@ -37,6 +40,23 @@ beforeEach(()=>{
 afterEach(()=>{
  globalThis.fetch=realFetch;
  for(const name of variables){if(env[name]===undefined)delete process.env[name];else process.env[name]=env[name];}
+});
+
+test('meetings and client calls use large-v3, with Turbo as a configurable alternative',async()=>{
+ configure();
+ mock(()=>transcript());
+ await recognize();
+ await transcribeAudio(audio,'wav','groq-meeting-'+serial,{meeting:true});
+ await transcribeClientCall(audio,'wav');
+ process.env.GROQ_LONG_AUDIO_MODEL='whisper-large-v3-turbo';
+ await transcribeAudio(audio,'wav','groq-meeting-'+serial,{meeting:true});
+ await transcribeClientCall(audio,'wav');
+
+ assert.deepEqual(calls.map(call=>call.form?.get('model')),[
+  'whisper-large-v3-turbo','whisper-large-v3','whisper-large-v3','whisper-large-v3-turbo','whisper-large-v3-turbo',
+ ]);
+ assert.equal(calls[2].form?.get('response_format'),'verbose_json');
+ assert.equal(calls[2].form?.get('timestamp_granularities[]'),'segment');
 });
 
 test('429 switches to a reserve key and honours the cooldown on subsequent parts',async()=>{
