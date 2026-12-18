@@ -104,7 +104,7 @@ export async function taskIntegration(actor:User,id:string,includeFields=true){
 async function taskReconciliationLink(actor:User,id:string){
  assert(actor.role==='admin',403,'Запуск сверки доступен администратору.');
  const link=(await pool.query<{live_enabled:boolean;external_id:string;pending_deadline:boolean;portal:string;
-  state:string|null;error:string|null;conflict:string|null}>(`SELECT l.live_enabled,l.external_id::text,l.conflict,q.state,q.error,
+  state:string|null;error:string|null;conflict:string|null;checked_at:string|null}>(`SELECT l.live_enabled,l.external_id::text,l.conflict,l.checked_at,q.state,q.error,
   EXISTS(SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.type='deadline' AND a.state='pending' AND a.canceled_at IS NULL) AS pending_deadline,
   coalesce(c.portal,g.portal) AS portal FROM tasks t JOIN bitrix_task_links l ON l.task_id=t.id
   CROSS JOIN bitrix_event_capture c CROSS JOIN bitrix_rest_gate g
@@ -116,8 +116,8 @@ async function taskReconciliationLink(actor:User,id:string){
 }
 
 export async function taskReconciliationStatus(actor:User,id:string){
- const {state,error,conflict}=await taskReconciliationLink(actor,id);
- return {state,error:error??(state==='done'?conflict:null)};
+ const {state,error,conflict,checked_at}=await taskReconciliationLink(actor,id);
+ return {state,error:error??(state==='done'?conflict:null),checkedAt:checked_at};
 }
 
 export async function requestTaskReconciliation(actor:User,id:string){

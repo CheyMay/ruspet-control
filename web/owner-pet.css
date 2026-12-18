@@ -1,4 +1,3 @@
-.owner-pet,
 .pet-corner {
   --pet-accent: var(--theme-accent, #2d7966);
   --pet-text: var(--theme-text, #25332e);
@@ -9,16 +8,20 @@
   color: var(--pet-text);
 }
 
-.owner-pet {
-  margin-bottom: 20px;
-  padding: clamp(14px, 2.2vw, 24px);
+.pet-progress-panel {
+  width: 100%;
+  max-height: min(520px, calc(100dvh - var(--pet-bottom) - 128px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  border: 1px solid var(--pet-border);
+  border-radius: 10px;
+  background: var(--pet-surface);
+  box-shadow: 0 12px 30px rgb(0 0 0 / .2);
 }
-.pet-main { display: grid; grid-template-columns: minmax(88px, 128px) minmax(0, 1fr); gap: clamp(14px, 2.5vw, 25px); }
-.pet-scene {
-  display: grid;
-  place-items: center;
-  min-height: 108px;
-}
+.pet-progress-panel .pet-icon { min-width: 32px; min-height: 32px; justify-content: center; }
+.pet-progress-panel .pet-message { margin-top: 10px; }
+.pet-corner .pet-progress-panel .pet-message-tail { display: none; }
 .pet-plan { display: grid; align-content: center; gap: 8px; min-width: 0; }
 .pet-title, .pet-progress, .pet-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
 .pet-title { justify-content: space-between; }
@@ -162,17 +165,18 @@
 .pet-achievements small { color: var(--pet-muted); font-size: 11px; }
 
 .pet-corner {
+  --pet-bottom: max(12px, env(safe-area-inset-bottom));
   position: fixed;
   z-index: 20;
   right: max(14px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: var(--pet-bottom);
   display: grid;
   justify-items: end;
   gap: 12px;
   width: min(320px, calc(100vw - 28px));
   pointer-events: none;
 }
-.pet-corner[data-mobile="true"] { bottom: calc(65px + env(safe-area-inset-bottom)); }
+.pet-corner[data-mobile="true"] { --pet-bottom: calc(65px + env(safe-area-inset-bottom)); }
 .pet-corner > * { pointer-events: auto; }
 .pet-corner-button {
   flex-direction: column;
@@ -304,11 +308,8 @@
 @keyframes pet-side-eye { 0%, 100% { transform: none; } 25%, 75% { transform: translateX(70%) scaleY(.73); } }
 
 @media (max-width: 560px) {
-  .pet-main { grid-template-columns: 68px minmax(0, 1fr); }
-  .pet-scene { min-height: 82px; align-self: start; }
   .pet-corner .pet-bottle-stage { width: 48px; height: 72px; }
   .pet-corner-button { min-width: 63px; }
-  .pet-scene .pet-bottle-stage { width: 48px; height: 72px; }
   .pet-title > h2 { font-size: 15px; }
   .pet-progress > strong { font-size: 24px; }
   .pet-corner .pet-message-tail { right: 21px; }

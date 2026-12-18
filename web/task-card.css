@@ -10,6 +10,7 @@ html:has(.task-card-backdrop,.task-compose-editor,.task-action-dialog) { overflo
  display:flex;
  flex-direction:column;
  overflow:hidden;
+ background:var(--theme-surface,#fff);
 }
 .task-card .drawer-top { gap:8px; padding:11px 26px; border-bottom:0; }
 .task-card .task-card-identity,.task-card .task-card-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:7px; min-width:0; }
@@ -65,6 +66,17 @@ html:has(.task-card-backdrop,.task-compose-editor,.task-action-dialog) { overflo
 }
 .task-card-summary dt { color:var(--theme-text-secondary); font-size:12px; }
 .task-card-summary dd { margin:3px 0 0; font-size:14px; font-weight:650; overflow-wrap:anywhere; }
+.task-card-dates { grid-template-columns:repeat(3,minmax(0,1fr)); padding:0 0 10px; }
+.task-card-people { display:grid; gap:4px; padding:0 0 3px; border-bottom:1px solid var(--line); }
+.task-participant-list { display:flex; flex-wrap:wrap; gap:6px 20px; margin:0; }
+.task-participant-list > div { min-width:0; }
+.task-participant-list dt { color:var(--theme-text-secondary); font-size:12px; }
+.task-participant-list dd { display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin:0; overflow-wrap:anywhere; }
+.task-participant-list .icon-button { min-width:30px; min-height:30px; }
+.task-card-people .card-disclosure { margin:0; border:0; background:transparent; }
+.task-card-people .card-disclosure > summary { padding-inline:4px; }
+.task-card-people .card-disclosure-content { display:grid; gap:8px; padding:5px 4px 12px; }
+.task-card-people .card-disclosure-content > .text-button { justify-self:start; }
 .task-decision-link {
  display:flex; align-items:center; gap:10px; padding:10px 12px; width:100%;
  border:1px solid var(--line); border-radius:7px; background:var(--theme-surface-soft);
@@ -87,6 +99,14 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 }
 .task-card-tools .card-disclosure > summary > svg { color:var(--theme-accent); flex:none; }
 .task-card-tools .card-disclosure > summary > small { font-size:12px; font-weight:550; color:var(--theme-text-secondary); }
+.task-card-shortcut {
+ display:flex; align-items:center; gap:8px; justify-content:flex-start; min-height:42px; width:100%;
+ padding:8px 4px; border:0; border-bottom:1px solid var(--line); background:transparent;
+ color:var(--theme-text); text-align:left; font-size:14px; font-weight:600;
+}
+.task-card-shortcut:hover { background:var(--theme-surface-soft); }
+.task-card-shortcut > svg:first-child { color:var(--theme-accent); }
+.task-card-shortcut > svg:last-child { margin-inline-start:auto; }
 .task-card :is(.task-card-tools,.task-card-details,.task-card-decisions,.task-card-history) .card-disclosure-content { padding:7px 4px 13px; }
 .task-card-tools :is(.task-checklist,.personal-task-plan),.task-card-details .card-disclosure-content > .task-card-section,
 .task-card-decisions [data-task-section="edit-approval"] .task-card-section {
@@ -152,6 +172,8 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 }
 .task-card-actions .button,.task-card-decisions .button,.card-disclosure-content .button,.task-card .personal-task-plan .button { min-height:42px; }
 .task-card-actions .button { min-width:128px; justify-content:center; font-size:14px; font-weight:650; }
+.task-card-secondary-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.task-card-secondary-actions:empty,.task-card-mobile-actions { display:none; }
 .task-action-dialog .drawer-actions .button { min-height:42px; }
 .deadline-route-preview { padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--theme-surface-soft); }
 .deadline-route-preview p { margin:6px 0; }
@@ -304,7 +326,15 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
  .task-card-tabs { gap:8px; }
  .task-card-tabs button { font-size:13px; }
  .task-card-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; }
- .task-card-actions .button { flex:1; min-width:min(100%,130px); }
+ .task-card-actions {
+  order:1; gap:8px; padding-block:8px max(8px,env(safe-area-inset-bottom));
+  border-top:1px solid var(--line); background:var(--theme-surface,#fff);
+ }
+ .task-card-actions > .button { flex:1 1 50%; min-width:0; white-space:normal; text-align:center; }
+ .task-card-secondary-actions { display:none; }
+ .task-card-mobile-actions { display:block; }
+ .task-card-mobile-actions > .button { min-width:0; }
+ .task-card-mobile-actions .task-card-more-actions { top:auto; bottom:calc(100% + 6px); max-height:50dvh; overflow:auto; }
  .app:has(.task-editor-actions) .toast {
   bottom:max(86px,calc(env(safe-area-inset-bottom) + 71px));
   pointer-events:none;

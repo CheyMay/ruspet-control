@@ -209,8 +209,11 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
    deferredUntil:current.deferred_until,
   };
  }
- const imported=(await db.query<{count:number;linked:boolean;bitrixId:string|null;exchangeState:string|null;portal:string|null;bitrixUserId:string|null}>(`SELECT
+ const imported=(await db.query<{count:number;resultCount:number;files:unknown;linked:boolean;bitrixId:string|null;exchangeState:string|null;portal:string|null;bitrixUserId:string|null}>(`SELECT
   (SELECT count(*)::int FROM bitrix_task_activity WHERE task_id=$1 AND kind='comment') AS count,
+  (SELECT count(*)::int FROM bitrix_task_results WHERE task_id=$1) AS "resultCount",
+  (SELECT coalesce(s.raw->'UF_TASK_WEBDAV_FILES',s.raw->'ufTaskWebdavFiles',s.raw->'uf_task_webdav_files')
+   FROM bitrix_task_links l JOIN bitrix_task_snapshots s USING(external_id) WHERE l.task_id=$1) AS files,
   EXISTS(SELECT 1 FROM bitrix_task_links WHERE task_id=$1) AS linked,
   (SELECT external_id::text FROM bitrix_task_links WHERE task_id=$1) AS "bitrixId",
   (SELECT COALESCE($3,c.portal,g.portal) FROM bitrix_event_capture c JOIN bitrix_rest_gate g ON g.id=c.id WHERE c.id=1) AS portal,
@@ -228,7 +231,7 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
   'SELECT 1 FROM task_creator_handoffs WHERE task_id=$1 AND creator_id=$2 AND accepted_at IS NULL',[id,task.creator_id])).rowCount;
  return {creatorHandoffPending,
   participants:(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',
-    [[task.assignee_id,task.creator_id,task.completion_reviewer_id].filter(Boolean)])).rows,
+    [[task.assignee_id,task.creator_id,task.completion_reviewer_id,current?.requester_id,...(current?.route.map(step=>step.userId)??[])].filter(Boolean)])).rows,
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,...assignment,deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,
   approvalObservers:(await db.query<Pick<User,'id'|'name'>>('SELECT u.id,u.name FROM task_approval_observers o JOIN users u ON u.id=o.user_id WHERE o.task_id=$1 ORDER BY u.name',[id])).rows,
   editAccess:task.workspace_read_only?{canEdit:false,canRequest:false,canDecide:false,request:null}:await taskEditAccess(user,task,db),
@@ -243,7 +246,8 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
    FROM task_result_files f WHERE f.submission_id=s.id),'[]') AS files
    FROM task_submissions s WHERE withdrawn_at IS NULL AND task_id=$1 ORDER BY round DESC`,[id])).rows,
   comments:(await db.query('SELECT * FROM comments WHERE withdrawn_at IS NULL AND task_id=$1 ORDER BY created_at',[id])).rows,
-  bitrixCommentCount:imported.count,bitrixLinked:imported.linked,bitrixTaskUrl,bitrixExchangeState:imported.exchangeState,
+  bitrixCommentCount:imported.count,bitrixFileCount:Array.isArray(imported.files)?imported.files.length:null,
+  bitrixResultCount:imported.resultCount,bitrixLinked:imported.linked,bitrixTaskUrl,bitrixExchangeState:imported.exchangeState,
   events:(await db.query('SELECT * FROM task_events WHERE task_id=$1 ORDER BY created_at DESC',[id])).rows,
   approvals,
   decisions:(await db.query('SELECT d.*,EXISTS(SELECT 1 FROM decision_retractions r WHERE r.decision_id=d.id) retracted FROM decisions d JOIN approvals a ON a.id=d.approval_id WHERE a.task_id=$1 ORDER BY d.created_at',[id])).rows,

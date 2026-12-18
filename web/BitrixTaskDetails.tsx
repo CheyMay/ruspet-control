@@ -122,10 +122,12 @@ function MemberEditor({data,busy,save}:{data:NonNullable<BitrixTaskDetails['memb
  </form>;
 }
 
-export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:string;version:number;openTask:(id:string)=>void;checklistOnly?:boolean}){
+export function BitrixTaskData({id,version,openTask,section='details'}:{
+ id:string;version:number;openTask?:(id:string)=>void;section?:'details'|'checklist'|'people'|'files';
+}){
  const [value,setValue]=useState<BitrixTaskDetails|null>(null),[expanded,setExpanded]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[loading,setLoading]=useState(true);
  const [writing,setWriting]=useState(false),[writeError,setWriteError]=useState('');
- const loadExpanded=expanded||checklistOnly;
+ const loadExpanded=expanded||section==='checklist'||section==='people';
  async function write(resource:string,method:string,body:unknown){
   setWriting(true);setWriteError('');
   try{
@@ -142,7 +144,7 @@ export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:str
     const data=await api<BitrixTaskDetails|null>('/tasks/'+encodeURIComponent(id)+'/bitrix-details'+(loadExpanded?'?expanded=1':''),'GET',undefined,{timeout:8000});
     if(active){
      setValue(data);setError('');
-     if((data?.write?.pending||(checklistOnly?data?.checklist.state==='pending':loadExpanded&&data?.pending))&&Date.now()<until)timer=setTimeout(load,3500);
+     if((data?.write?.pending||(section==='checklist'?data?.checklist.state==='pending':loadExpanded&&data?.pending))&&Date.now()<until)timer=setTimeout(load,3500);
     }
    }catch(e){if(active)setError(e instanceof Error?e.message:'Не получилось загрузить данные.');}
    finally{if(active)setLoading(false);}
@@ -150,11 +152,11 @@ export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:str
   setLoading(true);
   void load();
   return()=>{active=false;clearTimeout(timer);};
- },[id,version,loadExpanded,checklistOnly,reload]);
+ },[id,version,loadExpanded,section,reload]);
  const writeStatus=(writeError||value?.write?.error)?<p role="alert" className="red-text">{writeError||value?.write?.error}</p>:
   value?.write?.pending?<p role="status" className="muted">Изменения отправлены на сверку с Битриксом.</p>:null;
  const busy=writing||!!value?.write;
- if(checklistOnly)return <div className="task-native-checklist">
+ if(section==='checklist')return <div className="task-native-checklist">
   {writeStatus}
   {value?.write?.error&&<button type="button" className="text-button" disabled={loading} onClick={()=>setReload(n=>n+1)}>Обновить статус обмена</button>}
   {error?<p role="status" className="muted">Не удалось загрузить чек-листы Битрикс24. <button type="button" className="text-button" onClick={()=>setReload(n=>n+1)}>Повторить</button></p>:
@@ -162,11 +164,23 @@ export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:str
    <p role="status" className="muted">{loading?'Загружаем чек-листы Битрикс24…':'Чек-листы из Битрикс24 пока недоступны.'}</p>}
  </div>;
  const people=(role:'auditor'|'accomplice')=>value?.people.filter(person=>person.role===role).map(person=>person.name).join(', ');
- return <>
-  {!!value?.files.length&&<section className="task-card-section" aria-label="Файлы задачи"><h3>Файлы задачи</h3>
-   <BitrixFileList taskId={id} source="task" owner={value.externalId} files={value.files}/>
-  </section>}
-  <details className="card-disclosure bitrix-task-details" onToggle={e=>setExpanded(e.currentTarget.open)}>
+ if(section==='files')return error?<p className="red-text" role="alert">{error}</p>:
+  value?.files.length?<BitrixFileList taskId={id} source="task" owner={value.externalId} files={value.files}/>:
+  <p className="muted" role="status">{loading?'Загружаем файлы из Битрикса…':'Файлов задачи из Битрикса нет.'}</p>;
+ if(section==='people')return <>
+  {writeStatus}
+  {error?<p className="red-text" role="alert">{error} <button type="button" className="text-button" onClick={()=>setReload(n=>n+1)}>Повторить</button></p>:
+   value?<><dl className="task-participant-list">
+    <div><dt>Наблюдатели из Битрикса</dt><dd>{people('auditor')||'Не указаны'}</dd></div>
+    <div><dt>Соисполнители</dt><dd>{people('accomplice')||'Не указаны'}</dd></div>
+   </dl>
+   {value.members&&<details className="report-more"><summary>Изменить участников Битрикса</summary>
+    <MemberEditor key={JSON.stringify(value.members.current)} data={value.members} busy={busy} save={body=>write('bitrix-members','PUT',body)}/>
+   </details>}
+   {value.pending&&!value.members&&<p className="muted" role="status">Уточняем состав участников в Битриксе…</p>}</>:
+   <p className="muted" role="status">{loading?'Загружаем участников…':'Данные об участниках недоступны.'}</p>}
+ </>;
+ return <details className="card-disclosure bitrix-task-details" onToggle={e=>setExpanded(e.currentTarget.open)}>
   <summary>Данные из Битрикс24</summary>
   {expanded&&<div className="card-disclosure-content">
    <button type="button" className="text-button" disabled={loading} onClick={()=>setReload(n=>n+1)}>Обновить данные</button>
@@ -175,18 +189,15 @@ export function BitrixTaskData({id,version,openTask,checklistOnly=false}:{id:str
    {!value&&!error&&<p className="muted">{loading?'Загружаем данные…':'Данные задачи из Битрикс24 недоступны.'}</p>}
    {value&&<>
     <dl className="task-card-fields">
-     {people('auditor')&&<div><dt>Наблюдатели</dt><dd>{people('auditor')}</dd></div>}
-     {people('accomplice')&&<div><dt>Соисполнители</dt><dd>{people('accomplice')}</dd></div>}
-     <ListReferences label="Родительская задача" rows={value.references.parent?[value.references.parent]:[]} open={openTask}/>
-     <ListReferences label="Подзадачи" rows={value.references.children} open={openTask}/>
-     <ListReferences label="Зависит от задач в Битрикс24" rows={value.references.related} open={openTask}/>
+     {openTask&&<>
+      <ListReferences label="Родительская задача" rows={value.references.parent?[value.references.parent]:[]} open={openTask}/>
+      <ListReferences label="Подзадачи" rows={value.references.children} open={openTask}/>
+      <ListReferences label="Зависит от задач в Битрикс24" rows={value.references.related} open={openTask}/>
+     </>}
      {[...value.settings,...value.customFields].map((item,i)=><div key={item.label+i}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>
-    {value.members&&<details className="report-more"><summary>Изменить состав участников</summary>
-     <MemberEditor key={JSON.stringify(value.members.current)} data={value.members} busy={busy} save={body=>write('bitrix-members','PUT',body)}/>
-    </details>}
     {value.checkedAt&&<small className="muted">Последнее чтение · {date.format(new Date(value.checkedAt))} МСК</small>}
    </>}
   </div>}
- </details></>;
+ </details>;
 }

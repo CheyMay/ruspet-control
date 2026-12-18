@@ -13,6 +13,7 @@ type Props={
  bulk?:{actor:User;approvals:Approval[];planning?:boolean;refresh:()=>void};
  refreshKey:string;
  busy:boolean;
+ dedicated?:boolean;
  close:()=>void;
  clearError:()=>void;
  render:(item:QuickReviewItem,detail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=>ReactNode;
@@ -31,9 +32,9 @@ function savedPosition(key:string):ReviewPosition{
  return {filter:'all',deferred:[]};
 }
 
-export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearError,render,bulk}:Props){
+export function QuickTaskReview({items,storageKey,refreshKey,busy,dedicated=false,close,clearError,render,bulk}:Props){
  const key='ruspet:quick-review:'+storageKey;
- const [saved]=useState(()=>savedPosition(key));
+ const [saved]=useState<ReviewPosition>(()=>dedicated?{filter:'all',deferred:[]}:savedPosition(key));
  const [filter,setFilter]=useState(saved.filter);
  const [currentKey,setCurrentKey]=useState(saved.currentKey);
  const [deferred,setDeferred]=useState(saved.deferred),[finished,setFinished]=useState<string[]>([]);
@@ -52,8 +53,9 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearErr
  const cardStart=useRef<HTMLDivElement>(null);
  useEffect(()=>{setCurrentKey(current?.key);},[current?.key]);
  useEffect(()=>{
+  if(dedicated)return;
   try{sessionStorage.setItem(key,JSON.stringify({filter,currentKey:current?.key,deferred:deferred.filter(id=>available.some(item=>item.key===id))}));}catch{/* Storage can be disabled. */}
- },[key,filter,current?.key,deferred]);
+ },[key,filter,current?.key,deferred,dedicated]);
  useLayoutEffect(()=>{
   const el=cardStart.current;
   el?.focus({preventScroll:true});
@@ -68,7 +70,7 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,close,clearErr
     <RotateCcw size={15}/>Вернуться к отложенным
    </button>}
   </div>
-  {kinds.length>1&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
+  {!dedicated&&kinds.length>1&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
    <button type="button" className={'button '+(filter==='all'?'primary':'secondary')} aria-pressed={filter==='all'} disabled={disabled}
     onClick={()=>{clearError();setBatch(null);setFilter('all');}}>Все · {remaining.length}</button>
    {kinds.map(kind=><button type="button" key={kind} className={'button '+(filter===kind?'primary':'secondary')} aria-pressed={filter===kind}

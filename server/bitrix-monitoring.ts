@@ -54,7 +54,8 @@ export async function exchangeOperations(actor:User,queue:ExchangeQueue,page:num
 export async function exchangeComparison(actor:User,taskId:string){
  access(actor);
  const details=await taskIntegration(actor,taskId);
- return {changes:(details.changes??[]).filter(field=>!field.matched),linked:details.linked,fetchedAt:details.fetchedAt??null};
+ return {changes:(details.changes??[]).filter(field=>!field.matched),linked:details.linked,fetchedAt:details.fetchedAt??null,
+  checkedAt:details.checkedAt??null,error:details.error??null};
 }
 
 export async function manageExchangeOperation(actor:User,input:{action:'retry'|'verify';operationId:string}|{action:'refresh';taskId:string}|{action:'retryInbound';key:[string,string,string]}){

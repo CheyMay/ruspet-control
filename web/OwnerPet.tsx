@@ -1,5 +1,5 @@
 import {ArrowUpRight,Bell,CalendarDays,Check,Clock3,Flame,Trophy,X} from 'lucide-react';
-import {useEffect,useRef,useState,type CSSProperties} from 'react';
+import {useEffect,useId,useRef,useState,type CSSProperties} from 'react';
 import {petAchievements,petDailyGoals,type OwnerPetProgress,type PetAchievement} from '../shared/owner-pet.js';
 import type {Notification} from '../shared/types.js';
 import type {WorkTask} from '../shared/work-queue.js';
@@ -21,11 +21,10 @@ type Props={
   progress:OwnerPetProgress;
   notices:Notification[];
   overdue:WorkTask[];
-  home:boolean;
   mobile?:boolean;
   obstructed?:boolean;
   openTask:(id:string,tab?:WorkTask['tab'])=>void;
-  openPage:(page:'overview'|'calendar'|'notifications'|'overdue'|'plan')=>void;
+  openPage:(page:'calendar'|'notifications'|'overdue'|'plan')=>void;
 };
 
 const achievementKeys=Object.keys(petAchievements) as PetAchievement[];
@@ -68,8 +67,10 @@ function overdueReaction(open:WorkTask[],day:string):Reaction{
     ...(single?{taskId:first.task.id,tab:first.tab}:{destination:'overdue'})};
 }
 
-export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed,openTask,openPage}:Props){
+export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,openTask,openPage}:Props){
   const [reactions,setReactions]=useState<Reaction[]>([]);
+  const [open,setOpen]=useState(false);
+  const panelId=useId(),corner=useRef<HTMLElement>(null),trigger=useRef<HTMLButtonElement>(null),closeButton=useRef<HTMLButtonElement>(null);
   const [rest,setRest]=useState(0);
   const [initialMessages]=useState(()=>({day:progress.day,seen:seenMessages(userId,progress.day)}));
   const recent=useRef(initialMessages);
@@ -179,6 +180,24 @@ export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed
     const timer=window.setTimeout(()=>setReactions(items=>items.slice(1)),current.mood==='important'?10000:7000);
     return()=>window.clearTimeout(timer);
   },[current,obstructed]);
+  useEffect(()=>{
+    if(obstructed){setOpen(false);return;}
+    if(!open)return;
+    closeButton.current?.focus({preventScroll:true});
+    const outside=(event:PointerEvent)=>{
+      if(event.target instanceof Node&&!corner.current?.contains(event.target))setOpen(false);
+    };
+    const escape=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented)return;
+      setOpen(false);trigger.current?.focus({preventScroll:true});
+    };
+    document.addEventListener('pointerdown',outside);
+    document.addEventListener('keydown',escape);
+    return()=>{
+      document.removeEventListener('pointerdown',outside);
+      document.removeEventListener('keydown',escape);
+    };
+  },[open,obstructed]);
 
   const statusText=total===0?'План на сегодня пока пуст':remaining===0?'План на сегодня выполнен':`Осталось по плану ${remaining}`;
   const mascot=<Bottle fill={total?completed/total:0} mood={current?.mood??(Date.now()-rest<1700?'rest':'idle')} animationId={current?.id??'rest:'+rest}/>;
@@ -189,41 +208,37 @@ export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed
     <p>{current.text}</p>
     {current.destination==='time'?<a className="pet-link" href="/time">Записать часы <ArrowUpRight size={13}/></a>:
       (current.taskId||current.destination)&&<button className="pet-link" type="button" onClick={()=>{
+        setOpen(false);
         if(current.taskId)openTask(current.taskId,current.tab);
         else if(current.destination&&current.destination!=='time')openPage(current.destination);
       }}>{current.actionLabel??'Открыть'} <ArrowUpRight size={13}/></button>}
     <button className="pet-icon" type="button" aria-label="Скрыть сообщение питомца" onClick={()=>setReactions(items=>items.slice(1))}><X size={15}/></button>
   </div>;
-  if(!home)return obstructed?null:<aside className="pet-corner" data-mobile={mobile||undefined} aria-label="Питомец">
-    {caption}
-    <button type="button" className="pet-corner-button" title={statusText} onClick={()=>openPage('overview')}>
-      {mascot}
-      <span>{total?`${completed}/${total}`:'Мой план'}</span>
-    </button>
-  </aside>;
-
   const daily=progress.daily;
-  return <section className="panel owner-pet" aria-label="Личный прогресс">
-    <div className="pet-main">
-      <div className="pet-scene">{mascot}</div>
+  if(obstructed)return null;
+  return <aside ref={corner} className="pet-corner" data-mobile={mobile||undefined} aria-label="Питомец">
+   {open?<section className="pet-progress-panel" id={panelId} aria-labelledby={panelId+'-title'}>
       <div className="pet-plan">
-        <h2>План на сегодня</h2>
+        <div className="pet-title"><h2 id={panelId+'-title'}>План на сегодня</h2>
+         <button ref={closeButton} type="button" className="pet-icon" aria-label="Закрыть прогресс питомца" onClick={()=>{
+          setOpen(false);trigger.current?.focus({preventScroll:true});
+         }}><X size={18}/></button>
+        </div>
         <div className="pet-progress">
           {total>0&&<strong>{completed} <small>из {total}</small></strong>}
           <span>{statusText}</span>
         </div>
         {total>0&&<progress className="pet-meter" value={completed} max={total} aria-label="Личный план на сегодня"/>}
         <div className="pet-actions">
-          {next&&<button className="pet-link pet-next" type="button" onClick={()=>openTask(next.id)} title={next.title}>
+          {next&&<button className="pet-link pet-next" type="button" onClick={()=>{setOpen(false);openTask(next.id);}} title={next.title}>
             <span>{next.title}</span><ArrowUpRight size={14}/>
           </button>}
-          <button type="button" className="pet-link" onClick={()=>openPage('calendar')}>
+          <button type="button" className="pet-link" onClick={()=>{setOpen(false);openPage('calendar');}}>
             <CalendarDays size={15}/>{total?'Календарь':'Запланировать задачи'}
           </button>
         </div>
-        {caption}
       </div>
-    </div>
+    {caption}
     {daily&&<section className="pet-daily" aria-label="Дневные цели и серии">
       <div className="pet-title"><h3>Дневные цели</h3><span><strong>{daily.score}</strong> баллов{daily.scoreToday>0&&` · +${daily.scoreToday} сегодня`}</span></div>
       <div className="pet-streaks">
@@ -234,7 +249,7 @@ export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed
       <ul className="pet-daily-list">
         {daily.goals.map(goal=><li key={goal.id} data-state={goal.state}>
           <span>{goal.id!=='hours'?petDailyGoals[goal.id]:
-            progress.hoursDestination==='calendar'?<button className="pet-link" type="button" onClick={()=>openPage('calendar')}>{petDailyGoals.hours}</button>:
+            progress.hoursDestination==='calendar'?<button className="pet-link" type="button" onClick={()=>{setOpen(false);openPage('calendar');}}>{petDailyGoals.hours}</button>:
               progress.hoursDestination==='time'?<a className="pet-link" href="/time">{petDailyGoals.hours}</a>:petDailyGoals.hours}</span>
           <small>{goal.state==='skipped'?'В утреннем списке пусто':`${goal.count}/${goal.target}${goal.state==='missed'?' · время вышло':goal.state==='done'?' · готово':''}`}</small>
         </li>)}
@@ -252,5 +267,11 @@ export function OwnerPet({userId,progress,notices,overdue,home,mobile,obstructed
         </li>;
       })}</ul>
     </details>
-  </section>;
+   </section>:caption}
+   <button ref={trigger} type="button" className="pet-corner-button" title={statusText} aria-label="Питомец и достижения"
+    aria-expanded={open} aria-controls={open?panelId:undefined} onClick={()=>setOpen(!open)}>
+     {mascot}
+     <span>{total?`${completed}/${total}`:'Мой план'}</span>
+   </button>
+  </aside>;
 }

@@ -53,10 +53,9 @@
 .planning-queue > .panel-heading { padding-inline:var(--planning-inset); }
 .planning-queue > .panel-heading .button { white-space:normal; }
 .planning-queue-tabs { padding:0 var(--planning-inset) 12px; }
-.planning-queue-tabs .button { text-align:left; white-space:normal; }
+.planning-queue-tabs .button { justify-content:space-between; gap:10px; text-align:left; white-space:normal; }
+.planning-queue-tabs strong { font-variant-numeric:tabular-nums; }
 .planning-queue-content { padding:0 var(--planning-inset) 14px; }
 .planning-queue-empty { color:var(--theme-text-secondary); }
-.planning-queue .work-row { padding-inline:0; overflow-wrap:anywhere; }
-.planning-queue .work-row-content .text-button { text-align:left; }
 
 .bulk-review{padding:.65rem 0}

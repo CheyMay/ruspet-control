@@ -22,3 +22,12 @@
 .exchange-failure-reasons li{margin:.25rem 0;overflow-wrap:anywhere}
 .exchange-failure-reasons small{color:var(--theme-text-secondary)}
 .exchange-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem}
+.exchange-table{table-layout:fixed;width:100%;min-width:660px}
+.exchange-table>thead th:first-child{width:29%}
+.exchange-table>thead th:nth-child(2){width:21%}
+.exchange-table>thead th:nth-child(4){width:22%}
+.exchange-table>tbody>tr>td{vertical-align:top}
+.exchange-table .exchange-notice{margin:0}
+.exchange-comparison-row>td{background:var(--theme-surface-soft)}
+.exchange-comparison-row h4{margin-bottom:4px}
+.exchange-comparison-row td{overflow-wrap:anywhere}

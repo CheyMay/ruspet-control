@@ -32,7 +32,13 @@
 }
 .sidebar .owner-planner-link:hover { text-decoration: underline; }
 .settings-tabs { margin-bottom: 15px; overflow-x: auto; }
+.settings-mobile-picker { display:none; }
 .settings-section[hidden] { display: none; }
+@media (max-width: 760px) {
+ .settings-sections .settings-tabs { display:none; }
+ .settings-mobile-picker { display:grid; gap:5px; margin-bottom:14px; color:var(--theme-text-secondary); font-size:13px; }
+ .settings-mobile-picker select { width:100%; min-width:0; min-height:44px; padding:8px; color:var(--theme-text); }
+}
 .task-scope-switches { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:14px; }
 .task-role-switch { display:inline-flex; gap:3px; padding:3px; border:1px solid var(--theme-border); border-radius:8px; background:var(--theme-surface); }
 .task-role-switch button {

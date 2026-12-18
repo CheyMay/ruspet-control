@@ -9,6 +9,7 @@ export type DayWorkload={day:string;tasks:number;fixed:{start:string;end:string}
 export type FixedCalendarTask=CalendarDeadline&{start:string;end:string};
 export type CalendarTask=CalendarDeadline & {plan:TaskPersonalPlan};
 export type PlanningQueues={unplanned:CalendarTask[];overdue:CalendarTask[];today:CalendarTask[]};
+export const planningQueueLabels={unplanned:'Без плана',today:'Сегодня',overdue:'Нужно перепланировать'} satisfies Record<keyof PlanningQueues,string>;
 export type PlanningIntent={day:string;epoch:number;revision:number;assigneeId:string};
 export type StaffWorkDay={date:string;minutes:number|null;note:string;revision:number};
 export type PersonalCalendarMonth={fixed?:FixedCalendarTask[];

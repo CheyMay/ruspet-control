@@ -4,6 +4,7 @@ import {workCount,workQueue} from '../shared/work-queue.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {quickReviewItems} from '../shared/quick-review.js';
 import {branchApprovalLead} from '../shared/branches.js';
+import type {CalendarTask,PlanningQueues} from '../shared/personal-calendar.js';
 import type {Approval,Bootstrap,ControlRequest,Task,User} from '../shared/types.js';
 
 const now='2026-11-20T12:00:00+03:00',today='2026-11-20T16:00:00+03:00',tomorrow='2026-11-21T09:00:00+03:00';
@@ -95,6 +96,27 @@ test('one-card review includes today assignments and linked owner actions, exclu
  assert.deepEqual(quickReviewItems(fixture,workQueue(fixture)).map(item=>[item.task.id,item.kind]),[
   ['late','deadlines'],['assigned','assignment'],['decision','decision'],['needs-answer','decision'],
  ]);
+});
+
+test('opening a planning queue reviews just those tasks in calendar order',()=>{
+ const pending=task('pending','worker',today),unplanned=task('unplanned','worker',null),missed=task('missed','worker',tomorrow);
+ const recurring=task('recurring','worker',today,{title:'ПЗМ* Проверить остатки'});
+ const fixed=task('fixed','worker',today,{fixed_start:today});
+ const fixture=data(user('worker'),{tasks:[pending,unplanned,missed,recurring,fixed],pendingAssignmentIds:[pending.id]});
+ const row=(item:Task,day:string|null,needsAcceptance=false):CalendarTask=>({...item,plan:{
+  epoch:1,revision:1,needsAcceptance,acceptedAt:null,plannedDay:day,plannedAt:null,
+ }});
+ const queues:PlanningQueues={
+  unplanned:[row(pending,null,true),row(unplanned,null)],
+  overdue:[row(missed,'2026-11-19')],
+  today:[row(recurring,'2026-11-20'),row(fixed,'2026-11-20')],
+ };
+ const work=workQueue(fixture);
+ assert.deepEqual(quickReviewItems(fixture,work,queues,'unplanned').map(item=>[item.task.id,item.kind]),
+  [['pending','assignment'],['unplanned','unplanned']]);
+ assert.deepEqual(quickReviewItems(fixture,work,queues,'overdue').map(item=>item.task.id),['missed']);
+ assert.deepEqual(quickReviewItems(fixture,work,queues,'today').map(item=>item.task.id),['recurring']);
+ assert(!quickReviewItems(fixture,work,queues).some(item=>item.task.id==='recurring'));
 });
 
 test('team work requires explicit scope and respects the manager team and current decision owner',()=>{
