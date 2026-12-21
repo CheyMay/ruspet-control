@@ -1,8 +1,14 @@
+import {businessDay} from './queues.js';
 import type {Task,User} from './types.js';
+
+export function lastDeferralDay(start:string,deadline?:string|null){
+ const limit=new Date(Date.parse(start+'T00:00:00Z')+2*86400000).toISOString().slice(0,10);
+ return deadline&&businessDay(deadline)<limit?businessDay(deadline):limit;
+}
 
 export type TaskPersonalPlan={
  epoch:number;revision:number;needsAcceptance:boolean;acceptedAt:string|null;plannedDay:string|null;
- plannedAt:string|null; suggestedDay?:string|null; suggestedByManager?:boolean; planReason?:string|null; reviewOn?:string|null;
+ plannedAt:string|null; suggestedDay?:string|null; suggestedByManager?:boolean; planReason?:string|null; reviewOn?:string|null; deferredFrom?:string|null;
 };
 export type CalendarDeadline=Pick<Task,'id'|'bitrix_id'|'local_number'|'title'|'deadline'|'status'>;
 export type DayWorkload={day:string;tasks:number;fixed:{start:string;end:string}[]};

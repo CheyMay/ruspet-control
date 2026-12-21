@@ -217,3 +217,71 @@ test('direct completion, reopening and planning follow native task rules',async(
  assert.equal(reopened.status,'active');
  assert.equal((await db.pool.query('SELECT 1 FROM bitrix_operations WHERE task_id=$1',[done.taskId])).rowCount,0);
 });
+
+test('uncoded external assignments close directly and a customer checklist remains visible',async()=>{
+ const externalId='customer-checklist',input=create(externalId);
+ const {taskId,version}=await post({...input,task:{title:'Подготовить чек-лист для клиента',assigneeId:'other'}});
+ const state=await call('/state/'+externalId);
+ assert.equal(state.task.acceptanceRequired,false);
+ const actor=(await db.pool.query("SELECT * FROM users WHERE id='olga'")).rows[0];
+ const service=await import('../server/service.js');
+ assert.ok((await service.visibleTasks(actor)).some(t=>t.id===taskId));
+ const event={actorId:'other',type:'task.review',externalId,expectedVersion:version,action:'complete'};
+ await post({...event,eventId:randomUUID()},400);
+ const closed=await post({...event,eventId:randomUUID(),comment:'Готовый чек-лист приложен'});
+ assert.equal(closed.status,'completed');
+});
+
+test('acceptance switch updates the code and preserves result rules',async()=>{
+ const externalId='switch',input=create(externalId);
+ const created=await post({...input,task:{title:'ПЗБ* Сверить приложение',assigneeId:'other'}});
+ const patch={actorId:'author',type:'task.updated',externalId,patch:{acceptanceRequired:true}};
+ const edited=await post({...patch,expectedVersion:created.version,eventId:randomUUID()});
+ const state=await call('/state/'+externalId);
+ assert.equal(state.task.title,'ППБ* Сверить приложение');
+ assert.equal(state.task.code,'ППБ*');
+ assert.equal(state.task.acceptanceRequired,true);
+ assert.equal(state.task.resultRequired,false);
+ const complete={type:'task.review',actorId:'other',externalId,action:'complete'};
+ await post({...complete,eventId:randomUUID(),expectedVersion:edited.version},403);
+ const direct=await post({...patch,patch:{acceptanceRequired:false},expectedVersion:edited.version,eventId:randomUUID()});
+ assert.equal((await call('/state/'+externalId)).task.title,'ПЗБ* Сверить приложение');
+ assert.equal((await post({...complete,eventId:randomUUID(),expectedVersion:direct.version})).status,'completed');
+});
+
+test('withdrawn comment disappears from live notifications but remains in task history',async()=>{
+ const externalId='withdraw-comment';
+ const {taskId}=await post(create(externalId));
+ const message={actorId:'worker',externalId,type:'chat.message',eventId:randomUUID(),body:'Отгрузить 17 тонн'};
+ const {commentId}=await post(message);
+ const notices=async()=>Number((await db.pool.query("SELECT count(*) FROM outbox WHERE task_id=$1 AND recipient_id='ivan' AND dedupe_key LIKE 'comment:%' AND withdrawn_at IS NULL",[taskId])).rows[0].count);
+ assert.equal(await notices(),1);
+ const [first]=(await call('/state/'+externalId)).messages;
+ const edit={type:'chat.edited',actorId:'worker',externalId,commentId};
+ await post({...edit,eventId:randomUUID(),revision:first.revision,body:'Объём изменён'});
+ assert.equal(await notices(),0);
+ const [updated]=(await call('/state/'+externalId)).messages;
+ await post({...edit,eventId:randomUUID(),revision:updated.revision,body:null});
+ assert.deepEqual((await call('/state/'+externalId)).messages,[]);
+ const history=(await db.pool.query("SELECT data FROM task_events WHERE task_id=$1 AND kind='comment_deleted'",[taskId])).rows;
+ assert.equal(history[0].data.beforeBody,'Объём изменён');
+});
+
+test('unacknowledged first page never blocks the next changes over HTTP or WebSocket',async()=>{
+ await db.pool.query("UPDATE partner_tasks SET change_id=NULL WHERE source='partner'");
+ await db.pool.query(`INSERT INTO tasks(id,title,description,assignee_id,creator_id,branch_id,status,priority,code)
+  SELECT 'q'||i,'Проверка','','anna','ivan','Москва','active','normal','РЗМ*' FROM generate_series(1,51) i`);
+ await db.pool.query(`INSERT INTO partner_tasks(source,external_id,task_id,changed_at)
+  SELECT 'partner','q'||i,'q'||i,now()+i*interval '1 second' FROM generate_series(1,51) i`);
+ const first=(await call('/changes')).changes;
+ assert.equal(first.length,50);
+ assert(!first.some((c:any)=>c.externalId==='q51'));
+ const second=(await call('/changes')).changes;
+ assert.equal(second[0].externalId,'q51');
+ const client=connect(),received=new Set<string>();
+ try{
+  for(let n=0;n<51;n++)received.add((await client.next('task.changed')).externalId);
+  assert.equal(received.size,51);
+  assert.equal((await call('/changes/'+first[0].changeId+'/ack',{})).cleared,true);
+ }finally{client.socket.terminate();}
+});

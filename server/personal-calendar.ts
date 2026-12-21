@@ -9,16 +9,16 @@ import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
 import {compactTaskTitle} from '../shared/task-title.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
-import {canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type PlanningIntent,type PlanningQueues,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
+import {lastDeferralDay,canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type PlanningIntent,type PlanningQueues,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import type {Task,User} from '../shared/types.js';
 
-type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;proposed_day?:string|null;plan_reason?:string|null;review_on?:string|null;accepted_at:string|null;planned_at:string|null};
+type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;proposed_day?:string|null;plan_reason?:string|null;review_on?:string|null;deferred_from?:string|null;accepted_at:string|null;planned_at:string|null};
 const taskEpoch=(task:Task)=>task.assignment_epoch??1;
 const planReminderTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const emptyPlan=(task:Task):TaskPersonalPlan=>({epoch:taskEpoch(task),revision:0,needsAcceptance:false,acceptedAt:null,plannedDay:null,plannedAt:null});
 const ownPlan=(p:PlanRow):TaskPersonalPlan=>({epoch:p.assignment_epoch,revision:p.revision,
  needsAcceptance:p.requires_acceptance&&!p.accepted_at,acceptedAt:p.accepted_at,plannedAt:p.planned_at,
- plannedDay:p.planned_at?businessDay(p.planned_at):null,planReason:p.plan_reason??null,reviewOn:p.review_on??null});
+ plannedDay:p.planned_at?businessDay(p.planned_at):null,planReason:p.plan_reason??null,reviewOn:p.review_on??null,deferredFrom:p.deferred_from??null});
 const planDayInput=z.iso.date().refine(day=>day.startsWith('20'),'Укажите день в пределах текущего века.');
 export const taskPlanInput=z.object({epoch:z.number().int().positive(),revision:z.number().int().nonnegative(),
  plannedDay:planDayInput.optional(),plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean(),deferral:z.object({reason:z.string().trim().min(5).max(500),reviewOn:z.iso.date()}).optional()});
@@ -146,12 +146,19 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
    assert(input.deferral||input.accept&&(!!task.deadline&&Date.parse(task.deadline)<=+now||!!task.fixed_end&&Date.parse(task.fixed_end)<=+now),400,'Выберите день работы.');
   }
 
+  const deferredFrom=input.deferral?current.deferredFrom??today:null;
+  if(deferredFrom){
+   assert(!task.deadline||Date.parse(task.deadline)>+now,400,'Крайний срок прошёл. Запросите перенос или завершите задачу.');
+   assert(!current.deferredFrom||!current.reviewOn||current.reviewOn>today,400,'Пора выбрать день работы. Повторно отложить нельзя.');
+   const limit=lastDeferralDay(deferredFrom,task.deadline);
+   assert(reviewOn&&reviewOn<=limit,400,'Отложить можно на два дня и не позже крайнего срока. Последний день — '+limit.split('-').reverse().join('.')+'.');
+  }
   const plannedAt=plannedDay?new Date(plannedDay+'T00:00:00+03:00'):null;
-  const row=(await db.query<PlanRow>(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision,accepted_at,plan_reason,review_on)
-   VALUES($1,$2,$3,$4,1,CASE WHEN $5 THEN clock_timestamp() END,$6,$7) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
-   planned_at=excluded.planned_at,plan_reason=excluded.plan_reason,review_on=excluded.review_on,proposed_day=NULL,
+  const row=(await db.query<PlanRow>(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision,accepted_at,plan_reason,review_on,deferred_from)
+   VALUES($1,$2,$3,$4,1,CASE WHEN $5 THEN clock_timestamp() END,$6,$7,$8) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
+   planned_at=excluded.planned_at,plan_reason=excluded.plan_reason,review_on=excluded.review_on,deferred_from=excluded.deferred_from,proposed_day=NULL,
    revision=p.revision+1,accepted_at=coalesce(p.accepted_at,excluded.accepted_at) RETURNING *`,
-  [id,current.epoch,task.assignee_id,plannedAt,input.accept,planReason,reviewOn])).rows[0];
+  [id,current.epoch,task.assignee_id,plannedAt,input.accept,planReason,reviewOn,deferredFrom])).rows[0];
 
   await db.query(`UPDATE task_alerts SET canceled_at=now() WHERE task_id=$1 AND recipient_id=$2
    AND personal_plan_epoch=$3 AND acknowledged_at IS NULL AND canceled_at IS NULL`,[id,task.assignee_id,current.epoch]);
@@ -198,11 +205,12 @@ export async function applyPlanningIntent(db:Db,task:Task,intent:PlanningIntent|
 export async function personalPlanningQueues(user:User,now=new Date(),db:Db=pool):Promise<PlanningQueues>{
  const today=businessDay(now);
  const {rows}=await db.query<Task&Partial<PlanRow>>(`SELECT t.*, ${linkedTaskNumber},
-  p.requires_acceptance,p.accepted_at,p.planned_at,p.revision,p.plan_reason,p.review_on
+  p.requires_acceptance,p.accepted_at,p.planned_at,p.revision,p.plan_reason,p.review_on,p.deferred_from
   FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
   WHERE t.assignee_id=ANY($1) AND t.status='active' AND t.fixed_start IS NULL
    AND (p.planned_at IS NULL OR p.planned_at<($2::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')
-  ORDER BY t.deadline NULLS LAST,t.id`,[[user.id,accountUserId(user)],today]);
+   AND (p.review_on IS NULL OR p.review_on<=$2::date OR p.planned_at IS NOT NULL OR p.requires_acceptance AND p.accepted_at IS NULL)
+  ORDER BY (p.review_on<=$2::date) DESC NULLS LAST,t.deadline NULLS LAST,t.id`,[[user.id,accountUserId(user)],today]);
  const queues:PlanningQueues={unplanned:[],overdue:[],today:[]};
  for(const row of rows.filter(row=>canSee(user,row))){
   const {id,bitrix_id,local_number,title,deadline,status}=row;

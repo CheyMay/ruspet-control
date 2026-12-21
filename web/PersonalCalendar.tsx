@@ -4,7 +4,7 @@ import {TaskId} from './TaskId.js';
 import {useEffect,useState} from 'react';
 import {CalendarDays,ChevronLeft,ChevronRight} from 'lucide-react';
 import {taskNumber} from '../shared/task-number.js';
-import {moscowClock,type CalendarDeadline,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
+import {lastDeferralDay,moscowClock,type CalendarDeadline,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import {businessDay} from '../shared/queues.js';
 import type {Task} from '../shared/types.js';
 import {api} from './api.js';
@@ -27,6 +27,8 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immedi
  const [editing,setEditing]=useState(false),[submitted,setSubmitted]=useState(false);
  const [value,setValue]=useState(initialDay),[defer,setDefer]=useState(false);
  const [reason,setReason]=useState(''),[reviewOn,setReviewOn]=useState(today);
+ const limit=lastDeferralDay(plan.deferredFrom??today,task.deadline);
+ const reviewDue=!!plan.reviewOn&&plan.reviewOn<=today;
  const path='/tasks/'+encodeURIComponent(task.id)+'/personal-plan';
  const chooseAfterExpiry=immediate&&!!deadlineAction&&!fixedDay;
  const showForm=task.status==='active'&&(plan.needsAcceptance||editing||immediate);
@@ -35,6 +37,7 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immedi
   {plan.plannedDay&&!fixedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong>{plan.acceptedAt?' · ознакомление подтверждено':''}</p>}
   {task.status==='active'&&!fixedDay&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
    <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
+  {reviewDue&&task.status==='active'&&<p className="alert error" role="status">Пора вернуться к задаче. Выберите день работы или завершите её.</p>}
   {plan.planReason&&<p className="calendar-warning">{plan.planReason}{plan.reviewOn&&' Проверка '+dayTitle.format(dateOf(plan.reviewOn))+'.'}</p>}
   {plan.suggestedDay&&(!plan.plannedDay||immediate)&&!expired&&!fixedDay&&
    <p className="muted">{plan.suggestedByManager?'Предложенный день':'Рекомендуемый день'} · {dayTitle.format(dateOf(plan.suggestedDay))}</p>}
@@ -46,13 +49,13 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immedi
    if(await act(path,body,'PUT',message))setEditing(false);
   }}>
    {defer?<><label>Почему пока нельзя выбрать день<textarea minLength={5} maxLength={500} required value={reason} onChange={e=>setReason(e.target.value)}/></label>
-    <label>День повторной проверки<input type="date" min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired&&!chooseAfterExpiry?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
+    <label>День повторной проверки · до {dayTitle.format(dateOf(limit))}<input type="date" max={limit} min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired&&!chooseAfterExpiry?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>День работы задан фиксированным временем.</p>:
     <label>День работы · МСК<input type="date" required min={today} max={deadlineAction?undefined:lastDay} value={value}
      onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
     {(defer||!expired||plan.needsAcceptance||chooseAfterExpiry)&&<button type="submit" className="button primary" disabled={busy}>
      {defer?(plan.needsAcceptance?'Ознакомиться и сохранить причину':'Сохранить проверку'):plan.needsAcceptance?(expired?'Ознакомиться':'Ознакомиться и запланировать'):expired||lastDay&&value>lastDay?'Запросить перенос':'Сохранить день'}</button>}
-    {!fixedDay&&!immediate&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
+    {!fixedDay&&!expired&&!immediate&&(!reviewDue||!plan.deferredFrom)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
     {deadlineAction&&!chooseAfterExpiry&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>deadlineAction.run()}>{deadlineAction.label}</button>}
     {!immediate&&!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>

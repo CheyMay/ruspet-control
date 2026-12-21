@@ -61,14 +61,14 @@ test('creator views include completed tasks by that creator only and grant read 
  await db.pool.query("UPDATE tasks SET status='completed',completed_at=now() WHERE id=$1",[completed.id]);
  const unrelated=await create(owner,'Другая задача с тем же исполнителем');
  const assignedToCreator=await create(owner,'Назначена Сергею',creator);
- await create(creator,'Чек-лист вне рабочей выборки');
+ const checklist=await create(creator,'Чек-лист для клиента');
  const views=(await service.bootstrap(viewer,true)).creatorTaskViews;
  assert.deepEqual(views,[{id:creator.id,name:creator.name}]);
  assert(!(await service.visibleTasks(viewer)).some(taskItem=>taskItem.id===task.id),'keeps existing operational scopes intact');
 
  const list=await api(viewer,'/task-creator-views/'+creator.id+'/tasks');
  assert.equal(list.status,200,JSON.stringify(list.body));
- assert.deepEqual(list.body.tasks.map((item:{id:string})=>item.id),[task.id,completed.id]);
+ assert.deepEqual(list.body.tasks.map((item:{id:string})=>item.id).sort(),[task.id,completed.id,checklist.id].sort());
  assert(list.body.tasks.every((item:{workspace_read_only?:boolean})=>item.workspace_read_only));
  const detail=await api(viewer,'/tasks/'+task.id);
  assert.equal(detail.status,200);

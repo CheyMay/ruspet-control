@@ -74,3 +74,6 @@
 .quick-review-batch li label { display:flex; gap:8px; align-items:center; }
 .quick-review-batch li input { flex:none; }
 .quick-review-batch li small { flex-basis:100%; overflow-wrap:anywhere; }
+
+.quick-review-due { display:inline-block; padding:3px 8px; border-radius:5px; background:#ffdf91; color:#512808; font-size:14px; }
+.quick-review-card:has(.quick-review-due) { border-inline-start:4px solid #e29a28; }

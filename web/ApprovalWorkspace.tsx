@@ -15,7 +15,7 @@ import type {TeamScope} from '../shared/team-scopes.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
 import type {QuickReviewItem} from '../shared/quick-review.js';
 
-const approvalKinds=[{id:'deadline',label:'Переносы сроков'},{id:'completion',label:'Закрытие задач'}] as const;
+const approvalKinds=[{id:'deadline',label:'Переносы сроков'},{id:'completion',label:'Закрытие и отмена'}] as const;
 export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,onBulkSaved,readOnly=false,startOnMine=false}:{
  data:Bootstrap;render:(a:Approval)=>ReactNode;renderQuick:ComponentProps<typeof QuickTaskReview>['render'];
  clearQuickError:()=>void;busy:boolean;readOnly?:boolean;startOnMine?:boolean;
@@ -88,9 +88,9 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
   const selectedIds=new Set(quickSession.ids);
   const cards=quickQueue.flatMap((approval):QuickReviewItem[]=>{
    const task=taskIndex.get(approval.task_id);
-   return task&&selectedIds.has(approval.id)?[{key:approval.id,kind:approval.type==='deadline'?'decision':'review',approvalId:approval.id,task}]:[];
+   return task&&selectedIds.has(approval.id)?[{key:approval.id,kind:approval.type==='deadline'?'decision':approval.cancel_task?'cancel':'review',approvalId:approval.id,task}]:[];
   });
-  return <QuickTaskReview key={data.user.id+':'+selectedType} storageKey={'approvals:'+data.user.id+':'+selectedType} items={cards} refreshKey={data.serverTime} busy={busy} bulk={{actor:data.user,approvals:data.approvals,refresh:onBulkSaved}} render={renderQuick} clearError={clearQuickError}
+  return <QuickTaskReview until={data.quickReviewUntil} key={data.user.id+':'+selectedType} storageKey={'approvals:'+data.user.id+':'+selectedType} items={cards} refreshKey={data.serverTime} busy={busy} bulk={{actor:data.user,approvals:data.approvals,refresh:onBulkSaved}} render={renderQuick} clearError={clearQuickError}
    close={()=>{clearQuickError();setQuickSession(null);}}/>;
  }
  const filtered=!!(query||owner!=='all'||actor!=='all'||from||to||status!=='all');

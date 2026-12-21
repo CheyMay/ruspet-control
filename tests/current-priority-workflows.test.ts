@@ -236,7 +236,7 @@ test('letter policy governs both deadline and closing routes and gives selected 
  await db.pool.query('INSERT INTO login_accounts(username,user_id,password_hash) VALUES($1,$1,$2)',[branch.id,'unused test hash']);
  const deadline=new Date(Date.now()+4*86400000).toISOString();
  const make=async(letter:string,important:boolean,creator=director)=>(await workflow.createTask(creator,{...input(worker.id),
-  title:`Р${letter}М* Проверка буквенного кода`,important,acceptanceRequired:letter==='З',price:1200})).id;
+  title:`Р${letter}М* Проверка буквенного кода`,important,acceptanceRequired:letter!=='З'||important,price:1200})).id;
  const deadlineRequest=(id:string,additionalReviewerIds?:string[],reason='Проверяем новый график')=>service.requestApproval(worker,id,{type:'deadline',
   reason,proposedDeadline:deadline,expectedVersion:1,additionalReviewerIds});
  const route=async(id:string,type:'deadline'|'completion')=>(await service.detail(worker,id)).approvals.find(a=>a.type===type&&a.state==='pending')!;
@@ -771,4 +771,68 @@ test('meeting guests can read the finished transcript and only the owner can cha
  await meetings.shareMeeting(worker,id,[other.id]);
  await assert.rejects(meetings.meetingDetail(head,id),{status:404});
  assert.equal((await meetings.meetingDetail(other,id)).canManage,false);
+});
+
+test('deferrals are personal, bounded by two Moscow dates and cannot be extended by a retry',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const {reviewIsDue}=await import('../shared/quick-review.js');
+ const day=(offset:number)=>businessDay(new Date(Date.now()+offset*86400000));
+ const {id}=await workflow.createTask(director,{...input(worker.id),deadline:day(6)+'T18:00:00+03:00'});
+ const first=await calendar.taskPersonalPlan(worker,await task(id));
+ const save=(offset:number)=>calendar.saveTaskPlan(worker,id,{epoch:first!.epoch,revision:first!.revision,
+  accept:first!.needsAcceptance,deferral:{reason:'Ждём ответ клиента',reviewOn:day(offset)}});
+ await assert.rejects(save(3),/два дня/);
+ const saved=await save(2);
+ assert.equal(saved.deferredFrom,day(0));
+ assert(!(await calendar.personalPlanningQueues(worker)).unplanned.some(t=>t.id===id));
+ const future=await calendar.personalPlanningQueues(worker,new Date(Date.now()+2*86400000));
+ assert(future.unplanned.some(t=>t.id===id));
+ await db.pool.query("UPDATE tasks SET deadline=$2 WHERE id=$1",[id,day(1)+'T18:00:00+03:00']);
+ assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.reviewOn,day(1));
+ const otherTask=await workflow.createTask(director,{...input(worker.id),deadline:day(1)+'T18:00:00+03:00'});
+ const current=await task(otherTask.id),key='unplanned:'+otherTask.id;
+ const date=await service.deferQuickReview(worker,current.id,key,current.version);
+ assert.equal(date.until,day(1));
+ const data=await service.bootstrap(worker);
+ assert.equal(data.quickReviewUntil?.[key],day(1));
+ assert.equal((await service.bootstrap(director)).quickReviewUntil?.[key],undefined);
+ const row={key,kind:'unplanned' as const,task:current};
+ assert(!reviewIsDue(row,data.quickReviewUntil,day(0)));
+ assert(reviewIsDue(row,data.quickReviewUntil,day(1)));
+ const plan=await calendar.taskPersonalPlan(worker,current);
+ await assert.rejects(calendar.saveTaskPlan(worker,current.id,{epoch:plan!.epoch,revision:plan!.revision,
+  accept:plan!.needsAcceptance,deferral:{reason:'Ждём ответ клиента',reviewOn:day(2)}}),/крайнего срока/);
+ const later=await workflow.createTask(director,input(worker.id)),item='unplanned:'+later.id;
+ await service.deferQuickReview(worker,later.id,item,1);
+ assert.equal((await service.deferQuickReview(worker,later.id,item,1,new Date(Date.now()+86400000))).until,day(2));
+ await assert.rejects(service.deferQuickReview(worker,later.id,item,1,new Date(Date.now()+2*86400000)),/истёк/);
+});
+
+test('cancellation has its own next action in lists and the quick queue',async()=>{
+ const {changeTaskLifecycle}=await import('../server/task-lifecycle.js');
+ const {taskNextAction,actionItems}=await import('../shared/actions.js');
+ const {quickReviewItems}=await import('../shared/quick-review.js');
+ const {workQueue}=await import('../shared/work-queue.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РВМ* Проверить отмену'});
+ await changeTaskLifecycle(director,id,{action:'cancel',reason:'Клиент отменил заказ',version:1});
+ const data=await service.bootstrap(head);
+ const approval=data.approvals.find(a=>a.task_id===id);
+ assert(approval?.cancel_task);
+ assert.equal(taskNextAction(await task(id),approval)?.label,'Рассмотреть отмену');
+ assert.equal(actionItems(data).find(a=>a.taskId===id)?.label,'Рассмотреть отмену');
+ assert.equal(quickReviewItems(data,workQueue(data)).find(i=>i.task.id===id)?.kind,'cancel');
+});
+
+test('compact workspace keeps the latest return while task detail retains every result',async()=>{
+ const {actionItems}=await import('../shared/actions.js');
+ const {id}=await workflow.createTask(director,input(worker.id));
+ await db.pool.query(`INSERT INTO task_submissions(id,task_id,round,result,author_id,state)
+  VALUES(gen_random_uuid(),$1,1,'Первая сдача',$2,'returned'),
+        (gen_random_uuid(),$1,2,'Повторная сдача',$2,'returned'),
+        (gen_random_uuid(),$1,3,'Промежуточный результат',$2,'recorded')`,[id,worker.id]);
+ const compact=await service.bootstrap(worker,false,true);
+ assert.deepEqual(compact.submissions.filter(s=>s.task_id===id).map(s=>s.round),[2]);
+ assert(actionItems(compact).some(item=>item.taskId===id&&item.kind==='rework'));
+ assert.deepEqual((await service.detail(worker,id)).submissions.map(s=>s.round),[3,2,1]);
+ assert.equal((await service.bootstrap(worker,true)).submissions.filter(s=>s.task_id===id).length,3);
 });

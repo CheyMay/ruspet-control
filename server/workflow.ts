@@ -17,7 +17,7 @@ import {lockDelegationChain} from './delegation-lock.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
 import {approvalHierarchy,approvalScope,withTaskApprovalWatches} from './approval-hierarchy.js';
 import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview} from '../shared/actions.js';
-import {taskApprovalPolicy} from '../shared/approval-policy.js';
+import {titleForAcceptance,taskApprovalPolicy} from '../shared/approval-policy.js';
 import {completionPolicySteps} from './approval-policy.js';
 import {hasTaskApprovalAccess} from './approval-access.js';
 import {findDelegationClients,resolveCompanyResponsibility} from './company-responsibility.js';
@@ -126,6 +126,8 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
   assert(title.length<=500,400,'Сократите название с учётом буквенного кода.');
   input={...input,title};
  }
+ if(origin?.kind!=='delegation'&&input.acceptanceRequired!=null&&!(input.important&&input.acceptanceRequired))
+  input={...input,title:titleForAcceptance(input.title,input.acceptanceRequired)};
  const delegated=origin?.kind==='delegation'?origin.task:null,copy=origin?.kind==='copy'?origin.task:null;
  if(!delegated||input.deadline!==delegated.deadline)validateDeadlinePolicy(input.deadline,input.deadlineReason);
  if((!delegated||input.deadline!==delegated.deadline)&&input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
@@ -320,6 +322,16 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
  assert(before&&canSee(u,before),404,'Задача недоступна.');assert(reason?.trim().length>=5&&reason.length<=4000,400,'Укажите причину изменения, минимум 5 символов.');assert(before.status==='active',409,'Редактировать можно только задачу в работе.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  const editPermissionId=await useTaskEditPermission(db,u,before);
+ if(input.acceptanceRequired!=null&&!(input.important&&input.acceptanceRequired)){
+  const title=titleForAcceptance(input.title,input.acceptanceRequired);
+  if(title!==input.title)assert(canConfigureTaskReviewers(u,before),403,'Приёмку настраивает постановщик или руководитель.');
+  input={...input,title};
+ }
+ const changedLetter=taskApprovalPolicy(before).letter!==taskApprovalPolicy(input).letter;
+ // Switching acceptance must not silently enable or remove a required result.
+ if(changedLetter&&input.acceptanceRequired!=null&&input.resultRequirementOverride===undefined&&before.result_requirement_override==null){
+  input={...input,resultRequirementOverride:input.resultRequired??taskRequiresResult(before)};
+ }
  if(input.resultRequirementOverride!==undefined&&input.resultRequirementOverride!==(before.result_requirement_override??null))
   assert(u.role==='admin'||isWorkingUser(u,before.creator_id),403,'Обязательность результата меняет постановщик или администратор.');
  if(input.acceptanceRequired!==undefined&&input.acceptanceRequired!==(before.acceptance_required??null)){

@@ -4,16 +4,12 @@ import {TeamPlanFact} from './DailyPlanFact.js';
 import type {TaskChecklistItem} from '../shared/types.js';
 import {planningQueueLabels,type PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
-import {quickReviewItems,type QuickReviewItem} from '../shared/quick-review.js';
+import {quickReviewItems,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {AdditionalReviewerPicker,FixedTaskTime,ReviewerReplacement,TaskLifecycle,TaskReviewers} from './TaskExecutionSettings.js';
 import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
-import {PilotMonitoring} from './PilotMonitoring.js';
 import {TaskId,TaskNumbers,TaskReferences} from './TaskId.js';
 import {branchApprovalLead} from '../shared/branches.js';
-import {StaffOnboarding} from './StaffOnboarding.js';
-import {BitrixArchiveStatus} from './BitrixArchiveStatus.js';
-import {PilotReadiness} from './PilotReadiness.js';
 import {approvalResult,submissionState,taskCardPage,TaskBranchReview,TaskCardDisclosure,TaskCardFields,TaskDecisionSummary,TaskEditPanel,TaskSubmissionRecord} from './TaskCardSections.js';
 import {roleLabels as roles} from './employee-roles.js';
 import {DelegationInbox,OrgWorkspace} from './OrgWorkspace.js';
@@ -55,7 +51,6 @@ import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingsButton} from './Meetings.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
-import {OwnerPanel} from './OwnerPanel.js';
 import {OwnerPet} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
 import {PlanningQueue} from './PlanningQueue.js';
@@ -70,8 +65,6 @@ import {QualityWorkspace} from './QualityWorkspace.js';
 import {WrittenRules} from './WrittenRules.js';
 import {WorkspaceGuide,WorkspaceTour} from './WorkspaceGuide.js';
 import type {TourStep} from './WorkspaceTraining.js';
-import {TrainingDownloads} from './TrainingDownloads.js';
-import {ProjectDownloads} from './ProjectDownloads.js';
 import {WorkspaceTitle} from './WorkspaceTitle.js';
 import type {WorkspaceLabelKey,WorkspaceLabels} from '../shared/workspace-labels.js';
 import type {AnalyticsSelection} from '../shared/team-analytics.js';
@@ -98,11 +91,18 @@ import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
 import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canAcceptCurrentResult,canReview,canComplete,requiresTaskReview,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import { History as TaskHistory } from './History.js';
-import { Operations } from './Operations.js';
 import {api,ApiError,loadWorkspace,viewAs} from './api.js';
 import type { Bootstrap, Task, User, TaskDetail, Rules, Approval, DeadlineTransfer, Event, DeadlineRoutePreview } from '../shared/types.js';
 type TaskView=ReportView|'personal';
 const defaultTaskView:TaskView='personal';
+const PilotMonitoring=lazy(()=>import('./PilotMonitoring.js').then(module=>({default:module.PilotMonitoring})));
+const StaffOnboarding=lazy(()=>import('./StaffOnboarding.js').then(module=>({default:module.StaffOnboarding})));
+const BitrixArchiveStatus=lazy(()=>import('./BitrixArchiveStatus.js').then(module=>({default:module.BitrixArchiveStatus})));
+const PilotReadiness=lazy(()=>import('./PilotReadiness.js').then(module=>({default:module.PilotReadiness})));
+const OwnerPanel=lazy(()=>import('./OwnerPanel.js').then(module=>({default:module.OwnerPanel})));
+const TrainingDownloads=lazy(()=>import('./TrainingDownloads.js').then(module=>({default:module.TrainingDownloads})));
+const ProjectDownloads=lazy(()=>import('./ProjectDownloads.js').then(module=>({default:module.ProjectDownloads})));
+const Operations=lazy(()=>import('./Operations.js').then(module=>({default:module.Operations})));
 const TeamAnalytics=lazy(()=>import('./TeamAnalytics.js').then(module=>({default:module.TeamAnalytics})));
 const Reports=lazy(()=>import('./Reports.js').then(module=>({default:module.Reports})));
 const Okb=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.Okb})));
@@ -764,6 +764,7 @@ export function App(){
  const reviewBucket=showingQuickReview?planBucket:undefined;
  const reviewItems=!viewingEmployee&&(page==='overview'||page==='actions'||showingQuickReview)?
   quickReviewItems(data,myWork,quickPlanning?.user===data.user.id?quickPlanning.queues:undefined,reviewBucket):[];
+ const reviewDueCount=reviewItems.filter(item=>reviewIsDue(item,data.quickReviewUntil,businessDay(data.serverTime))).length;
  const calendarDay=page==='calendar'?routeParams.get('date'):null;
  const showQuickReview=(bucket?:keyof PlanningQueues)=>{
   const link=bucket?{quick:'1',plan:bucket,...(calendarDay?{date:calendarDay}:{})}:{quick:'1'};
@@ -884,7 +885,7 @@ export function App(){
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button><button type="button" className="button secondary guide-entry" onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={17}/> Гайд</button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button><div className="user-switch"><Avatar user={data.user}/>{demo?<div><label htmlFor="persona">Демонстрационная роль</label><select id="persona" value={data.user.id} disabled={busy} onChange={e=>void login(e.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></div>:<div><strong>{data.user.name}</strong><small>{data.user.root_access?'Владелец · root':data.user.position.trim()||roles[data.user.role]}</small></div>}{!demo&&!viewingEmployee&&<button className="text-button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div></div></header>
   <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Правила контроля, маршруты и состояние подключений.',notifications:'Уведомления по задачам, проверкам и решениям.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
    {!viewingEmployee&&!showingQuickReview&&(page==='overview'||page==='actions')&&<button type="button" className="button primary" disabled={busy}
-    onClick={()=>showQuickReview()}><Layers size={17}/>Разобрать быстро{reviewItems.length>0&&' · '+reviewItems.length}</button>}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
+    onClick={()=>showQuickReview()}><Layers size={17}/>Разобрать быстро{reviewItems.length>0&&' · '+reviewItems.length}{reviewDueCount>0&&<strong className="quick-review-due">Пора вернуться · {reviewDueCount}</strong>}</button>}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
   {connectionNotice}
   {page==='guide'&&<WorkspaceGuide user={user} enabled={guideEnabled} launch={startTour} preview={viewingEmployee} salesOverview={data.analyticsAccess==='sales'}
    open={area=>go(area)}/>}
@@ -895,7 +896,7 @@ export function App(){
    <button className="button secondary" onClick={()=>setQuickPlanningRetry(n=>n+1)}>Повторить</button>
   </div>}
   {showingQuickReview&&!quickPlanning&&<p role="status">Загружаем очереди разбора…</p>}
-  {showingQuickReview&&quickPlanning?.user===data.user.id&&<QuickTaskReview key={'quick-review:'+data.user.id+':'+(reviewBucket??'all')} dedicated={!!reviewBucket} storageKey={'work:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
+  {showingQuickReview&&quickPlanning?.user===data.user.id&&<QuickTaskReview until={data.quickReviewUntil} key={'quick-review:'+data.user.id+':'+(reviewBucket??'all')} dedicated={!!reviewBucket} storageKey={'work:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
    bulk={{actor:data.user,approvals:data.approvals,planning:true,refresh:()=>void refresh().catch(()=>{})}}
    render={renderQuickReview} clearError={()=>setError('')} close={closeQuickReview}/>}
   {page==='actions'&&data.user.root_access&&!showingQuickReview&&<ActionWorkspace key={data.user.id+':'+workEntry.visit} data={data} initial={workEntry.bucket} queue={myWork} open={openTask}
@@ -1000,7 +1001,7 @@ export function App(){
    </div>}
    <Performance data={data} open={openTask} canObserve={company&&!viewingEmployee}/>
   </>}
-  {page==='monitoring'&&!viewingEmployee&&<PilotMonitoring open={openTask} canManageExchange={data.user.role==='admin'} refreshKey={data.lastTaskChange}/>}
+  {page==='monitoring'&&!viewingEmployee&&<WorkspaceSection label="Загружаем мониторинг…"><PilotMonitoring open={openTask} canManageExchange={data.user.role==='admin'} refreshKey={data.lastTaskChange}/></WorkspaceSection>}
   {page==='journal'&&<Journal data={data} open={openTask}/>}
   {page==='notifications'&&<>
    <Tabs value={noticeTab} onChange={setNoticeTab} items={[{id:'feed',label:'Лента'},{id:'reminders',label:'Напоминания'}]}/>
@@ -1012,7 +1013,7 @@ export function App(){
   {page==='org'&&['admin','director'].includes(data.user.role)&&<OrgWorkspace currentUser={data.user}/>}
   {page==='delegations'&&managed(data.user)&&<DelegationInbox open={openTask} delegate={id=>void openTask(id,'delegate')} refreshKey={data.lastTaskChange}/>}
   {page==='processes'&&<WorkspaceSection label="Загружаем бизнес-процессы…"><WorkDesign key={data.user.id} user={data.user} users={data.users} draft={processDraft} open={openTask} tasks={data.tasks} approvals={data.approvals} serverTime={data.serverTime}/></WorkspaceSection>}
-  {page==='settings'&&<SettingsSections key={data.user.id+':'+(settingsTarget??'')} userId={data.user.id} initial={data.user.role==='admin'?'staff':'notices'} initialSelection={settingsTarget} items={[
+  {page==='settings'&&<WorkspaceSection label="Загружаем настройки…"><SettingsSections key={data.user.id+':'+(settingsTarget??'')} userId={data.user.id} initial={data.user.role==='admin'?'staff':'notices'} initialSelection={settingsTarget} items={[
    ...(!viewingEmployee?[{id:'account',label:'Вход и пароль',content:<AccountSettings key={accountUserId(data.user)} user={data.user}/>}]:[]),
    ...(data.user.role==='admin'?[{id:'staff',label:'Сотрудники и права',content:<AccessDirectory roles={roles} actor={data.user}/>},
     {id:'registrations',label:'Заявки и подключение',content:<StaffOnboarding roles={roles}/>},
@@ -1031,7 +1032,7 @@ export function App(){
    ...(data.user.role==='admin'?[
     {id:'system',label:'Система и подключения',content:<><SystemHealth/><PilotReadiness root={!!data.user.root_access}/><BitrixArchiveStatus/></>}
    ]:[])
-  ]}/>}
+  ]}/></WorkspaceSection>}
   <footer className="main-footer"><span>РУСПЭТ · Контроль и согласование задач</span></footer></main></div>
   {selected&&<div className="drawer-backdrop task-card-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeTask();}}>
    <div className="drawer task-card" role="dialog" aria-modal="true" aria-label="Карточка задачи">

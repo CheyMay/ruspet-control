@@ -7,11 +7,25 @@ import {assert} from './domain.js';
 import {withTaskApprovalWatches} from './approval-hierarchy.js';
 import type {Partner} from './partner-tasks.js';
 
-export async function partnerChanges(source:Partner){
- return (await pool.query(`SELECT 'task.changed' AS type,p.external_id AS "externalId",p.change_id AS "changeId",
+// Keep unacknowledged revisions available, but rotate each delivered page to the back.
+// Advance past the last queued timestamp even if the server clock moves backwards.
+// A socket's cooldown must be applied BEFORE LIMIT, even when other readers also poll.
+export async function partnerChanges(source:Partner,recent:string[]=[]){
+ return (await pool.query(`WITH page AS (
+  SELECT task_id,change_id,greatest(changed_at,offered_at) AS priority FROM partner_tasks
+  WHERE source=$1 AND change_id IS NOT NULL AND NOT (change_id=ANY($2::uuid[]))
+  ORDER BY priority,task_id LIMIT 50 FOR UPDATE SKIP LOCKED
+ ), offered AS (
+  UPDATE partner_tasks p SET offered_at=(
+   SELECT greatest(clock_timestamp(),max(greatest(changed_at,offered_at))+interval '1 microsecond')
+   FROM partner_tasks WHERE source=$1 AND change_id IS NOT NULL
+  ) FROM page
+  WHERE p.task_id=page.task_id AND p.change_id=page.change_id
+  RETURNING p.*,page.priority
+ )
+ SELECT 'task.changed' AS type,p.external_id AS "externalId",p.change_id AS "changeId",
   p.revision,p.changed_at AS "changedAt",t.version,t.status,t.id AS "taskId"
-  FROM partner_tasks p JOIN tasks t ON t.id=p.task_id
-  WHERE p.source=$1 AND p.change_id IS NOT NULL ORDER BY p.changed_at,p.task_id LIMIT 50`,[source.id])).rows;
+  FROM offered p JOIN tasks t ON t.id=p.task_id ORDER BY p.priority,p.task_id`,[source.id,recent])).rows;
 }
 
 export async function acknowledgePartnerChange(source:Partner,changeId:string){

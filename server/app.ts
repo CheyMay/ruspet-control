@@ -718,6 +718,10 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.setHeader('Cache-Control','no-store');
   res.json(await dailyPlanFact(req.actor,day,person));
  });
+ app.post('/api/tasks/:id/defer-review',async(req,res)=>{
+  const {key,version}=z.strictObject({key:z.string().min(1).max(200),version:z.number().int().positive()}).parse(req.body);
+  res.json(await service.deferQuickReview(req.actor,String(req.params.id),key,version));
+ });
  app.get('/api/personal-calendar/queues',compress,async(req,res)=>res.json(await personalPlanningQueues(req.actor)));
  app.get('/api/personal-calendar/work.csv',async(req,res)=>{
   const month=calendarMonthInput.parse(req.query.month),calendar=await personalCalendar(req.actor,month);

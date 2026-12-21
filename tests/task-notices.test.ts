@@ -80,13 +80,14 @@ test('deadlines use personal tasks, quiet hours and separate status groups in bo
  const foreign=await makeTask('Чужая просрочка',at(yesterday,'16:00'),other);
  const self=await makeTask('Моя задача самому себе',at(yesterday,'15:00'));
  await db.pool.query('UPDATE tasks SET creator_id=assignee_id WHERE id=$1',[self]);
- const excluded=await makeTask('Дневной чек-лист',at(yesterday,'16:00'));
+ const checklist=await makeTask('Дневной чек-лист',at(yesterday,'16:00'));
  const tick=(time:string)=>notices.claimTelegramTaskNotice(worker,chat,at(day,time));
  assert.equal(await tick('08:59'),null);
  const first=await tick('09:00');assert(first);
- assert.deepEqual(first.overdue.map(t=>t.id),[late]);
+ assert.deepEqual(first.overdue.map(t=>t.id),[checklist,late]);
  assert.deepEqual(first.today.map(t=>t.id),[early,later]);
- assert(!first.overdue.some(t=>t.id===foreign||t.id===excluded||t.id===self));
+ assert(!first.overdue.some(t=>t.id===foreign||t.id===self));
+ await setStatus(checklist,'completed');
  assert.equal(await tick('09:29'),null);
  const combined=await tick('09:30');assert(combined);
  assert.deepEqual(combined.overdue.map(t=>t.id),[late]);
@@ -106,7 +107,7 @@ test('deadlines use personal tasks, quiet hours and separate status groups in bo
  const summary=feed.body.find((notice:any)=>notice.task_notice);
  assert.match(summary.body,/Крайний срок сегодня/);
  assert(!summary.body.includes('Чужая просрочка')&&!summary.body.includes('Дневной чек-лист')&&!summary.body.includes('Моя задача самому себе'));
- await setStatus(later,'completed');await setStatus(foreign,'completed');await setStatus(excluded,'completed');await setStatus(self,'completed');
+ await setStatus(later,'completed');await setStatus(foreign,'completed');await setStatus(self,'completed');
 });
 
 test('turning off work control stops automatic checks while new assignments and personal reminders still arrive',async()=>{

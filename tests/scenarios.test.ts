@@ -417,12 +417,16 @@ test('personal Telegram transport ignores strangers and pairing cannot replace t
  }finally{globalThis.fetch=originalFetch;if(previousToken===undefined)delete process.env.TELEGRAM_BOT_TOKEN;else process.env.TELEGRAM_BOT_TOKEN=previousToken;await db.pool.query('UPDATE telegram_settings SET enabled=false,delivery=false');}
 });
 
-test('excluded routines stay in storage but disappear from tasks, checks, reports and bot access',async()=>{
- const {createTask}=await import('../server/workflow.js');const {botView}=await import('../server/bot.js');
+test('imported service routines stay in storage but disappear from tasks, checks, reports and bot access',async()=>{
+ const {botView}=await import('../server/bot.js');
  const admin=users.find(u=>u.id==='admin')!;
  const before=await service.bootstrap(admin),hidden:string[]=[];
  for(const title of ['ЕЗМ* Свериться с УТРЕННИМ чек-листом','ЕЗМ* Займись анализом невыполненных задач за сегодня']){
-  const t=await createTask(admin,{price:10000,title,description:'Служебная задача',assigneeId:'anna',deadline:'2026-01-01T10:00:00Z',plannedStart:null,plannedEnd:null,important:null,customerRisk:null,parentId:null});hidden.push(t.id);
+  const t={id:String(911111+hidden.length)};
+  await db.pool.query(`INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,deadline,status,priority,code,source_fields)
+   VALUES($1,$2,'Служебная задача',$3,'anna',$4,'2026-01-01T10:00:00Z','active','normal','ЕЗМ*',jsonb_build_object('ID',$1::text))`,
+   [t.id,title,admin.branch_id,admin.id]);
+  hidden.push(t.id);
   await service.notify(db.pool,t.id,admin.id,'Старое уведомление','excluded-test:'+t.id);
  }
  const current=await service.bootstrap(admin);assert.equal(current.tasks.length,before.tasks.length);assert.equal(current.selection!.checklist,before.selection!.checklist+1);assert.equal(current.selection!.unfinishedAnalysis,before.selection!.unfinishedAnalysis+1);
@@ -659,7 +663,9 @@ test('creating a copy saves the edited draft once and starts an independent task
  assert.deepEqual(saves.map(save=>save.status),[201,201]);assert.equal(saves[0].data.id,saves[1].data.id);
  assert.equal((await request('director',path+'/copy',{...draft,title:'Другая редакция'})).status,409);
  const copied=(await request('ivan','/tasks/'+saves[0].data.id)).data;
- assert.equal(copied.task.title,draft.title);assert.equal(copied.task.assignee_id,'ivan');
+ assert.equal(copied.task.title,'РПМ* Копия проверки процесса');
+ assert.equal(copied.task.acceptance_required,true);
+ assert.equal(copied.task.assignee_id,'ivan');
  assert.equal(copied.task.description,input.description);assert.equal(Number(copied.task.price),input.price);
  assert.equal(copied.task.deadline,input.deadline);assert.equal(copied.task.planned_start,new Date(input.plannedStart).toISOString());
  assert.deepEqual(copied.task.custom_fields,input.customFields);assert.equal(copied.task.status,'active');

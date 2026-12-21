@@ -18,6 +18,7 @@ import {TaskPeople} from './TaskPeople.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {unassignedBranch} from '../shared/branches.js';
+import {approvalLetter,titleForAcceptance} from '../shared/approval-policy.js';
 import {formattedTaskCode,taskCode,taskRequiresResult} from '../shared/queues.js';
 import {AdditionalReviewerPicker} from './TaskExecutionSettings.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
@@ -231,9 +232,11 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const branches=[...new Set(users.map(person=>person.branch_id).filter(id=>id&&id!==unassignedBranch))].sort((a,b)=>a.localeCompare(b,'ru'));
  const ownerAllowed=!!assignees?.some(person=>person.id===owner);
  const assignedToCreator=mode!=='conditional'&&owner===(task?.creator_id??user.id);
- const acceptanceChoice=extra.acceptanceRequired??(initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
+ const editLetter=approvalLetter({title});
+ const acceptanceChoice=extra.acceptanceRequired??(editLetter?String(editLetter!=='З'):
+  initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
  const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
- const currentResultRequirement=taskRequiresResult({...initial,title,assignee_id:owner,
+ const currentResultRequirement=taskRequiresResult({...initial,title:task?.title??title,assignee_id:owner,
   creator_id:assignedToCreator?owner:task?.creator_id??user.id});
  const resultRequired=(extra.resultRequired??String(task?currentResultRequirement:initial?.result_requirement_override??false))==='true';
  const codePrefix=taskCode(initial?.title??title).code;
@@ -258,7 +261,8 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    critical:(extra.critical??String(initial?.critical??false))==='true',
    ...(canChooseResult&&(!task||extra.resultRequired!==undefined)?{resultRequirementOverride:resultRequired}:{}),
    ...(!task&&mode!=='conditional'?{codeOptions:{frequency,route:codeRoute,size}}:{}),
-   ...(canSetAcceptance?{acceptanceRequired:task?(acceptanceChoice==='auto'?null:acceptanceChoice==='true'):explicitAcceptance}:{}),
+   ...(canSetAcceptance&&(!task||extra.acceptanceRequired!==undefined||editLetter!==approvalLetter(task))?
+    {acceptanceRequired:task?(acceptanceChoice==='auto'?null:acceptanceChoice==='true'):explicitAcceptance}:{}),
    ...(canLink||deal?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
   const body={...common,deadlineReason:String(f.get('deadlineReason')??''),deadline:task?task.deadline:date('deadline',copyOf?.deadline),plannedStart:showPlanning?date('plannedStart',plan.start):initial?.planned_start||null,
    plannedEnd:showPlanning?date('plannedEnd',plan.end):initial?.planned_end||null,important,customerRisk:risk,
@@ -357,7 +361,14 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    {voiceHint&&<small role="status">{voiceHint}</small>}
    {voiceTranscript&&<details><summary>Что распозналось</summary><p>{voiceTranscript}</p></details>}
   </div>}
-  <label>Название<input autoFocus name="title" required minLength={3} maxLength={500} value={title} onChange={e=>setTitle(e.target.value)}/></label>
+  <label>Название<input autoFocus name="title" required minLength={3} maxLength={500} value={title} onChange={e=>{
+   const next=e.target.value;
+   if(task&&canSetAcceptance&&approvalLetter({title:next})!==editLetter){
+    const letter=approvalLetter({title:next});
+    setExtra({...extra,acceptanceRequired:letter?String(letter!=='З'):'auto'});
+   }
+   setTitle(next);
+  }}/></label>
   <div className="editor-grid compose-core">
    <div>
     <EmployeeFilter caption="Исполнитель" label="Исполнитель задачи" value={owner} people={allowedOwners} disabled={!assignees} onChange={value=>{
@@ -393,7 +404,17 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    {canChooseResult&&<label><input type="checkbox" checked={resultRequired}
     onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>Обязателен результат</label>}
    {canSetAcceptance&&(!task?<label><input type="checkbox" checked={explicitAcceptance} disabled={!!important}
-    onChange={event=>setExtra({...extra,route:event.target.checked?'П':'З'})}/>Обязательна приёмка задачи</label>:
+    onChange={event=>{
+     const checked=event.target.checked;
+     setTitle(titleForAcceptance(title,checked));
+     setExtra({...extra,route:checked?'П':'З'});
+    }}/>Обязательна приёмка задачи</label>:
+    editLetter?<label><input type="checkbox" checked={!!important||editLetter!=='З'} disabled={!!important}
+     onChange={event=>{
+      const checked=event.target.checked;
+      setTitle(titleForAcceptance(title,checked));
+      setExtra({...extra,acceptanceRequired:String(checked)});
+     }}/>Обязательна приёмка задачи · код меняет и согласование переносов</label>:
     <label>Приёмка задачи<select value={acceptanceChoice} onChange={event=>setExtra({...extra,acceptanceRequired:event.target.value})}>
      <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>
     </select></label>)}

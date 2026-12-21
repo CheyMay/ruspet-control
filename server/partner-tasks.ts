@@ -1,3 +1,4 @@
+import {approvalLetter} from '../shared/approval-policy.js';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Task,User} from '../shared/types.js';
@@ -90,6 +91,7 @@ async function applyEvent(db:Db,source:Partner,actor:User,input:Input){
  if(input.type==='task.created'){
   const {checklist,...task}=input.task;
   const assignee=await employee(db,source,task.assigneeId);
+  if(!task.codeOptions&&!approvalLetter(task)&&task.acceptanceRequired==null)task.acceptanceRequired=false;
   const created=await createTask(actor,{...task,assigneeId:assignee.id,parentId:null},undefined,db,
    {source:source.id,externalId:input.externalId});
   if(checklist)await addChecklistItems(actor,created.id,checklist);
@@ -107,6 +109,9 @@ async function applyEvent(db:Db,source:Partner,actor:User,input:Input){
  switch(input.type){
   case 'task.updated':{
    const patch=input.patch;
+   if(!approvalLetter({title:patch.title??task.title})&&patch.acceptanceRequired!==true&&
+     (patch.acceptanceRequired===null||task.acceptance_required==null&&task.bitrix_task_control==null))
+    patch.acceptanceRequired=false;
    const assigneeId=patch.assigneeId?(await employee(db,source,patch.assigneeId)).id:task.assignee_id;
    await editTask(actor,id,{title:task.title,description:task.description,deadline:task.deadline,important:task.important,
     customerRisk:task.customer_risk,plannedStart:task.planned_start??null,plannedEnd:task.planned_end,parentId:task.parent_id??null,

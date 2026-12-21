@@ -27,6 +27,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
    .then(value=>{if(live)setQueue(value);}).catch(e=>{if(live)setMessage(e.message);});
   return()=>{live=false;};
  },[refreshKey]);
+ const due=queue.unplanned.filter(t=>t.plan.reviewOn&&t.plan.reviewOn<=today);
  const rows=queue[bucket],chosen=rows.filter(task=>selected.includes(task.id));
  const pastDeadline=(task:CalendarTask)=>!!task.deadline&&(day>businessDay(task.deadline)||Date.parse(task.deadline)<=Date.now());
  async function save(){
@@ -62,13 +63,17 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
     disabled={busy||!queue[key].length} key={key} aria-pressed={multi?bucket===key:undefined}
     onClick={()=>multi?pick(key):review(key)}>{planningQueueLabels[key]} <strong>{queue[key].length}</strong></button>)}
   </div>
+  {due.length>0&&<div className="alert error" role="status">
+   <strong>Пора запланировать отложенные задачи · {due.length}</strong>{' '}
+   <button type="button" className="text-button" onClick={()=>review('unplanned')}>Разобрать</button>
+  </div>}
   {(multi||message)&&<div className="planning-queue-content">
   {multi&&!rows.length&&<p className="planning-queue-empty">В этой очереди задач нет.</p>}
   {multi&&rows.length>0&&<ul className="calendar-task-list">{rows.map(task=><li key={task.id}>
    <label><input type="checkbox" aria-label={task.title} checked={selected.includes(task.id)}
     disabled={busy||selected.length>=30&&!selected.includes(task.id)}
     onChange={event=>setSelected(prev=>event.target.checked?[...prev,task.id]:prev.filter(id=>id!==task.id))}/></label>
-   <div><TaskId number={taskNumber(task)}/> · {link(task)}</div>
+   <div><TaskId number={taskNumber(task)}/> · {link(task)}{task.plan.reviewOn&&task.plan.reviewOn<=today&&<strong className="red-text"> · Пора запланировать</strong>}</div>
   </li>)}</ul>}
   {multi&&rows.length>0&&<form className="calendar-actions" onSubmit={event=>{event.preventDefault();void save();}}>
    <label>День работы<input type="date" min={today} value={day} onChange={event=>{setDay(event.target.value);setBlocked([]);}} required/></label>

@@ -8,11 +8,16 @@ import {workBuckets,type WorkQueue,type WorkTask} from './work-queue.js';
 
 export const quickReviewLabels={
  assignment:'Ознакомление',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
- decision:'Переносы',rework:'Доработка',unplanned:planningQueueLabels.unplanned,
+ decision:'Переносы',cancel:'Отмена задачи',rework:'Доработка',unplanned:planningQueueLabels.unplanned,
  replan:planningQueueLabels.overdue,planned:planningQueueLabels.today,
 } as const;
 export type QuickReviewKind=keyof typeof quickReviewLabels;
-export type QuickReviewItem={key:string;kind:QuickReviewKind;task:Task;approvalId?:string;row?:WorkTask};
+export type QuickReviewItem={key:string;kind:QuickReviewKind;task:Task;approvalId?:string;reviewOn?:string;row?:WorkTask};
+
+export function reviewIsDue(item:QuickReviewItem,dates:Record<string,string>|undefined,today:string){
+ const until=dates?.[item.key];
+ return !!item.reviewOn&&item.reviewOn<=today||!!until&&(until<=today||!!item.task.deadline&&businessDay(item.task.deadline)<=today);
+}
 
 export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:PlanningQueues,selected?:keyof PlanningQueues):QuickReviewItem[]{
  const items:QuickReviewItem[]=[];
@@ -27,7 +32,7 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
    if(!task||task.workspace_read_only||task.status!=='active'||task.fixed_start||
       !isWorkingUser(data.user,task.assignee_id)||plan.needsAcceptance&&!dedicated)continue;
    const kind=plan.needsAcceptance?'assignment':kinds[bucket];
-   items.push({key:kind+':'+id,kind,task,row:ownRows?.get(id)});
+   items.push({key:kind+':'+id,kind,task,reviewOn:plan.reviewOn??undefined,row:ownRows?.get(id)});
   }
  };
  if(selected){addPlanning([selected],true);return items;}
@@ -43,7 +48,7 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
     const turn=approvalTurn(approval);
     if(isWorkingUser(data.user,turn.userId)&&!approval.task_change?.routeIssue&&
        (!approval.deferred_until||Date.parse(approval.deferred_until)<=Date.parse(data.serverTime))){
-     items.push({key:approval.id,kind:approval.type==='deadline'?'decision':'review',task,approvalId:approval.id,row});
+     items.push({key:approval.id,kind:approval.type==='deadline'?'decision':approval.cancel_task?'cancel':'review',task,approvalId:approval.id,row});
     }
     continue;
    }

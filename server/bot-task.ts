@@ -160,7 +160,7 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
   const undone=new Set(d.events.flatMap(e=>e.kind==='action_undone'&&Array.isArray(e.data.originalEvents)?e.data.originalEvents as string[]:[]));
   const texts=d.events.flatMap(e=>{let text=date(e.created_at)+' МСК · '+(e.actor_id?name(e.actor_id):'Система')+'\n'+e.message+(undone.has(e.id)?' · действие отменено':'');const before=e.data.before as Record<string,unknown>|undefined,after=e.data.after as Record<string,unknown>|undefined;
    if(before&&after)for(const [key,label] of Object.entries(fields).filter(([key])=>showPlanning||!key.startsWith('planned_')))if(before[key]!==after[key])text+='\n'+label+': '+String(before[key]??'—')+' → '+String(after[key]??'—');
-   for(const key of ['reason','progress','plan','comment','body','question','answer'])if(e.data[key])text+='\n'+({reason:'Причина',progress:'Сделано',plan:'План / результат',comment:'Замечание / решение',body:'Комментарий',question:'Уточнение',answer:'Ответ'} as Record<string,string>)[key]+': '+String(e.data[key]);
+   for(const key of ['reason','progress','plan','comment','body','beforeBody','nextBody','question','answer'])if(e.data[key])text+='\n'+({reason:'Причина',progress:'Сделано',plan:'План / результат',comment:'Замечание / решение',body:'Комментарий',beforeBody:e.kind==='comment_deleted'?'Удалённый текст':'Было',nextBody:'Стало',question:'Уточнение',answer:'Ответ'} as Record<string,string>)[key]+': '+String(e.data[key]);
    return botTextPages(text);});
   const page=Math.max(0,Math.min(p.page||0,Math.max(0,texts.length-1)));
   return htmlScreen(u,ch,`<b>История · #${h(taskNumber(t))}</b> · ${page+1}/${Math.max(1,texts.length)}\n\n${h(texts[page]||'Записей пока нет.')}`,[

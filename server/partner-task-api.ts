@@ -110,11 +110,10 @@ function serveConnection(ws:WebSocket,id:string,header:string|undefined){
   if(polling||pending.length||ws.readyState!==WebSocket.OPEN)return;
   polling=true;
   try{
-   const changes=await partnerChanges(await currentSource());
    const now=Date.now();
    for(const [key,at] of sent)if(now-at>=30_000)sent.delete(key);
+   const changes=await partnerChanges(await currentSource(),[...sent.keys()]);
    for(const change of changes){
-    if(sent.has(change.changeId))continue;
     send(change);
     sent.set(change.changeId,now);
    }

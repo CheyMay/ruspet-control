@@ -67,7 +67,7 @@ export function canForwardDeadlineToBranch(userId:string,a:Approval,task:Task|un
 export function taskNextAction(task:Task,approval?:Approval,_scope?:ApprovalScope|null){
  if(approval&&activeTaskApproval(task,approval)){
   const {clarification,userId}=approvalTurn(approval);
-  return {userId,label:clarification?'Ответить на уточнение':approval.type==='deadline'?'Решить вопрос о переносе':'Принять результат'};
+  return {userId,label:clarification?'Ответить на уточнение':approval.type==='deadline'?'Решить вопрос о переносе':approval.cancel_task?'Рассмотреть отмену':'Принять результат'};
  }
  if(task.status==='review')return {userId:task.completion_reviewer_id??task.creator_id,label:'Принять результат'};
  if(task.status==='active')return {userId:task.assignee_id,label:task.assignment_pending?'Ознакомиться и запланировать шаг':'Выполнить задачу'};
@@ -97,9 +97,9 @@ export function actionItems(data:Bootstrap):ActionItem[]{
   if(task)result.push({key:'edit-permission:'+p.id,kind:'edit_permission',taskId:task.id,title:task.title,label:'Решить запрос на редактирование',ownerId:p.creator_id,since:p.created_at,due:null,mine:isWorkingUser(data.user,p.creator_id),targetId:p.id});
  }
  for(const c of data.controls){const t=tasks.get(c.task_id);if(!t||pending.has(t.id)||t.status!=='active'||t.assignee_id!==c.assignee_id||!['waiting','escalated'].includes(c.state))continue;result.push({key:'answer:'+c.id,kind:'answer',taskId:t.id,title:t.title,label:'Дать объяснение',ownerId:c.assignee_id,since:c.created_at,due:c.due_at,mine:isWorkingUser(data.user,c.assignee_id),targetId:c.id})}
- for(const a of activeApprovals){const t=tasks.get(a.task_id)!;const clarification=!!a.clarification_requested_at&&!a.clarification_answered_at;const ownerId=clarification?a.requester_id:a.route[a.current_step]?.userId;if(!ownerId)continue;result.push({key:'decision:'+a.id,kind:clarification?'clarification':'decision',taskId:t.id,title:t.title,label:clarification?'Ответить на уточнение':a.type==='deadline'?'Решить перенос срока':'Проверить закрытие',ownerId,since:clarification?a.clarification_requested_at:a.clarification_answered_at||a.created_at,due:a.deferred_until,mine:isWorkingUser(data.user,ownerId),targetId:a.id})}
+ for(const a of activeApprovals){const t=tasks.get(a.task_id)!;const clarification=!!a.clarification_requested_at&&!a.clarification_answered_at;const ownerId=clarification?a.requester_id:a.route[a.current_step]?.userId;if(!ownerId)continue;result.push({key:'decision:'+a.id,kind:clarification?'clarification':'decision',taskId:t.id,title:t.title,label:clarification?'Ответить на уточнение':a.type==='deadline'?'Решить перенос срока':a.cancel_task?'Рассмотреть отмену':'Проверить закрытие',ownerId,since:clarification?a.clarification_requested_at:a.clarification_answered_at||a.created_at,due:a.deferred_until,mine:isWorkingUser(data.user,ownerId),targetId:a.id})}
  for(const t of data.tasks){if(t.status==='review'&&!pending.has(t.id)){
-  const sub=review.get(t.id),ownerId=t.creator_id;
+  const sub=review.get(t.id),ownerId=t.completion_reviewer_id??t.creator_id;
   result.push({key:'review:'+t.id,kind:'review',taskId:t.id,title:t.title,label:'Принять результат',ownerId,since:sub?.submitted_at||null,due:null,mine:isWorkingUser(data.user,ownerId),targetId:t.id});}
  if(t.status==='active'){const last=latest.get(t.id);if(last?.state==='returned')result.push({key:'rework:'+t.id,kind:'rework',taskId:t.id,title:t.title,label:'Исправить замечания',ownerId:t.assignee_id,since:last.decided_at,due:t.deadline,mine:isWorkingUser(data.user,t.assignee_id),targetId:t.id})}}
  return result.sort((a,b)=>Number(b.mine)-Number(a.mine)||(a.since||'9999').localeCompare(b.since||'9999'));

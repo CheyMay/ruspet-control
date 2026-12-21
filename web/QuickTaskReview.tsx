@@ -2,13 +2,15 @@ import {QuickReviewBatch,type BatchMode} from './QuickReviewBatch.js';
 import {canAcceptCurrentResult} from '../shared/actions.js';
 import {ArrowLeft,Bookmark,RotateCcw} from 'lucide-react';
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
-import {quickReviewLabels,type QuickReviewItem,type QuickReviewKind} from '../shared/quick-review.js';
+import {businessDay} from '../shared/queues.js';
+import {reviewIsDue,quickReviewLabels,type QuickReviewItem,type QuickReviewKind} from '../shared/quick-review.js';
 import type {Approval,TaskDetail,User} from '../shared/types.js';
 import {api} from './api.js';
 import './quick-review.css';
 
 type Props={
  items:QuickReviewItem[];
+ until?:Record<string,string>;
  storageKey:string;
  bulk?:{actor:User;approvals:Approval[];planning?:boolean;refresh:()=>void};
  refreshKey:string;
@@ -19,43 +21,64 @@ type Props={
  render:(item:QuickReviewItem,detail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=>ReactNode;
 };
 
-type ReviewPosition={filter:QuickReviewKind|'all';currentKey?:string;deferred:string[]};
+type ReviewPosition={filter:QuickReviewKind|'all';currentKey?:string};
 function savedPosition(key:string):ReviewPosition{
  try{
   const saved=JSON.parse(sessionStorage.getItem(key)??'null');
-  if(saved&&Array.isArray(saved.deferred))return {
+  if(saved)return {
    filter:Object.hasOwn(quickReviewLabels,saved.filter)?saved.filter:'all',
    currentKey:typeof saved.currentKey==='string'?saved.currentKey:undefined,
-   deferred:saved.deferred.filter((id:unknown):id is string=>typeof id==='string'),
   };
  }catch{/* Storage can be disabled. */}
- return {filter:'all',deferred:[]};
+ return {filter:'all'};
 }
 
-export function QuickTaskReview({items,storageKey,refreshKey,busy,dedicated=false,close,clearError,render,bulk}:Props){
+export function QuickTaskReview({items,until,storageKey,refreshKey,busy,dedicated=false,close,clearError,render,bulk}:Props){
  const key='ruspet:quick-review:'+storageKey;
- const [saved]=useState<ReviewPosition>(()=>dedicated?{filter:'all',deferred:[]}:savedPosition(key));
+ const [saved]=useState<ReviewPosition>(()=>dedicated?{filter:'all'}:savedPosition(key));
  const [filter,setFilter]=useState(saved.filter);
  const [currentKey,setCurrentKey]=useState(saved.currentKey);
- const [deferred,setDeferred]=useState(saved.deferred),[finished,setFinished]=useState<string[]>([]);
+ const [skipped,setSkipped]=useState<string[]>([]);
+ const [finished,setFinished]=useState<string[]>([]);
+ const [local,setLocal]=useState<Record<string,{version:number;until:string}>>({});
+ const [showLater,setShowLater]=useState(false);
+ const [saving,setSaving]=useState(false),[error,setError]=useState('');
  const [locked,setLocked]=useState(false);
  const [batch,setBatch]=useState<BatchMode|null>(null);
  const available=items.filter(item=>!finished.includes(item.key));
- const remaining=available.filter(item=>!deferred.includes(item.key));
+ const today=businessDay(refreshKey);
+ const dates={...until};
+ for(const item of available)if(local[item.key]?.version===item.task.version&&!dates[item.key])dates[item.key]=local[item.key].until;
+ const due=(item:QuickReviewItem)=>reviewIsDue(item,dates,today);
+ const deferred=(item:QuickReviewItem)=>!!dates[item.key]&&!due(item);
+ const order=new Map(skipped.map((key,i)=>[key,i+1]));
+ const later=available.filter(deferred).length;
+ const viewingLater=showLater&&later>0;
+ const remaining=available.filter(item=>viewingLater===deferred(item)).sort((a,b)=>
+  (order.get(a.key)??0)-(order.get(b.key)??0)||Number(due(b))-Number(due(a)));
  const filtered=filter==='all'?remaining:remaining.filter(item=>item.kind===filter);
- const current=filtered.find(item=>item.key===currentKey)??filtered[0];
- const later=available.filter(item=>deferred.includes(item.key)).length;
+ const current=filtered.find(item=>item.key===currentKey&&(!due(filtered[0])||due(item)))??filtered[0];
+ async function defer(item:QuickReviewItem){
+  clearError();setError('');setSaving(true);
+  try{
+   const {until}=await api<{until:string}>('/tasks/'+encodeURIComponent(item.task.id)+'/defer-review','POST',{key:item.key,version:item.task.version});
+   setLocal(previous=>({...previous,[item.key]:{until,version:item.task.version}}));
+   setShowLater(false);setCurrentKey(undefined);bulk?.refresh();
+  }catch(e){setError((e as Error).message);}
+  finally{setSaving(false);}
+ }
  const kinds=(Object.keys(quickReviewLabels) as QuickReviewKind[]).filter(kind=>available.some(item=>item.kind===kind)||filter===kind);
- const disabled=busy||locked;
+ const disabled=busy||locked||saving;
  const approvalFor=(item:QuickReviewItem)=>bulk?.approvals.find(approval=>approval.id===item.approvalId);
  const planItems=bulk?.planning?filtered.filter(item=>['unplanned','replan','assignment'].includes(item.kind)&&!item.task.fixed_start):[];
  const reviewItems=bulk?filtered.filter(item=>item.kind==='review'&&canAcceptCurrentResult(bulk.actor,item.task,approvalFor(item))):[];
  const cardStart=useRef<HTMLDivElement>(null);
  useEffect(()=>{setCurrentKey(current?.key);},[current?.key]);
+ useEffect(()=>{if(!later)setShowLater(false);},[later]);
  useEffect(()=>{
   if(dedicated)return;
-  try{sessionStorage.setItem(key,JSON.stringify({filter,currentKey:current?.key,deferred:deferred.filter(id=>available.some(item=>item.key===id))}));}catch{/* Storage can be disabled. */}
- },[key,filter,current?.key,deferred,dedicated]);
+  try{sessionStorage.setItem(key,JSON.stringify({filter,currentKey:current?.key}));}catch{/* Storage can be disabled. */}
+ },[key,filter,current?.key,dedicated]);
  useLayoutEffect(()=>{
   const el=cardStart.current;
   el?.focus({preventScroll:true});
@@ -65,11 +88,12 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,dedicated=fals
  return <section className="quick-review" aria-label="Быстрый разбор задач">
   <div className="quick-review-bar">
    <button type="button" className="button secondary" onClick={close} disabled={disabled}><ArrowLeft size={17}/>К списку</button>
-   <p role="status">{remaining.length?'Осталось '+remaining.length:'Очередь разобрана'}{later>0&&' · отложено '+later}</p>
-   {later>0&&<button type="button" className="text-button" disabled={disabled} onClick={()=>{clearError();setBatch(null);setDeferred([]);setFilter('all');setCurrentKey(undefined);}}>
-    <RotateCcw size={15}/>Вернуться к отложенным
+   <p role="status">{viewingLater?'Отложено '+later:remaining.length?'Осталось '+remaining.length:'Очередь разобрана'}{!viewingLater&&later>0&&' · отложено '+later}</p>
+   {later>0&&<button type="button" className="text-button" disabled={disabled} onClick={()=>{clearError();setBatch(null);setShowLater(!viewingLater);setFilter('all');setCurrentKey(undefined);}}>
+    <RotateCcw size={15}/>{viewingLater?'К текущим задачам':'Вернуться к отложенным'}
    </button>}
   </div>
+  {error&&<p className="alert error" role="alert">{error}</p>}
   {!dedicated&&kinds.length>1&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
    <button type="button" className={'button '+(filter==='all'?'primary':'secondary')} aria-pressed={filter==='all'} disabled={disabled}
     onClick={()=>{clearError();setBatch(null);setFilter('all');}}>Все · {remaining.length}</button>
@@ -89,9 +113,16 @@ export function QuickTaskReview({items,storageKey,refreshKey,busy,dedicated=fals
    {current?<article key={current.key} className="panel quick-review-card" aria-label={current.task.title}>
     <header className="quick-review-card-top">
      <span>{quickReviewLabels[current.kind]}</span>
-     <button type="button" className="button secondary" disabled={disabled} onClick={()=>{clearError();setDeferred(items=>[...items,current.key]);}}>
-      <Bookmark size={16}/>На потом
-     </button>
+     {due(current)?<strong className="quick-review-due">Пора вернуться к задаче</strong>:
+      deferred(current)?<span>Отложено до {dates[current.key].split('-').reverse().join('.')}</span>:
+      current.task.deadline&&businessDay(current.task.deadline)<=today?<strong className="red-text">Крайний срок сегодня или прошёл</strong>:
+      <button type="button" className="button secondary" disabled={disabled} onClick={()=>void defer(current)}>
+       <Bookmark size={16}/>На потом · до двух дней
+      </button>}
+     {filtered.length>1&&<button type="button" className="button secondary" disabled={disabled}
+      onClick={()=>{clearError();setError('');setSkipped(keys=>[...keys.filter(key=>key!==current.key),current.key]);setCurrentKey(undefined);}}>
+      К следующей
+     </button>}
     </header>
     <QuickTaskDetails item={current} refreshKey={refreshKey} render={render} lock={setLocked}
      done={()=>setFinished(items=>[...items,current.key])}/>

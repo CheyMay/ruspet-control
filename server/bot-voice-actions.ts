@@ -39,7 +39,7 @@ export function taskActionFields(kind:string|undefined,min:number,withAssignee=t
   case 'cancel_task':return [field('reason','Почему задача отменяется?',5,2000)];
   case 'reopen_task':return [field('reason','Почему задачу нужно открыть и какой результат нужен?',5,2000)];
   case 'reminder_once':return [deadlineField];
-  case 'defer_plan':return [field('reason','Почему пока нельзя выбрать день?',5,500),field('reviewOn','В какой день вернуться к плану?',1,40)];
+  case 'defer_plan':return [field('reason','Почему пока нельзя выбрать день?',5,500),field('reviewOn','Когда вернуться к плану? В ближайшие два дня, в пределах крайнего срока.',1,40)];
   case 'edit_personal_plan':
   case 'accept_assignment':
   case 'personal_step':return [field('plannedDay','Выберите день работы или введите дату, например «завтра» или «12.12».',1,40)];
