@@ -12,9 +12,10 @@ if(pg&&!process.env.OKB_DATABASE_URL){
 if(process.env.OKB_DATABASE_URL)await migrateOkb();
 const {startWorkDesign}=await import('../server/work-design.js');const stopWorkDesign=startWorkDesign();
 const {startAutomation}=await import('../server/automation.js');const stopAutomation=startAutomation();
-// External integrations intentionally disabled for the local MVP.
+const {attachPartnerSocket}=await import('../server/partner-task-api.js');
 const {startPilot}=await import('../server/telegram-pilot.js');const stopTelegram=startPilot();
 const {startDialogueImports}=await import('../server/dialogue-ingestion.js');const stopDialogueImports=startDialogueImports();
 const host=process.env.HOST||'127.0.0.1';if(!['127.0.0.1','localhost','::1'].includes(host))throw new Error('Demo server must bind to loopback.');
 const port=Number(process.env.PORT||4310);const server=createApp().listen(port,host,()=>console.log(`РУСПЭТ готов: http://${host}:${port}`));
-let stopping=false;async function stop(){if(stopping)return;stopping=true;stopAutomation();stopTelegram();stopWorkDesign();server.close();await stopDialogueImports();await closeOkb();await pool.end();await pg?.stop();process.exit(0);}process.on('SIGINT',stop);process.on('SIGTERM',stop);
+const stopPartnerSocket=attachPartnerSocket(server);
+let stopping=false;async function stop(){if(stopping)return;stopping=true;stopPartnerSocket();stopAutomation();stopTelegram();stopWorkDesign();server.close();await stopDialogueImports();await closeOkb();await pool.end();await pg?.stop();process.exit(0);}process.on('SIGINT',stop);process.on('SIGTERM',stop);

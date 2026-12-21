@@ -94,6 +94,7 @@ import {decideTaskEdit,requestTaskEdit} from './task-edit-permissions.js';
 import {approvalScope,approvalHierarchy,setApprovalHierarchy,setApprovalWatch} from './approval-hierarchy.js';
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
 import {taskWrite} from './task-write.js';
+import {partnerPath,partnerTaskRouter} from './partner-task-api.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
 import {workingUser} from './owner-work-profile.js';
@@ -141,6 +142,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   req.actor=user;
   next();
  });
+ app.use(partnerPath,partnerTaskRouter());
  app.use('/api/integrations/v1/dialogues',dialogueSourceRouter());
  app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'})); app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});

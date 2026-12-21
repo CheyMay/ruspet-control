@@ -302,6 +302,7 @@ async function addCommentCore(user:User,id:string,body:string,approvalId?:string
   await event(db,id,user.id,'comment',approval?'Сообщение в обсуждении согласования':'Добавлен комментарий',{body,approvalId:approvalId||null,commentId});
   const recipients=approval?[approval.requester_id,approval.route[approval.current_step]?.userId]:[task.assignee_id,task.creator_id];
   const key=randomUUID();for(const recipient of new Set(recipients.filter(Boolean)))if(recipient!==user.id)await notify(db,id,recipient,`${user.name} · #${id}${approval?' · обсуждение согласования':''}: ${body}`,`comment:${key}:${recipient}`);
+  return {commentId};
  });
 }
 export async function changeOwnComment(actor:User,taskId:string,commentId:string,revision:number,body:string|null){

@@ -84,14 +84,15 @@ export async function classifyTaskBranch(actor:User,id:string,branchId:string,ve
   return {id};
  });
 }
-export async function createTask(u:User,input:TaskInput&{checklistItemId?:string;clientDealId?:string},recurrenceDay?:string,connection?:Db){
+type PartnerLink={source:string;externalId:string};
+export async function createTask(u:User,input:TaskInput&{checklistItemId?:string;clientDealId?:string},recurrenceDay?:string,connection?:Db,partner?:PartnerLink){
  async function create(db:Db){
   if(input.checklistItemId){
    assert(input.parentId,400,'Для шага выберите исходную задачу.');
    await lockDelegationChain(db,input.parentId);
   }
   const deal=input.clientDealId?await dealForNewTask(u,input.clientDealId,input.companyId,db):null;
-  const created=await insertTask(db,u,deal?{...input,companyId:deal.companyId}:input,undefined,u,deal?.id);
+  const created=await insertTask(db,u,deal?{...input,companyId:deal.companyId}:input,undefined,u,deal?.id,partner);
   if(recurrenceDay){
    const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[created.id])).rows[0];
    await planDailyTask(db,task,recurrenceDay);
@@ -118,7 +119,7 @@ export async function createTaskCopy(actor:User,id:string,requestId:string,input
   return created;
  });
 }
-async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task;part?:string},performer=u,clientDealId?:string){
+async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation'|'copy';task:Task;part?:string},performer=u,clientDealId?:string,partner?:PartnerLink){
  if(input.codeOptions){
   const {frequency,route,size}=input.codeOptions;
   const title=titleWithTaskCode(input.title,formattedTaskCode(frequency,route,size));
@@ -153,9 +154,10 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
   task.result_requirement_override=requirement;
   task.result_required=requirement;
  }
- const message=delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
+ if(partner)await db.query('INSERT INTO partner_tasks(source,external_id,task_id) VALUES($1,$2,$3)',[partner.source,partner.externalId,id]);
+ const message=partner?'Создана задача из системы согласований':delegated?'Создано поручение из задачи #'+delegated.id:copy?'Создана копия задачи #'+copy.id:'Создана локальная задача';
  await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,1)',[id,JSON.stringify(task)]);await refreshTaskFindings(db,task,u);
- await event(db,id,performer.id,'created',message,{after:task,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
+ await event(db,id,performer.id,'created',message,{after:task,partner,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
  if(input.workDay)await saveTaskPlan(u,id,{epoch:task.assignment_epoch??1,revision:0,plannedDay:input.workDay,accept:false},db);
  if(input.fixedTime)await saveFixedTime(u,id,{...input.fixedTime,version:task.version,revision:task.fixed_revision??0},db);
  await notifyTaskAssignment(db,task,performer.id,delegated?'Вам делегировали задачу':'Вам поставили задачу');

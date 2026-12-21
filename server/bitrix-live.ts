@@ -173,7 +173,8 @@ export async function enqueueBitrixOperation(db:Db,eventId:string,taskId:string,
   (l.live_enabled OR c.sync_linked_tasks AND (l.task_id IS NOT NULL OR
    $2='created' AND $1 ~ '^L-[0-9a-f]{8}$' OR EXISTS(SELECT 1 FROM bitrix_operations o
     WHERE o.task_id=$1 AND o.payload->>'kind'='created' AND o.state<>'canceled')))
-  AND ($2<>'created' OR c.sync_linked_tasks AND l.task_id IS NULL AND $1 ~ '^L-[0-9a-f]{8}$')`,[taskId,kind])).rows[0];
+  AND ($2<>'created' OR c.sync_linked_tasks AND l.task_id IS NULL AND $1 ~ '^L-[0-9a-f]{8}$'
+   AND NOT EXISTS(SELECT 1 FROM partner_tasks pt WHERE pt.task_id=$1))`,[taskId,kind])).rows[0];
  if(!linked)return;
  if(content&&!linked.sync_linked_tasks)return;
  const after=data.after as Task|undefined;
