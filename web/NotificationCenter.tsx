@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {notificationTopics,type NotificationPreferences,type NotificationTopic} from '../shared/notification-settings.js';
 import {ArrowUpRight,Bell,CheckCheck} from 'lucide-react';
 import {groupNotifications} from '../shared/notifications.js';
+import {weekendNoticeRelease} from '../shared/notification-time.js';
 import {workdayReports} from '../shared/report-links.js';
 import type {Approval,Notification,Task} from '../shared/types.js';
 import {api} from './api.js';
@@ -19,7 +20,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
  const ownUnread=items.filter(item=>!item.read_at);
  const approvalFilter=filter==='incoming'||filter==='outgoing';
  const requests=approvalFilter?decisions?.[filter]??[]:[];
- const groups=approvalFilter?[]:groupNotifications(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread);
+ const groups=approvalFilter?[]:groupNotifications(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread,true);
  async function mark(rows:Notification[]){
   if(readOnly||busy)return;
   const ids=rows.filter(row=>!row.read_at).map(row=>row.id);
@@ -28,31 +29,9 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
   try{await api('/notifications/read','POST',{ids});await refresh();}
   catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
- return <section className="panel personal-notices">
-  <div className="panel-heading notice-heading">
-   <div><h2>Мои уведомления</h2><p>{ownUnread.length?ownUnread.length+' непрочитанных':'Вы всё прочитали'}</p></div>
-   {!readOnly&&ownUnread.length>0&&<button className="button secondary" disabled={busy} onClick={()=>void mark(ownUnread)}><CheckCheck size={16}/> Прочитать все</button>}
-  </div>
-  {!readOnly&&<details ref={setupPanel} className="notice-setup" open={setup} onToggle={event=>setSetup(event.currentTarget.open)}>
-   <summary>Push и звук</summary>
-   {setup&&<><DeviceNotifications install userId={userId}/><NotificationSound userId={userId}/></>}
-  </details>}
-  <div className="tabs notice-filters" role="group" aria-label="Фильтр уведомлений">
-   {(['new','important','all',...(decisions?['incoming','outgoing'] as const:[])] as const).map(key=><button key={key} className={filter===key?'selected':''}
-    onClick={()=>setFilter(key)} aria-pressed={filter===key}>{{new:'Новые',important:'Важные',all:'Все',incoming:'От меня ждут',outgoing:'Я жду'}[key]}</button>)}
-  </div>
-  {error&&<p className="alert error" role="alert">{error}</p>}
-  {approvalFilter&&requests.map(request=>{
-   const task=decisions?.tasks.find(task=>task.id===request.task_id);
-   return task&&<article className="notice-group" key={request.id}><Bell size={17}/><div>
-    <p>{request.type==='deadline'?'Перенос крайнего срока':request.cancel_task?'Отмена задачи':'Приёмка задачи'}</p>
-    <button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title} <ArrowUpRight size={14}/></button>
-   </div></article>;
-  })}
-  {!groups.length&&!requests.length&&<p className="personal-empty">{filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
-  {groups.map(rows=>{
+ function renderGroup(rows:Notification[],key=rows[0].task_id??rows[0].id){
    const latest=rows[0];
-   return <article className="notice-group" data-unread={rows.some(row=>!row.read_at)} key={latest.task_id||latest.id}>
+   return <article className="notice-group" data-unread={rows.some(row=>!row.read_at)} key={key}>
     <span className="notice-icon"><Bell size={17} aria-hidden="true"/></span>
     <div>
      <small>{moscowTime.format(new Date(latest.created_at))} МСК</small>
@@ -82,6 +61,37 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
      </div>
     </div>
    </article>;
+ }
+ return <section className="panel personal-notices">
+  <div className="panel-heading notice-heading">
+   <div><h2>Мои уведомления</h2><p>{ownUnread.length?ownUnread.length+' непрочитанных':'Вы всё прочитали'}</p></div>
+   {!readOnly&&ownUnread.length>0&&<button className="button secondary" disabled={busy} onClick={()=>void mark(ownUnread)}><CheckCheck size={16}/> Прочитать все</button>}
+  </div>
+  {!readOnly&&<details ref={setupPanel} className="notice-setup" open={setup} onToggle={event=>setSetup(event.currentTarget.open)}>
+   <summary>Push и звук</summary>
+   {setup&&<><DeviceNotifications install userId={userId}/><NotificationSound userId={userId}/></>}
+  </details>}
+  <div className="tabs notice-filters" role="group" aria-label="Фильтр уведомлений">
+   {(['new','important','all',...(decisions?['incoming','outgoing'] as const:[])] as const).map(key=><button key={key} className={filter===key?'selected':''}
+    onClick={()=>setFilter(key)} aria-pressed={filter===key}>{{new:'Новые',important:'Важные',all:'Все',incoming:'От меня ждут',outgoing:'Я жду'}[key]}</button>)}
+  </div>
+  {error&&<p className="alert error" role="alert">{error}</p>}
+  {approvalFilter&&requests.map(request=>{
+   const task=decisions?.tasks.find(task=>task.id===request.task_id);
+   return task&&<article className="notice-group" key={request.id}><Bell size={17}/><div>
+    <p>{request.type==='deadline'?'Перенос крайнего срока':request.cancel_task?'Отмена задачи':'Приёмка задачи'}</p>
+    <button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title} <ArrowUpRight size={14}/></button>
+   </div></article>;
+  })}
+  {!groups.length&&!requests.length&&<p className="personal-empty">{filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
+  {groups.map(rows=>{
+   const weekend=weekendNoticeRelease(rows[0].created_at);
+   if(!weekend)return renderGroup(rows);
+   return <details className="notice-weekend" key={weekend}>
+    <summary>Уведомления за выходные · {rows.length}</summary>
+    {rows.map(row=>renderGroup([row],row.id))}
+    {!readOnly&&rows.some(row=>!row.read_at)&&<button className="text-button notice-weekend-read" disabled={busy} onClick={()=>void mark(rows)}>Прочитать сводку</button>}
+   </details>;
   })}
  </section>;
 }
@@ -92,13 +102,17 @@ export function ImportantNotices({items,open}:{items:Notification[];open:(id:str
  const url='/?view=notifications&filter=important';
  return <section className="panel personal-notices" aria-label="Важные уведомления">
   <div className="panel-heading notice-heading"><h2>Важные уведомления · {unread.length}</h2><a className="text-button" href={url}>Открыть все важные</a></div>
-  {unread.slice(0,4).map(item=><article className="notice-group" key={item.id} data-unread="true">
+  {groupNotifications(unread,true).slice(0,4).map(rows=>{
+   const item=rows[0],weekend=weekendNoticeRelease(item.created_at);
+   return <article className="notice-group" key={item.id} data-unread="true">
    <span className="notice-icon"><Bell size={17} aria-hidden="true"/></span>
+   {weekend?<div><p>За выходные · {rows.length}</p><a className="text-button" href={url}>Открыть сводку</a></div>:
    <div><small>{moscowTime.format(new Date(item.created_at))} МСК</small><p><TaskReferences text={item.body}/></p>
     {item.task_id?<button type="button" className="text-button" onClick={()=>open(item.task_id!)}>Открыть задачу <ArrowUpRight size={14}/></button>:
      <a className="text-button" href={url}>Открыть уведомление</a>}
-   </div>
-  </article>)}
+   </div>}
+  </article>;
+  })}
  </section>;
 }
 
@@ -118,7 +132,7 @@ export function NotificationSettings({userId}:{userId:string}){
  }
  return <section className="panel automation-settings"><h2>Мои уведомления</h2>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  <p className="muted">Выберите события для Telegram и push. Внутри РУСПЭТ уведомления остаются в ленте.</p>
+  <p className="muted">Выберите события для Telegram и push. Уведомления за субботу и воскресенье приходят одной сводкой в понедельник с 09:00 МСК.</p>
   {preferences&&<div className="notification-channels">
    {([{label:'Telegram',master:'telegramDigest',topics:'telegramTopics'},{label:'Push на устройствах',master:'pushEnabled',topics:'pushTopics'}] as const).map(channel=><fieldset key={channel.master}>
     <legend>{channel.label}</legend>

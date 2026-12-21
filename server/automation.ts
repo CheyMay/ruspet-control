@@ -52,8 +52,7 @@ export async function tick(now=new Date()){
    }
   });
   if(weekday===1&&hhmm>=cfg.morning)jobs.push({key:`weekly-deadline-watch:${day}`,run:async()=>{await sendMondayTaskReview(now);return [];}});
-  if(hhmm>=cfg.morning&&hhmm<cfg.evening)jobs.push({key:'work-plan:morning:'+day,run:async()=>{await notifyWorkPlans(now,'morning');return [];}});
-  if(!workday&&hhmm>=cfg.evening)jobs.push({key:'work-plan:evening:'+day,run:async()=>{await notifyWorkPlans(now,'evening');return [];}});
+  if(workday&&hhmm>=cfg.morning&&hhmm<cfg.evening)jobs.push({key:'work-plan:morning:'+day,run:async()=>{await notifyWorkPlans(now,'morning');return [];}});
   if(workday&&hhmm>=cfg.morning)jobs.push({key:`reports-v5:morning:${day}`,run:()=>batch(['snapshot'],'scheduled-morning')});
   if(workday&&hhmm>=cfg.morning&&hhmm<'12:00')jobs.push({key:`management:morning:${day}`,run:async()=>{
    const ids=await batch(['snapshot'],'scheduled-morning');

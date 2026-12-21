@@ -163,8 +163,10 @@ test('21:00 Moscow claims one owner prompt, and a late reply goes to the origina
  assert.match((await time.ownerTimeReply(owner,answer))!,/уже обработан/);
  const updated=await (await http('/api/time/month?month=2024-03',ownerCookie)).json();
  assert.equal(updated.days[0].minutes,480);
+ for(const day of ['02','03'])await time.sendOwnerTimePrompt(new Date('2024-03-'+day+'T18:00:00Z'),send);
+ assert.equal(sent.length,1);
  assert.equal((await http('/api/time/reminders',ownerCookie,'PUT',{enabled:false})).status,200);
- await time.sendOwnerTimePrompt(new Date('2024-03-02T18:00:00Z'),send);
+ await time.sendOwnerTimePrompt(new Date('2024-03-04T18:00:00Z'),send);
  assert.equal(sent.length,1);
 });
 

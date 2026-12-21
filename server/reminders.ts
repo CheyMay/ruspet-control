@@ -11,6 +11,7 @@ import {validPlanAlert} from './personal-calendar.js';
 import {controlsTask,staffWorkIds} from './staff-rollout.js';
 import {hasPendingTaskApproval,pendingTaskWorkIds} from './pending-task-work.js';
 import {businessDay,taskQueue,elapsedToday} from '../shared/queues.js';
+import {weekendNoticeSql} from '../shared/notification-time.js';
 import type {User,Task} from '../shared/types.js';
 
 export const reminderInput=z.object({
@@ -127,6 +128,7 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
   WHERE recipient_id=$1 AND acknowledged_at IS NULL
   AND (a.kind NOT IN ('morning','noon') OR scope.ids IS NULL OR a.recipient_id=ANY(scope.ids))
   AND canceled_at IS NULL AND due_at<=$2 AND expires_at>$2 AND (task_id IS NULL OR task_id=ANY($3))
+  AND NOT (${weekendNoticeSql('a.due_at')})
   AND (report_id IS NULL OR EXISTS(SELECT 1 FROM reports r WHERE r.id=a.report_id AND r.scope=ANY($4)))
   AND (a.kind NOT IN ('morning','noon') OR NOT EXISTS(
    SELECT 1 FROM reports r CROSS JOIN LATERAL jsonb_array_elements(r.rows) x(task)

@@ -11,6 +11,8 @@ import {approvalNoticeKind,generatePushInvitations,noticeDeliveryTopic,topicOn} 
 import {hasPendingTaskAcceptance,visibleDeadlineNotice} from './pending-task-work.js';
 import type {ManagementNotice,User} from '../shared/types.js';
 import {accountUserId} from '../shared/work-user.js';
+import {isMoscowWeekend,weekendNoticeSql,weekendNoticeWindow} from '../shared/notification-time.js';
+import {collectWeekendReminders,weekendDigestId,weekendDigestKey,weekendDigestRows} from './weekend-digest.js';
 
 function pushHost(value:string){
  try{
@@ -94,11 +96,13 @@ const readyAcceptancePush=`(o.task_notice->>'acceptanceOnly' IS DISTINCT FROM 't
  WHERE (o.task_notice->'assignmentIds') ? a.id::text AND a.withdrawn_at IS NULL AND ${hasPendingTaskAcceptance}
 ))`;
 
-type PushRow={body:string;acceptance:boolean;approval:boolean;id:string;endpoint:string;p256dh:string;auth:string;staff_review:boolean;personal_plan:boolean;
+type PushRow={body:string;weekend?:boolean;acceptance:boolean;approval:boolean;id:string;endpoint:string;p256dh:string;auth:string;staff_review:boolean;personal_plan:boolean;
  fixed_plan:boolean;management_notice:ManagementNotice|null;task_notice:{hasDeadlines:boolean;hasAssignments:boolean}|null};
 export async function deliverWebPush(now=new Date()){
+ if(isMoscowWeekend(now))return;
  const config=vapidKeys();
  if(!config)return;
+ const weekend=weekendNoticeWindow(now);
  const rows=(await pool.query<PushRow>(`SELECT o.id,o.body,s.endpoint,s.p256dh,s.auth,CASE WHEN o.task_notice IS NOT NULL THEN jsonb_build_object(
    'hasAssignments',COALESCE((o.task_notice->>'hasAssignments')::boolean,false) AND ${topicOn('push','assignments')},
    'hasDeadlines',COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')}) END task_notice,
@@ -118,6 +122,7 @@ export async function deliverWebPush(now=new Date()){
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
    AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}
+   AND NOT (${weekendNoticeSql('o.created_at')})
    AND o.created_at BETWEEN $1::timestamptz-interval '10 minutes' AND $1
    AND (o.dedupe_key NOT LIKE 'staff-review:%' OR EXISTS(SELECT 1 FROM telegram_registrations r
     WHERE r.id::text=split_part(o.dedupe_key,':',2) AND r.state='review' AND r.expires_at>$1))
@@ -125,22 +130,25 @@ export async function deliverWebPush(now=new Date()){
    AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=s.user_id)
     OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=s.user_id AND a.enabled))
   ORDER BY o.created_at LIMIT 20`,[now.toISOString()])).rows;
+ if(weekend)rows.unshift(...await weekendPushRows(weekend,now));
  for(const row of rows){
   if(!pushHost(row.endpoint))continue;
   const claim=await pool.query(`INSERT INTO web_push_deliveries(notification_id,endpoint,state)
-   SELECT $1,endpoint,'sending' FROM web_push_subscriptions WHERE endpoint=$2 AND p256dh=$3 AND auth=$4
-    AND user_id=(SELECT o.recipient_id FROM outbox o WHERE o.id=$1 AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleDeadlineNotice} AND ${readyAcceptancePush})
+   SELECT $1,s.endpoint,'sending' FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
+   LEFT JOIN notification_preferences p ON p.user_id=s.user_id
+   WHERE s.endpoint=$2 AND s.p256dh=$3 AND s.auth=$4 AND COALESCE(p.push_enabled,true)
+    AND s.user_id=(SELECT o.recipient_id FROM outbox o WHERE o.id=$1 AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleDeadlineNotice} AND ${readyAcceptancePush})
    ON CONFLICT DO NOTHING`,[row.id,row.endpoint,row.p256dh,row.auth]);
   if(!claim.rowCount)continue;
   try{
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
-   const body=row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
+   const body=row.weekend?row.body:row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
     row.fixed_plan?row.body.slice(0,200):row.personal_plan?'На сегодня запланирована задача.':
     (row.management_notice?.kind==='work-plan'||row.management_notice?.kind==='workday'&&row.management_notice.workPlanDay)?row.body.slice(0,220):row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
     row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':
     hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
    await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},
-    JSON.stringify({body,tag:row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.fixed_plan?'ruspet-fixed-time':
+    JSON.stringify({body,tag:row.weekend?'ruspet-weekend':row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.fixed_plan?'ruspet-fixed-time':
      row.personal_plan?'ruspet-personal-plan':row.management_notice?.kind==='plan-review'?'ruspet-plan-review':
      row.management_notice?'ruspet-management':row.staff_review?'ruspet-staff-review':hasAssignments?'ruspet-assignments':'ruspet-deadlines'}),
     {vapidDetails:config,TTL:600,urgency:row.fixed_plan?'high':'normal',timeout:6000});
@@ -153,12 +161,48 @@ export async function deliverWebPush(now=new Date()){
  }
 }
 
+async function weekendPushRows(window:NonNullable<ReturnType<typeof weekendNoticeWindow>>,now:Date):Promise<PushRow[]>{
+ const devices=(await pool.query<{endpoint:string;p256dh:string;auth:string;created_at:string;recipient:User}>(`SELECT
+  s.endpoint,s.p256dh,s.auth,s.created_at::text,row_to_json(u) AS recipient
+  FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
+  JOIN users u ON u.id=s.user_id JOIN ruspet_active_staff staff ON staff.id=u.id
+  LEFT JOIN notification_preferences p ON p.user_id=u.id
+  WHERE COALESCE(p.push_enabled,true) AND s.created_at<$2 AND EXISTS(
+   SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.created_at>=greatest($1::timestamptz,s.created_at) AND o.created_at<$2
+    AND o.withdrawn_at IS NULL AND o.read_at IS NULL)
+   AND NOT EXISTS(SELECT 1 FROM outbox o JOIN web_push_deliveries d ON d.notification_id=o.id
+    WHERE o.dedupe_key=$3||u.id AND d.endpoint=s.endpoint)
+   AND (NOT EXISTS(SELECT 1 FROM login_accounts l WHERE l.user_id=u.id)
+    OR EXISTS(SELECT 1 FROM login_accounts l WHERE l.user_id=u.id AND l.enabled))
+  ORDER BY u.id,s.endpoint`,[window.start,window.end,weekendDigestKey('',window)])).rows;
+ const result:PushRow[]=[];
+ for(const {recipient,created_at,endpoint,p256dh,auth} of devices){
+  if(!pushHost(endpoint))continue;
+  const entries=await weekendDigestRows(pool,recipient,window,'push',{since:created_at,updates:true,assignments:true,workday:true,endpoint});
+  if(!entries.length)continue;
+  const id=await weekendDigestId(pool,recipient.id,window,now);
+  result.push({id,endpoint,p256dh,auth,body:'Новых уведомлений за выходные · '+entries.length,weekend:true,
+   acceptance:false,approval:false,staff_review:false,personal_plan:false,fixed_plan:false,management_notice:null,task_notice:null});
+  if(result.length>=20)break;
+ }
+ return result;
+}
+
 export function startWebTaskNotices(){
  let running=false;
  const run=async()=>{
   if(running)return;
   running=true;
-  try{const now=new Date();await refreshFixedTaskAlerts(now);await generateWebPlanNotices(now);await generateWebTaskNotices(now);if(vapidKeys())await generatePushInvitations(now);await deliverWebPush(now);}
+  try{
+   const now=new Date(),weekend=weekendNoticeWindow(now);
+   await refreshFixedTaskAlerts(now);
+   await generateWebPlanNotices(now);
+   if(weekend)await collectWeekendReminders(weekend);
+   if(isMoscowWeekend(now))return;
+   await generateWebTaskNotices(now);
+   if(vapidKeys())await generatePushInvitations(now);
+   await deliverWebPush(now);
+  }
   catch{console.error('Web task notifications tick failed');}
   finally{running=false;}
  };

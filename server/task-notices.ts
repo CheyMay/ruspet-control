@@ -1,3 +1,4 @@
+import {isMoscowWeekend,weekendNoticeSql} from '../shared/notification-time.js';
 import {randomUUID} from 'node:crypto';
 import {pool,transaction,type Db} from './db.js';
 import {canSee} from './domain.js';
@@ -75,7 +76,7 @@ async function planNotice(db:Db,user:User,now:Date,previous:NoticeRecord[],chann
   const rows=delivery.assignments?(await db.query<Assignment>(`SELECT o.id,o.task_id,o.created_at FROM outbox o
    WHERE o.task_assignment AND o.recipient_id=$1 AND o.task_id=ANY($2) AND o.withdrawn_at IS NULL
     AND o.created_at<=$4 AND (o.task_id=ANY($5::text[]) OR o.read_at IS NULL AND o.created_at>=greatest($3::timestamptz,$4::timestamptz-interval '2 days'))
-    AND ${latestTaskAssignment} AND NOT EXISTS(${alreadyDelivered})
+    AND NOT (${weekendNoticeSql('o.created_at')}) AND ${latestTaskAssignment} AND NOT EXISTS(${alreadyDelivered})
    ORDER BY o.created_at,o.id`,[user.id,[...byId.keys()],delivery.since,stamp,acceptanceIds])).rows:[];
   const pendingIds=new Set(acceptanceIds);
   const matured=readyAssignments(rows,now);
@@ -88,6 +89,7 @@ async function planNotice(db:Db,user:User,now:Date,previous:NoticeRecord[],chann
 }
 
 export async function claimTelegramTaskNotice(user:User,chatId:string,now:Date):Promise<(TaskNotice&{id:string})|null>{
+ if(isMoscowWeekend(now))return null;
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['telegram-task-notice:'+user.id]);
   const settings=(await db.query<Delivery>(`SELECT greatest(b.paired_at,s.task_delivery_enabled_at) AS since,
@@ -169,6 +171,7 @@ export async function taskNoticeScreen(user:User,ch:string,notice:TaskNotice,now
 }
 
 export async function generateWebTaskNotices(now=new Date()){
+ if(isMoscowWeekend(now))return;
  const users=(await pool.query<User>(`SELECT u.* FROM users u
   WHERE EXISTS(SELECT 1 FROM tasks t WHERE t.assignee_id=u.id AND t.status='active')
    AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)

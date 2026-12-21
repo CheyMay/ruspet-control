@@ -1,11 +1,12 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {businessDay} from '../shared/queues.js';
+import {isMoscowWeekend,releasedNoticeSql,weekendNoticeSql} from '../shared/notification-time.js';
 import {notificationTopics,type NotificationPreferences} from '../shared/notification-settings.js';
 import {pool,transaction,type Db} from './db.js';
 import {event,visibleTasks} from './service.js';
 import {visiblePlanNotice} from './personal-calendar.js';
-import {visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice} from './pending-task-work.js';
+import {hasPendingTaskAcceptance,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleWeekendAssignmentNotice} from './pending-task-work.js';
 import {assert,canSee} from './domain.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
 import type {Notification,Task,User} from '../shared/types.js';
@@ -17,6 +18,7 @@ export const needsPush=(userId:string)=>`NOT EXISTS(
  WHERE s.user_id=${userId} AND COALESCE(n.push_enabled,true))`;
 
 export async function generatePushInvitations(now:Date){
+ if(isMoscowWeekend(now))return;
  const day=businessDay(now);
  await pool.query(`UPDATE outbox o SET withdrawn_at=$1 WHERE o.withdrawn_at IS NULL
   AND o.dedupe_key LIKE 'enable-push:%' AND (o.dedupe_key NOT LIKE $2 OR NOT (${needsPush('o.recipient_id')}))`,
@@ -58,20 +60,23 @@ export async function personalNotifications(user:User,unread=false,db:Db=pool){
  const tasks=(await visibleTasks(user,db)).map(task=>task.id);
  return taskNotifications(user.id,tasks,db,{unread});
 }
-export async function taskNotifications(userId:string,tasks:string[],db:Db,{unread=false,includePersonal=true}={}){
+export async function taskNotifications(userId:string,tasks:string[],db:Db,{unread=false,includePersonal=true,now=new Date()}={}){
  return (await db.query<Notification>(`SELECT o.id,o.task_id,o.recipient_id,
    CASE WHEN t.local_number IS NOT NULL THEN replace(o.body,'#'||o.task_id,'#'||number.display)
     WHEN o.task_assignment THEN replace(o.body,'#'||o.task_id||' ·','#'||number.display||' ·') ELSE o.body END AS body,
-   o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,o.task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
+   o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,
+   (o.task_assignment AND ${hasPendingTaskAcceptance}) AS task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
    o.dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
    number.display AS task_number
   FROM outbox o LEFT JOIN tasks t ON t.id=o.task_id LEFT JOIN bitrix_task_links l ON l.task_id=o.task_id
   CROSS JOIN LATERAL (SELECT coalesce(l.external_id::text,'R'||t.local_number,o.task_id) AS display) number
-  WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visibleAssignmentNotice} AND ${visiblePlanNotice}
+  WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visiblePlanNotice}
+   AND (${visibleAssignmentNotice} OR ${weekendNoticeSql('o.created_at')} AND o.task_assignment AND ${visibleWeekendAssignmentNotice})
    AND ${visibleControlNotice} AND ${visibleDeadlineNotice}
+   AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
    AND (o.task_id IS NULL OR o.task_id=ANY($2)) AND (NOT $3 OR o.read_at IS NULL)
    AND ($4 OR o.personal_plan_alert_id IS NULL)
-  ORDER BY o.created_at DESC,o.id DESC LIMIT 150`,[userId,tasks,unread,includePersonal])).rows;
+  ORDER BY o.created_at DESC,o.id DESC LIMIT 150`,[userId,tasks,unread,includePersonal,now.toISOString()])).rows;
 }
 
 export async function readNotifications(user:User,ids:string[]){

@@ -62,6 +62,7 @@ import {PlanningQueue} from './PlanningQueue.js';
 import {ImportantNotices,NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {syncDeviceNotifications} from './DeviceNotifications.js';
 import {playNotificationSound,unlockNotificationSound} from './NotificationSound.js';
+import {isMoscowWeekend,weekendNoticeRelease} from '../shared/notification-time.js';
 import {SettingsSections} from './SettingsSections.js';
 import {canOpenFullWorkspacePage as canOpenWorkspacePage,type WorkspacePage as Page} from '../shared/workspace-access.js';
 import {TaskReminders} from './TaskReminders.js';
@@ -392,9 +393,12 @@ export function App(){
   if(!data||viewingEmployee)return;
   const previous=lastNoticeCheck.current;
   lastNoticeCheck.current={userId:data.user.id,at:data.serverTime};
-  const notices=data.notifications.filter(notice=>!notice.read_at&&notice.created_at>(previous?.at??data.serverTime));
+  if(isMoscowWeekend(new Date(data.serverTime)))return;
+  const notices=data.notifications.filter(notice=>!notice.read_at&&
+   (weekendNoticeRelease(notice.created_at)??notice.created_at)>(previous?.at??data.serverTime));
   if(previous?.userId===data.user.id&&notices.length){
-   showToast(notices.some(notice=>!notice.push_invitation)?'Новые рабочие уведомления':'Разрешите push в разделе «Уведомления»');
+   showToast(notices.every(notice=>weekendNoticeRelease(notice.created_at))?'Новые уведомления за выходные':
+    notices.some(notice=>!notice.push_invitation)?'Новые рабочие уведомления':'Разрешите push в разделе «Уведомления»');
    if(notices.some(notice=>!notice.push_invitation))void playNotificationSound(data.user.id);
   }
  },[data]);

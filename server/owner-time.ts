@@ -1,3 +1,4 @@
+import {isMoscowWeekend} from '../shared/notification-time.js';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {Router} from 'express';
@@ -110,6 +111,7 @@ export function ownerTimeRouter(){
 }
 
 export async function sendOwnerTimePrompt(now:Date,send:(chat:string,text:string)=>Promise<number>){
+ if(isMoscowWeekend(now))return;
  const [date,time]=moscowTime(now);
  if(time<'21:00')return;
  const prompt=(await pool.query<{user_id:string;binding_id:number;chat_id:string}>(`

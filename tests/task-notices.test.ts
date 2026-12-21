@@ -732,7 +732,7 @@ test('Telegram plans new assignments and can submit expired work directly from a
  await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',[manager.id,manager.name,manager.role,manager.branch_id,manager.position]);
  await login(manager);
  const assigned=await makeTask('Новая задача для приёма из Telegram',at('2035-03-20','16:00'),manager);
- const old=at('2035-03-10','10:00'),paired=at('2035-03-13','10:00');
+ const old=at('2035-03-09','10:00'),paired=at('2035-03-13','10:00');
  await assignmentTime(assigned,old);
  const current=await api(manager,'/notifications');
  const message=current.body.find((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment);
@@ -907,8 +907,9 @@ test('push invitations are daily, target active accounts without push and stop a
   await db.pool.query("DELETE FROM outbox WHERE dedupe_key LIKE 'enable-push:%'");
   await db.pool.query("DELETE FROM login_accounts WHERE username IN ('fixture-push-active','fixture-push-disabled')");
  });
- const day='2035-03-25',next='2035-03-26';
+ const day='2035-03-22',next='2035-03-23';
  const rows=async()=> (await api(worker,'/notifications')).body.filter((item:{push_invitation?:boolean})=>item.push_invitation);
+ await generatePushInvitations(at('2035-03-24','10:00'));assert.equal((await rows()).length,0);
  await generatePushInvitations(at(day,'09:59'));assert.equal((await rows()).length,0);
  await Promise.all([generatePushInvitations(at(day,'10:00')),generatePushInvitations(at(day,'10:00'))]);
  const first=(await rows())[0];assert(first);assert.equal((await rows()).length,1);
@@ -1017,4 +1018,78 @@ test('local deadlines over three months need a reason and the six month cap appl
   'Длительный цикл внешней экспертизы');
  assert.equal(deadlinePolicy('2027-02-28T12:00:00+03:00',at('2026-11-30','12:00')),'normal');
  assert.equal(deadlinePolicy('2027-05-31T12:00:00+03:00',at('2026-11-30','12:00')),'excessive');
+});
+
+test('weekend events appear together on Monday at 09:00 MSK and deliver once per channel',async()=>{
+ const telegram=await import('../server/telegram-pilot.js'),{taskNotifications}=await import('../server/notifications.js');
+ const {collectWeekendReminders}=await import('../server/weekend-digest.js');
+ const {weekendNoticeWindow}=await import('../shared/notification-time.js');
+ const {groupNotifications}=await import('../shared/notifications.js');
+ const recipient={...other,id:'fixture-weekend'},weekendChat='733993499';
+ await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',
+  [recipient.id,recipient.name,recipient.role,recipient.branch_id,recipient.position]);
+ await login(recipient);
+ const friday=at('2035-01-05','12:00'),saturday=at('2035-01-06','00:01'),sunday=at('2035-01-07','23:59');
+ const early=at('2035-01-08','08:59'),monday=at('2035-01-08','09:00');
+ await db.pool.query('INSERT INTO telegram_binding(chat_id,user_id,paired_at) VALUES($1,$2,$3)',[weekendChat,recipient.id,friday]);
+ await db.pool.query('UPDATE telegram_settings SET enabled=true,delivery=false,task_delivery=true,deadline_delivery=false');
+ await db.pool.query("INSERT INTO notification_preferences(user_id,push_topics,telegram_topics) VALUES($1,'{\"changes\": false}','{\"changes\": false}')",[recipient.id]);
+ const endpoint='https://fcm.googleapis.com/fcm/send/fixture-weekend';
+ assert.equal((await api(recipient,'/notifications/push','POST',{endpoint,keys:{p256dh:keys.publicKey,auth:randomBytes(16).toString('base64url')}})).status,200);
+ await db.pool.query('UPDATE web_push_subscriptions SET created_at=$2 WHERE endpoint=$1',[endpoint,friday]);
+ const task=await makeTask('Назначение за субботу',null,recipient);
+ await assignmentTime(task,saturday);
+ const changes=[
+  {body:'Принять решение за воскресенье',key:'approval:weekend',at:sunday,withdrawn:null},
+  {body:'Исключённая тема',key:'task-fields:weekend',at:sunday,withdrawn:null},
+  {body:'Отозванный запрос',key:'approval:weekend-withdrawn',at:sunday,withdrawn:sunday},
+ ];
+ for(const row of changes)await db.pool.query('INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at,withdrawn_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+  [randomUUID(),task,recipient.id,row.body,row.key,row.at,row.withdrawn]);
+ const reminder=randomUUID();
+ await db.pool.query("INSERT INTO task_alerts(id,dedupe_key,recipient_id,task_id,kind,body,due_at,expires_at) VALUES($1,$2,$3,$4,'task',$5,$6,$7)",
+  [reminder,'task-once:weekend',recipient.id,task,'Личное напоминание\nПроверить задачу',sunday,at('2035-01-08','00:00')]);
+ const remoteTask=await makeTask('Чужая задача',null,other);
+ await db.pool.query("INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at) VALUES($1,$2,$3,'Чужое событие','approval:weekend-private',$4)",
+  [randomUUID(),remoteTask,recipient.id,sunday]);
+ const webInbox=(now:Date)=>taskNotifications(recipient.id,[task],db.pool,{now});
+ const send=webpush.sendNotification,originalFetch=globalThis.fetch,token=process.env.TELEGRAM_BOT_TOKEN,proxy=process.env.TELEGRAM_PROXY_URL;
+ const pushed:{tag:string;body:string}[]=[],messages:string[]=[];
+ process.env.TELEGRAM_BOT_TOKEN='fixture-weekend';delete process.env.TELEGRAM_PROXY_URL;
+ globalThis.fetch=async(input,...args)=>{
+  if(!String(input).startsWith('https://api.telegram.org/'))return originalFetch(input,...args);
+  const payload=JSON.parse(String(args[0]?.body));
+  if(payload.chat_id===weekendChat)messages.push(payload.text);
+  return Response.json({ok:true,result:{message_id:806}});
+ };
+ webpush.sendNotification=async(subscription,payload)=>{
+  if(subscription.endpoint===endpoint)pushed.push(JSON.parse(String(payload)));
+  return {statusCode:201,body:'',headers:{}};
+ };
+ try{
+  for(const stamp of [saturday,sunday,early]){
+   assert.deepEqual(await webInbox(stamp),[]);
+   await notices.generateWebTaskNotices(stamp);
+   await telegram.deliver(stamp);
+   await push.deliverWebPush(stamp);
+  }
+  assert.equal(messages.length,0);assert.equal(pushed.length,0);
+  await collectWeekendReminders(weekendNoticeWindow(monday)!);
+  await telegram.deliver(monday);
+  await Promise.all([push.deliverWebPush(monday),push.deliverWebPush(monday)]);
+  const inbox=await webInbox(monday);
+  assert.deepEqual(groupNotifications(inbox,true).map(rows=>rows.length),[4]);
+  assert.equal(messages.length,1);
+  for(const snippet of ['уведомления за выходные (3)','Принять решение','Проверить задачу','Назначение за субботу'])assert(messages[0].includes(snippet),messages[0]);
+  assert(!messages[0].includes('Чужое событие'));
+  assert.deepEqual(pushed,[{tag:'ruspet-weekend',body:'Новых уведомлений за выходные · 3'}]);
+  await notices.generateWebTaskNotices(at('2035-01-08','10:00'));
+  await telegram.deliver(at('2035-01-08','10:00'));
+  await push.deliverWebPush(at('2035-01-08','10:00'));
+  assert.equal(messages.length,1);assert.equal(pushed.length,1);
+ }finally{
+  webpush.sendNotification=send;globalThis.fetch=originalFetch;
+  if(token===undefined)delete process.env.TELEGRAM_BOT_TOKEN;else process.env.TELEGRAM_BOT_TOKEN=token;
+  if(proxy!==undefined)process.env.TELEGRAM_PROXY_URL=proxy;
+ }
 });

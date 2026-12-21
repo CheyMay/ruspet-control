@@ -1,6 +1,7 @@
 import {ArrowUpRight,Bell,CalendarDays,Check,Clock3,Flame,Trophy,X} from 'lucide-react';
 import {useEffect,useId,useRef,useState,type CSSProperties} from 'react';
 import {petAchievements,petDailyGoals,type OwnerPetProgress,type PetAchievement} from '../shared/owner-pet.js';
+import {isMoscowWeekend,weekendNoticeRelease,weekendNoticeWindow} from '../shared/notification-time.js';
 import type {Notification} from '../shared/types.js';
 import type {WorkTask} from '../shared/work-queue.js';
 import bottle from './assets/pet-bottle.png';
@@ -30,7 +31,7 @@ type Props={
 const achievementKeys=Object.keys(petAchievements) as PetAchievement[];
 const badgeDate=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'medium'});
 const clock=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
-const visibleNotice=(item:Notification)=>!item.read_at&&!item.push_invitation&&Date.now()-Date.parse(item.created_at)<=86400000;
+const visibleNotice=(item:Notification)=>!item.read_at&&!item.push_invitation&&!weekendNoticeRelease(item.created_at)&&Date.now()-Date.parse(item.created_at)<=86400000;
 const lateId=({task}:WorkTask)=>task.id+':'+task.deadline;
 const brief=(text:string)=>text.trim().replace(/\s+/gu,' ').replace(/^(.{165})[^]*$/u,'$1…');
 const priority:Record<Reaction['mood'],number>={important:0,missed:1,reminder:2,overdue:3,goal:4,achievement:5,notice:6,progress:7};
@@ -57,6 +58,15 @@ function noticeReaction(notice:Notification):Reaction{
     return {id:notice.id,mood:'important',text:brief(notice.body),destination:'plan',actionLabel:'Проверить план'};
   return {id:notice.id,mood:notice.important?'important':'notice',text:brief(notice.body),
     taskId:notice.task_id??undefined,destination:'notifications'};
+}
+
+function weekendReaction(notices:Notification[],now=new Date()):Reaction|undefined{
+  const weekend=weekendNoticeWindow(now);
+  if(!weekend)return;
+  const unread=notices.filter(item=>!item.read_at&&item.created_at>=weekend.start&&item.created_at<weekend.end);
+  if(!unread.length)return;
+  return {id:'weekend:'+weekend.day,mood:unread.some(item=>item.important)?'important':'notice',
+    text:'Уведомления за выходные · '+unread.length,destination:'notifications'};
 }
 
 function overdueReaction(open:WorkTask[],day:string):Reaction{
@@ -94,11 +104,12 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
     id:reminder.id,text:brief(reminder.text),mood:'reminder',taskId:reminder.taskId,destination:reminder.to,
     actionLabel:reminder.kind==='clock'?'Записать часы':undefined,
   }));
-  const current=reactions[0];
+  const current=isMoscowWeekend(new Date())?undefined:reactions[0];
   const live=useRef({late,next,notices,upcomingReminders,day:progress.day,obstructed,current});
   live.current={late,next,notices,upcomingReminders,day:progress.day,obstructed,current};
 
   function queue(events:Reaction[]){
+    if(isMoscowWeekend(new Date()))return;
     const seen=recent.current.seen;
     const fresh=events.filter(event=>{
       if(seen.has(event.id)||!event.text)return false;
@@ -123,10 +134,12 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
       const latest=live.current;
       if(document.visibilityState!=='visible'||latest.obstructed||latest.current)return;
       setRest(Date.now());
-      if(Date.now()-lastActivity.current<300000||nudged.current)return;
+      if(isMoscowWeekend(new Date())||Date.now()-lastActivity.current<300000||nudged.current)return;
       const important=latest.notices.find(item=>item.important&&visibleNotice(item));
       const pending=latest.upcomingReminders.find(item=>!recent.current.seen.has(item.id));
-      const reminder=important&&!recent.current.seen.has(important.id)?noticeReaction(important):pending;
+      const digest=weekendReaction(latest.notices);
+      const reminder=digest&&!recent.current.seen.has(digest.id)?digest:
+        important&&!recent.current.seen.has(important.id)?noticeReaction(important):pending;
       if(reminder)queue([reminder]);
       else if(latest.late.length)queue([{...overdueReaction(latest.late,latest.day),id:'idle-overdue:'+latest.day+':'+latest.late[0].task.id}]);
       else if(latest.next)queue([{id:'idle-plan:'+latest.day+':'+latest.next.id,mood:'reminder',
@@ -162,6 +175,8 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
       notices:new Set(notices.map(item=>item.id)),late:new Set(late.map(lateId))};
 
     const events=[...incoming.slice(0,3).map(noticeReaction),...upcomingReminders.slice(0,3)];
+    const digest=weekendReaction(notices);
+    if(digest)events.push(digest);
     if(missed)events.push({id:'missed:'+progress.day+':'+dailyMissed.join(','),mood:'missed',
       text:lateGoal?.state==='missed'?'Утренние просрочки остались после '+clock.format(new Date(progress.daily.cutoff!))+' МСК.':
         'Утренний план остался незакрытым после '+clock.format(new Date(progress.daily.cutoff!))+' МСК.',

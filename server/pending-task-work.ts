@@ -19,6 +19,11 @@ export const visibleAssignmentNotice=`(NOT o.task_assignment OR EXISTS(
  SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.assignee_id=o.recipient_id AND ${hasPendingTaskAcceptance} AND ${latestTaskAssignment}
 )) AND o.task_notice->>'acceptanceOnly' IS DISTINCT FROM 'true'`;
 
+export const visibleWeekendAssignmentNotice=`(NOT o.task_assignment OR EXISTS(
+ SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.assignee_id=o.recipient_id
+ AND t.status='active' AND ${latestTaskAssignment}
+))`;
+
 export const visibleControlNotice=`(o.read_at IS NOT NULL OR (o.dedupe_key NOT LIKE 'control:%' AND o.dedupe_key NOT LIKE 'remind:%') OR
  NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}))`;
 

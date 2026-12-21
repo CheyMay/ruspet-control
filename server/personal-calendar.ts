@@ -1,3 +1,4 @@
+import {weekendNoticeSql} from '../shared/notification-time.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {AppError,assert,canSee} from './domain.js';
@@ -284,7 +285,7 @@ export const visiblePlanNotice=`(o.personal_plan_alert_id IS NULL OR o.read_at I
 export async function generateWebPlanNotices(now=new Date()){
  await pool.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at,personal_plan_alert_id)
   SELECT gen_random_uuid(),a.task_id,a.recipient_id,a.body,
-   'fixed-plan-notice:'||a.id,$1,a.id
+   'fixed-plan-notice:'||a.id,CASE WHEN ${weekendNoticeSql('a.due_at')} THEN a.due_at ELSE $1 END,a.id
   FROM task_alerts a WHERE a.dedupe_key LIKE 'fixed-task:%' AND a.canceled_at IS NULL AND a.acknowledged_at IS NULL
    AND a.due_at<=$1 AND a.expires_at>$1 AND ${validPlanAlert}
   ON CONFLICT(dedupe_key) DO NOTHING`,[now.toISOString()]);

@@ -9,6 +9,8 @@ import {getReport} from './service.js';
 import {publicOrigin} from './report-content.js';
 import {escapeHtml,workdayReports} from '../shared/report-links.js';
 import {businessDay} from '../shared/queues.js';
+import {isMoscowWeekend,weekendNoticeSql,weekendNoticeWindow} from '../shared/notification-time.js';
+import {collectWeekendReminders,weekendDigestId,weekendDigestRows,weekendDigestText,weekendDigestKey} from './weekend-digest.js';
 import {visibleControlNotice} from './pending-task-work.js';
 import {approvalNoticeKind,noticeDeliveryTopic,needsPush,pushInvitationPrefix,topicOn} from './notifications.js';
 import {groupNotifications} from '../shared/notifications.js';
@@ -196,7 +198,7 @@ export async function pendingOutbox(user:User,enabledAt:string|null,pairedAt:str
  const included=(await visibleTasks(user)).map(t=>t.id);
  return (await pool.query<{id:string;task_id:string|null;created_at:string;body:string}>(`SELECT o.* FROM outbox o LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
   WHERE o.withdrawn_at IS NULL AND o.read_at IS NULL AND NOT o.task_assignment AND o.task_notice IS NULL AND o.management_notice IS NULL AND o.dedupe_key NOT LIKE 'staff-review:%' AND o.personal_plan_alert_id IS NULL
-   AND o.dedupe_key NOT LIKE 'enable-push:%'
+   AND o.dedupe_key NOT LIKE 'enable-push:%' AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND NOT (${weekendNoticeSql('o.created_at')})
    AND o.recipient_id=$1 AND (o.task_id IS NULL OR o.task_id=ANY($4::text[])) AND ${visibleControlNotice}
    AND (o.dedupe_key NOT LIKE 'approval:%' OR NOT EXISTS(SELECT 1 FROM approval_hierarchy h WHERE h.creator_first AND h.sales_head_id=o.recipient_id))
    AND CASE WHEN ${approvalNoticeKind} THEN ${noticeDeliveryTopic('telegram')} ELSE NOT $7 AND ${topicOn('telegram','updates')} END
@@ -206,6 +208,12 @@ export async function pendingOutbox(user:User,enabledAt:string|null,pairedAt:str
 }
 export async function deliver(now=new Date()){
  const cfg=(await pool.query('SELECT * FROM telegram_settings WHERE id=1')).rows[0];if(!cfg.enabled)return;
+ if(isMoscowWeekend(now)){
+  await tickTaskReminders(now);
+  return;
+ }
+ const weekend=weekendNoticeWindow(now);
+ if(weekend)await collectWeekendReminders(weekend);
  if(cfg.delivery)await deliverPushInvitations(now);
  await refreshFixedTaskAlerts(now);
  const personal=cfg.delivery?null:(await pool.query(`SELECT
@@ -220,7 +228,10 @@ export async function deliver(now=new Date()){
   (${topicOn('telegram','approvals')} OR ${topicOn('telegram','acceptance')} OR ${topicOn('telegram','changes')} OR ${topicOn('telegram','assignments')}) AS approvals_enabled
   FROM telegram_binding b JOIN users u ON u.id=b.user_id JOIN ruspet_active_staff s ON s.id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id
   CROSS JOIN (SELECT staff_work_ids() ids) scope
-  WHERE ($1 OR EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay')
+  WHERE ($1 OR $5::timestamptz IS NOT NULL AND COALESCE(p.telegram_digest,true) AND EXISTS(
+    SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.created_at>=greatest($5::timestamptz,b.paired_at) AND o.created_at<$6
+     AND o.read_at IS NULL AND o.withdrawn_at IS NULL
+   ) OR EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay')
    AND o.created_at>=greatest(b.paired_at,now()-interval '24 hours')) OR u.role IN ('admin','branch_manager','sales_head','director') OR EXISTS(
     SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.read_at IS NULL AND o.withdrawn_at IS NULL
      AND o.created_at>now()-interval '2 days' AND (${approvalNoticeKind})
@@ -229,10 +240,11 @@ export async function deliver(now=new Date()){
    OR $3 AND EXISTS(SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.dedupe_key IN ('workday:'||$4||':'||u.id,'client-requests:'||$4||':'||u.id) AND o.created_at>=b.paired_at))
    AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
    OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled))
-  ORDER BY b.id`,[!!(hasAlerts||cfg.task_delivery),cfg.deadline_delivery,cfg.workday_delivery,businessDay(now)])).rows;
+  ORDER BY b.id`,[!!(hasAlerts||cfg.task_delivery),cfg.deadline_delivery,cfg.workday_delivery,businessDay(now),weekend?.start??null,weekend?.end??null])).rows;
  for(const binding of bindings){
  const user={...binding,id:binding.user_id} as User;
  if(!binding.telegram_digest)continue;
+ if(weekend)await deliverWeekendDigest(user,binding,cfg,weekend,now);
  if(user.role==='admin'&&binding.updates_enabled)await deliverStaffReview(user,binding.chat_id,binding.paired_at,now);
  const management=binding.updates_enabled&&['branch_manager','sales_head','director','admin'].includes(user.role);
  if(management||cfg.workday_delivery&&binding.updates_enabled||binding.digests_enabled)
@@ -280,6 +292,36 @@ export async function deliver(now=new Date()){
  catch{await pool.query("UPDATE telegram_delivery SET state='uncertain',error='Нет подтверждения Telegram. Автоповтор остановлен, чтобы не дублировать возможную доставку.' WHERE id=$1",[id])}
  }
 }
+async function deliverWeekendDigest(user:User,binding:{id:number;chat_id:string;paired_at:Date},
+ cfg:{enabled_at:Date|null;delivery:boolean;task_delivery:boolean;workday_delivery:boolean},
+ window:NonNullable<ReturnType<typeof weekendNoticeWindow>>,now:Date){
+ const id=randomUUID();
+ const rows=await transaction(async db=>{
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['telegram-weekend:'+user.id]);
+  const sent=await db.query(`SELECT 1 FROM outbox o JOIN telegram_delivery d ON d.outbox_ids ? o.id::text
+   WHERE o.dedupe_key=$1 AND o.recipient_id=$2`,[weekendDigestKey(user.id,window),user.id]);
+  if(sent.rowCount)return [];
+  const since=new Date(Math.max(+new Date(binding.paired_at),cfg.enabled_at?+new Date(cfg.enabled_at):0)).toISOString();
+  const entries=await weekendDigestRows(db,user,window,'telegram',{since,updates:cfg.delivery,assignments:cfg.task_delivery,workday:cfg.workday_delivery});
+  if(!entries.length)return [];
+  const digest=await weekendDigestId(db,user.id,window,now);
+  const claim=await db.query(`INSERT INTO telegram_delivery(id,chat_id,outbox_ids,state,created_at)
+   SELECT $1,b.chat_id,$3,'sending',$4 FROM telegram_binding b
+   LEFT JOIN notification_preferences p ON p.user_id=b.user_id
+   WHERE b.user_id=$5 AND b.chat_id=$2 AND b.id=$6 AND COALESCE(p.telegram_digest,true)`,
+  [id,binding.chat_id,JSON.stringify([digest,...entries.map(entry=>entry.id)]),now.toISOString(),user.id,binding.id]);
+  return claim.rowCount?entries:[];
+ });
+ if(!rows.length)return;
+ try{
+  const sent=await send(binding.chat_id,{text:weekendDigestText(rows),buttons:[],links:[
+   {text:'Уведомления на сайте',url:new URL('/?view=notifications',publicOrigin()).href}]});
+  await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
+ }catch(error){
+  await pool.query('UPDATE telegram_delivery SET state=$2,error=$3 WHERE id=$1',[id,error instanceof TelegramRejected?'failed':'uncertain',
+   error instanceof TelegramRejected?error.message:'Нет подтверждения Telegram. Сводка доступна на сайте.']);
+ }
+}
 async function deliverPushInvitations(now:Date){
  const hour=new Date(+now+3*3600000).getUTCHours();
  if(hour<10||hour>=19)return;
@@ -317,6 +359,7 @@ async function deliverPushInvitations(now:Date){
 async function deliverManagementNotices(user:User,chatId:string,now:Date,management:boolean,workday:boolean,pairedAt:string,digests=false){
  const rows=(await pool.query<{id:string;body:string;management_notice:ManagementNotice}>(`SELECT o.id,o.body,o.management_notice
   FROM outbox o WHERE o.recipient_id=$1 AND o.management_notice IS NOT NULL AND o.withdrawn_at IS NULL
+  AND NOT (${weekendNoticeSql('o.created_at')})
   AND o.created_at BETWEEN $2::timestamptz-interval '24 hours' AND $2
   AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests','work-plan')) OR ($4 AND o.management_notice->>'kind' IN ('workday','client-requests')
    AND (staff_work_ids() IS NULL OR o.recipient_id=ANY(staff_work_ids()))
@@ -360,6 +403,7 @@ async function deliverStaffReview(user:User,chatId:string,pairedAt:string,now:Da
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['staff-review-delivery:'+user.id]);
   const rows=(await db.query<{id:string}>(`SELECT o.id FROM outbox o JOIN telegram_registrations r ON r.id::text=split_part(o.dedupe_key,':',2)
    WHERE o.recipient_id=$1 AND o.dedupe_key LIKE 'staff-review:%' AND o.read_at IS NULL AND o.withdrawn_at IS NULL
+    AND NOT (${weekendNoticeSql('o.created_at')})
     AND o.created_at BETWEEN $2 AND $3 AND r.state='review' AND r.expires_at>$3
     AND NOT EXISTS(SELECT 1 FROM telegram_delivery d WHERE d.outbox_ids ? o.id::text)
    ORDER BY o.created_at LIMIT 40`,[user.id,pairedAt,stamp])).rows;
