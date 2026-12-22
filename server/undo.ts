@@ -10,9 +10,7 @@ import {accountUserId} from '../shared/work-user.js';
 import {event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {MockTaskProvider} from './providers.js';
 import {canRestoreLinkedFields} from './bitrix-live.js';
-import {completionApprovalRoute} from '../shared/actions.js';
-import {taskApprovalPolicy} from '../shared/approval-policy.js';
-import type {User,Task} from '../shared/types.js';
+import type {User,Task,Step} from '../shared/types.js';
 import {businessDay} from '../shared/queues.js';
 
 const ownWindowMs=5*60*1000;
@@ -138,10 +136,11 @@ async function undoAction(u:User,id:string,reason?:string){return transaction(as
   let a=entry;
   if(active&&entry.type==='completion'){
    const restored={...before.task,creator_id:current.creator_id};
-   const policy=taskApprovalPolicy(restored);
-   const route=policy.letter||policy.sales?await savedPolicyRoute(db,restored,entry):completionApprovalRoute(restored);
-   if(!route.length)a={...entry,state:'stale',canceled_at:new Date(now).toISOString(),deferred_until:null};
-   else if(entry.current_step!==0||!isDeepStrictEqual(entry.route,route))a={...entry,route,current_step:0,deferred_until:null,
+   const calculated=await savedPolicyRoute(db,restored,entry);
+   const acted:Step[]=entry.route.slice(0,entry.current_step);
+   const route=[...acted,...calculated.filter(step=>!acted.some(done=>done.userId===step.userId))];
+   if(route.length===acted.length)a={...entry,state:'stale',canceled_at:new Date(now).toISOString(),deferred_until:null};
+   else if(!isDeepStrictEqual(entry.route,route))a={...entry,route,deferred_until:null,
     task_change:entry.task_change?{...entry.task_change,routeIssue:false}:null};
   }
   const values=mutableApproval.map(k=>a[k]==null?null:['route','task_change'].includes(k)?JSON.stringify(a[k]):a[k]);

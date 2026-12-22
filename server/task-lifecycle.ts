@@ -41,8 +41,8 @@ export async function changeTaskLifecycle(actor:User,id:string,input:z.infer<typ
   if(action==='cancel'){
    assert(!pending?.cancel_task,409,'Отмена уже отправлена на согласование.');
    const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(actor,id))??actor.id;
-   const steps=(await completionPolicySteps(db,task,requester)).filter(step=>!isWorkingUser(actor,step.userId));
-   const {route,additional}=await buildTaskReviewerRoute(db,task,actor,steps,task.completion_reviewers??[],[]);
+   const steps=(await completionPolicySteps(db,task,requester,true)).filter(step=>!isWorkingUser(actor,step.userId));
+   const {route,additional}=await buildTaskReviewerRoute(db,task,actor,steps,task.completion_reviewers??[],[],'cancel');
    if(route.length){
     if(pending)await cancelTaskApproval(db,pending,actor.id,'Запрошена отмена задачи');
     const approvalId=randomUUID();

@@ -473,7 +473,7 @@ async function deadlineApprovalRoute(db:Db,task:Task,user:User,rules:Rules,selec
   'Код «П» направляет запрос постановщику.'+(sales?' Важную задачу также согласует руководитель продаж.':''):
   sales?(task.important?'Важную задачу согласует руководитель продаж.':'Руководитель продаж взял задачу на контроль.'):letter==='З'?'По коду «З» исполнитель меняет срок сам.':
   base.length?'Основные этапы определены по участникам задачи и настройкам согласования.':'Для этой задачи основной этап согласования не требуется.';
- const built=await buildTaskReviewerRoute(db,task,user,base,task.deadline_reviewers??[],selected,preview);
+ const built=await buildTaskReviewerRoute(db,task,user,base,task.deadline_reviewers??[],selected,'deadline',preview);
  assert(!built.route.some(step=>isWorkingUser(user,step.userId)),422,'Согласовать собственный запрос нельзя.');
  return {...built,reason};
 }
@@ -490,14 +490,16 @@ export async function previewDeadlineApproval(user:User,id:string,selected:strin
   return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates,remaining};
  });
 }
-export async function previewCompletionApproval(user:User,id:string){
+export async function previewCompletionApproval(user:User,id:string,selected:string[]=[]){
  return transaction(async db=>{
   const task=await taskFor(db,id,user);
   assert(canRequest(user,task)&&task.status==='active',403,'Согласующих можно выбрать при сдаче открытой задачи.');
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
   const base=await completionPolicySteps(db,task,requester);
-  const {candidates,remaining}=await buildTaskReviewerRoute(db,task,user,base,task.completion_reviewers??[],[],true);
-  return {candidates,remaining};
+  const {route,candidates,remaining}=await buildTaskReviewerRoute(db,task,user,
+   base.filter(step=>!selected.length||step.userId!==requester),task.completion_reviewers??[],selected,'completion',true);
+  const names=route.length?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[route.map(s=>s.userId)])).rows:[];
+  return {candidates,remaining,route:route.map(step=>({...step,name:names.find(person=>person.id===step.userId)?.name??step.label}))};
  });
 }
 
@@ -525,7 +527,7 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   const deadlineRoute=input.type==='deadline'?await deadlineApprovalRoute(db,task,user,cfg.config,selected):null;
   const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
   const {route,additional}=deadlineRoute??await buildTaskReviewerRoute(db,task,user,await completionPolicySteps(db,task,requester),
-   task.completion_reviewers??[],selected);
+   task.completion_reviewers??[],selected,'completion');
   if(input.expectedRoute)assert(input.expectedRoute.length===route.length&&route.every((step,i)=>step.userId===input.expectedRoute![i]),
    409,'Маршрут согласования изменился. Проверьте согласующих и отправьте запрос заново.');
   if(deadlineRoute&&!route.length){

@@ -84,7 +84,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const [uploading,setUploading]=useState(false),[fileError,setFileError]=useState('');
  const [voice,setVoice]=useState(false);
  const [reviewers,setReviewers]=useState<string[]>([]);
- const [reviewerOptions,setReviewerOptions]=useState<{candidates:{id:string;name:string}[];remaining:number}>();
+ const [reviewerOptions,setReviewerOptions]=useState<{route:{name:string}[];candidates:{id:string;name:string}[];remaining:number}>();
  const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
  const [recorded,setRecorded]=useState(false);
  useEffect(()=>{
@@ -96,11 +96,20 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
    if(action!=='record')void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
     .then(detail=>{if(live)setRecorded(detail.submissions.some(item=>item.state==='recorded'));}).catch(()=>{});
-   if(action!=='record'&&task.status==='active')void api<typeof reviewerOptions>('/tasks/'+encodeURIComponent(task.id)+'/completion-route')
-    .then(value=>{if(live)setReviewerOptions(value);}).catch(()=>{});
+
   }
   return()=>{live=false;};
  },[task.id,task.status,task.reviewer_revision,action,inline]);
+ const [routeReady,setRouteReady]=useState(false);
+ useEffect(()=>{
+  if(action==='record'||action==='accept'||task.status!=='active')return;
+  let live=true;
+  const query=new URLSearchParams(reviewers.map(id=>['reviewer',id])).toString();
+  setRouteReady(false);
+  void api<typeof reviewerOptions>('/tasks/'+encodeURIComponent(task.id)+'/completion-route'+(query?'?'+query:''))
+   .then(value=>{if(live){setReviewerOptions(value);setRouteReady(true);}}).catch(()=>{});
+  return()=>{live=false;};
+ },[task.id,task.status,task.version,task.reviewer_revision,task.approval_watch_required,action,reviewers]);
  const requiresResult=action==='record'||action!=='accept'&&!recorded&&taskRequiresResult(task);
  const submits=action==='submit'||reviewers.length>0;
  const title=action==='record'?'Добавить результат':action==='accept'?'Принять задачу':submits?'Передать на приёмку':'Завершить задачу';
@@ -128,7 +137,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    <TaskPeople task={task} users={users}/>
    {action==='accept'&&(result??latest?.result)&&<blockquote className="task-action-result">{result??latest?.result}</blockquote>}
    {action==='accept'&&<ResultFileLinks taskId={task.id} files={resultFiles??latest?.files}/>}</>}
-  {submits&&<p className="muted">Задача будет передана на проверку.</p>}
+  {submits&&<p className="muted" aria-live="polite">{routeReady&&reviewerOptions?.route?.length?
+   'Приёмка · '+reviewerOptions.route.map(step=>step.name).join(' → '):'Задача будет передана на проверку.'}</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
   <label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
    action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
@@ -426,7 +436,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    <label>Размер задачи<select value={size} onChange={event=>setExtra({...extra,size:event.target.value})}>
     <option value="М">Небольшая задача или подзадача</option><option value="Б">Большая задача</option>
    </select></label>
-   <p className="muted">Буквенный код · <strong>{formattedTaskCode(frequency,codeRoute,size)}</strong>{important&&codeRoute!=='В'&&' · важную задачу также согласует руководитель продаж'}</p>
+   <p className="muted">Буквенный код · <strong>{formattedTaskCode(frequency,codeRoute,size)}</strong>{(important||codeRoute==='В')&&!assignedToCreator&&' · приёмка у постановщика, затем у руководителя продаж'}</p>
   </div>}
   {!task&&assignedToCreator&&mode==='once'&&<div className="editor-grid compose-core">
    <label>Планирование<select value={extra.ownPlan??''} onChange={event=>setExtra({...extra,ownPlan:event.target.value})}>

@@ -7,7 +7,7 @@ import {cancelTaskApproval} from './approval-updates.js';
 import {appendTaskReviewers,validateAdditionalReviewers} from './task-reviewers.js';
 import {queueResultApproval} from './workflow.js';
 import {requiresTaskReview} from '../shared/actions.js';
-import {completionPolicySteps} from './approval-policy.js';
+import {completionPolicySteps,withCompletionCreator} from './approval-policy.js';
 import {withTaskApprovalWatches} from './approval-hierarchy.js';
 import type {Step} from '../shared/types.js';
 import {event,notify,refreshTaskFindings} from './service.js';
@@ -31,7 +31,8 @@ async function completeDelegatedSource(db:Db,id:string){
  let route:Step[]=[];
  if(requiresTaskReview(source)){
   try{
-   route=appendTaskReviewers(await completionPolicySteps(db,source,source.assignee_id),source.completion_reviewers??[],source.assignee_id);
+   route=await withCompletionCreator(db,source,source.assignee_id,appendTaskReviewers(
+    await completionPolicySteps(db,source,source.assignee_id),source.completion_reviewers??[],source.assignee_id));
    await validateAdditionalReviewers(db,source,source.completion_reviewers??[],route);
   }
   catch(error){

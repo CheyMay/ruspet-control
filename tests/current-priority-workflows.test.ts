@@ -250,8 +250,13 @@ test('letter policy governs both deadline and closing routes and gives selected 
   await assert.rejects(workflow.reviewTask(worker,id,'complete','Готовый результат',1),/Завершите свою задачу/);
   await workflow.reviewTask(worker,id,'submit','Готовый результат',1);
   const approval=await route(id,'completion');
-  assert.deepEqual(approval.route.map(step=>step.userId),expected);
-  for(let i=0;i<people.length;i++)await service.decide(people[i],approval.id,{decision:'approve',comment:'',expectedStep:i});
+  const reviewers=expected.includes(head.id)?[director,head]:[director];
+  assert.deepEqual(approval.route.map(step=>step.userId),reviewers.map(person=>person.id));
+  if(reviewers.length===2)await assert.rejects(workflow.reviewTask(head,id,'accept','',2),{status:403});
+  for(const [i,person] of reviewers.entries()){
+   await service.decide(person,approval.id,{decision:'approve',comment:'',expectedStep:i});
+   if(i<reviewers.length-1)assert.equal((await task(id)).status,'review');
+  }
   assert.equal((await task(id)).status,'completed');
  }
  const same=await make('П',true,head);
@@ -281,8 +286,9 @@ test('letter policy governs both deadline and closing routes and gives selected 
  await plan(worker,extra);
  await workflow.reviewTask(worker,extra,'complete','Готовый результат',2,[],selected);
  approval=await route(extra,'completion');
- assert.deepEqual(approval.route.map(step=>step.userId),selected);
+ assert.deepEqual(approval.route.map(step=>step.userId),[branch.id,director.id,head.id]);
  await workflow.reviewTask(branch,extra,'accept','',3);
+ await workflow.reviewTask(director,extra,'accept','',3);
  await workflow.reviewTask(head,extra,'accept','',3);
  assert.equal((await task(extra)).status,'completed');
  await assert.rejects(service.detail(branch,extra),/недоступна/);
@@ -308,8 +314,10 @@ test('sales oversight applies to deadline and completion only when explicitly se
   const detail=await service.detail(worker,id);
   assert.equal(detail.approvals.find(row=>row.id===requested.id)?.state,'stale');
   const submission=detail.approvals.find(row=>row.state==='pending')!;
-  assert.deepEqual(submission.route.map(step=>step.userId),[head.id]);
-  await service.decide(head,submission.id,{decision:'approve',comment:'',expectedStep:0});
+  assert.deepEqual(submission.route.map(step=>step.userId),[director.id,head.id]);
+  await service.decide(director,submission.id,{decision:'approve',comment:'',expectedStep:0});
+  assert.equal((await task(id)).status,'review');
+  await service.decide(head,submission.id,{decision:'approve',comment:'',expectedStep:1});
   assert.equal((await task(id)).status,'completed');
  }finally{
   await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');
@@ -835,4 +843,116 @@ test('compact workspace keeps the latest return while task detail retains every 
  assert(actionItems(compact).some(item=>item.taskId===id&&item.kind==='rework'));
  assert.deepEqual((await service.detail(worker,id)).submissions.map(s=>s.round),[3,2,1]);
  assert.equal((await service.bootstrap(worker,true)).submissions.filter(s=>s.task_id===id).length,3);
+});
+
+test('sales head joins a completion via settings, submit, open request or control without bypassing the creator',async()=>{
+ const {setTaskReviewers,replaceCurrentReviewer}=await import('../server/task-reviewers.js');
+ const {setApprovalWatch}=await import('../server/approval-hierarchy.js');
+ const {reconcileLetterApprovals}=await import('../server/approval-updates.js');
+ await db.pool.query('INSERT INTO approval_hierarchy(id,branch_manager_id,sales_head_id,creator_first) VALUES(1,$1,$2,true)',[lead.id,head.id]);
+ try{
+  for(const entry of ['settings','submit','request','append','liveSettings','watch','important','bitrix']){
+   const direct=['settings','submit','request','important'].includes(entry);
+   const {id}=await workflow.createTask(director,{...input(worker.id),title:(direct?'РЗМ* ':entry==='bitrix'?'РВМ* ':'РПМ* ')+entry,important:entry==='important'});
+   await plan(worker,id);
+   const pending=async()=>(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+   const configure=()=>setTaskReviewers(worker,id,{revision:0,deadline:[],completion:[head.id]});
+   if(entry==='settings')await configure();
+   if(entry==='settings'||entry==='submit'||entry==='important'){
+    const preview=await service.previewCompletionApproval(worker,id,entry==='submit'?[head.id]:[]);
+    assert.deepEqual(preview.route.map(s=>s.name),[director.name,head.name],entry);
+   }
+   if(entry==='request')await service.requestApproval(worker,id,{type:'completion',reason:'Подготовили расчёт',expectedVersion:1,
+    plan:'Результат подготовлен',additionalReviewerId:head.id});
+   else if(entry==='bitrix'){
+    await db.pool.query("UPDATE tasks SET status='review',version=version+1 WHERE id=$1",[id]);
+    const {recordBitrixReviewDecision}=await import('../server/bitrix-acceptance.js');
+    const imported=await task(id);
+    await db.transaction(tx=>recordBitrixReviewDecision(tx,{...imported,status:'active',version:1},imported));
+   }else await workflow.reviewTask(worker,id,entry==='submit'?'complete':'submit','Подготовили расчёт',1,[],entry==='submit'?[head.id]:[]);
+   const first=await pending();
+   if(entry==='append')await replaceCurrentReviewer(worker,first.id,{action:'append',userId:head.id,reason:'Проверить дополнительно',revision:first.action_revision,step:0});
+   if(entry==='liveSettings')await configure();
+   if(entry==='watch')await setApprovalWatch(head,id,true);
+   const current=await pending();
+   assert.equal(current.id,first.id,entry);
+   assert.deepEqual(current.route.map(s=>s.userId),[director.id,head.id],entry);
+   await assert.rejects(workflow.reviewTask(head,id,'accept','',2),{status:403});
+   if(entry==='bitrix')continue;
+   await workflow.reviewTask(director,id,'accept','',2);
+   assert.equal((await task(id)).status,'review',entry);
+   await db.transaction(tx=>reconcileLetterApprovals(tx,{taskId:id,includeLegacy:true}));
+   const last=await pending();
+   assert.equal(last.current_step,1,entry);
+   assert.deepEqual(last.route.map(s=>s.userId),[director.id,head.id],entry);
+   await workflow.reviewTask(head,id,'accept','',2);
+   assert.equal((await task(id)).status,'completed',entry);
+  }
+ }finally{await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');}
+});
+
+test('one sales head stage for their own assignment, no self-approval, explicit substitution stays intentional',async()=>{
+ const {setTaskReviewers}=await import('../server/task-reviewers.js');
+ for(const [author,expected] of [[head,head],[worker,head]] as const){
+  const {id}=await workflow.createTask(author,{...input(worker.id),title:'РВМ* Проверить расчёт'});
+  await plan(worker,id);
+  await workflow.reviewTask(worker,id,'submit','Работа выполнена',1);
+  const review=(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+  assert.deepEqual(review.route.map(s=>s.userId),[expected.id]);
+ }
+ const own=await workflow.createTask(director,{...input(head.id),title:'РВМ* Проверить отчёт руководителя'});
+ await plan(head,own.id);
+ await workflow.reviewTask(head,own.id,'submit','Работа выполнена',1);
+ const byHead=(await service.detail(head,own.id)).approvals.find(a=>a.state==='pending')!;
+ assert.deepEqual(byHead.route.map(s=>s.userId),[director.id]);
+ const {id}=await workflow.createTask(director,{...input(worker.id),acceptanceRequired:true});
+ await setTaskReviewers(director,id,{revision:0,deadline:[],completion:[],completionReviewerId:head.id});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Проверить сумму',1);
+ const approval=(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+ assert.deepEqual(approval.route.map(s=>s.userId),[head.id]);
+ assert.equal(approval.route[0].substituteFor,director.id);
+});
+
+test('upgrading an existing review restores the missing creator only once and invalidates stale decisions',async()=>{
+ const {restorePendingCompletionCreators}=await import('../server/approval-updates.js');
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РВМ* Проверить объём'});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Расчёт объёма выполнен',1);
+ const pending=async()=>(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+ const before=await pending();
+ await db.pool.query('UPDATE approvals SET route=$2 WHERE id=$1',[before.id,JSON.stringify([before.route[1]])]);
+ await db.transaction(restorePendingCompletionCreators);
+ await db.transaction(restorePendingCompletionCreators);
+ const fixed=await pending();
+ assert.equal(fixed.id,before.id);
+ assert.equal(fixed.action_revision,before.action_revision+1);
+ assert.deepEqual(fixed.route.map(s=>s.userId),[director.id,head.id]);
+ await assert.rejects(service.decide(head,fixed.id,{decision:'approve',comment:'',expectedStep:0,expectedRevision:before.action_revision}),{status:409});
+ await workflow.reviewTask(director,id,'accept','',2);
+ await db.transaction(restorePendingCompletionCreators);
+ assert.equal((await pending()).current_step,1);
+ await workflow.reviewTask(head,id,'return','Проверить объём ещё раз',2);
+ assert.equal((await task(id)).status,'active');
+ await workflow.reviewTask(worker,id,'submit','Исправлено по замечаниям',3);
+ assert.deepEqual((await pending()).route.map(s=>s.userId),[director.id,head.id]);
+});
+
+test('adding oversight after the creator approved keeps their decision and other pending reviewers',async()=>{
+ const {setApprovalWatch}=await import('../server/approval-hierarchy.js');
+ await db.pool.query('INSERT INTO approval_hierarchy(id,branch_manager_id,sales_head_id,creator_first) VALUES(1,$1,$2,true)',[lead.id,head.id]);
+ try{
+  const {id}=await workflow.createTask(director,{...input(worker.id),title:'РПМ* Проверить договор'});
+  await plan(worker,id);
+  await workflow.reviewTask(worker,id,'submit','Договор подготовлен',1,[],[admin.id]);
+  await workflow.reviewTask(director,id,'accept','',2);
+  await setApprovalWatch(head,id,true);
+  const review=(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+  assert.equal(review.current_step,1);
+  assert.deepEqual(review.route.map(step=>step.userId),[director.id,head.id,admin.id]);
+  await workflow.reviewTask(head,id,'accept','',2);
+  assert.equal((await task(id)).status,'review');
+  await workflow.reviewTask(admin,id,'accept','',2);
+  assert.equal((await task(id)).status,'completed');
+ }finally{await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');}
 });

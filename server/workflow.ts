@@ -449,7 +449,7 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  const extras=before.completion_reviewers??[];
  const {route,additional}=action==='submit'&&(hasPolicy||selected.length||extras.length||before.completion_reviewer_id||before.acceptance_required===true||hierarchy)?
   await buildTaskReviewerRoute(db,before,u,(await completionPolicySteps(db,before,requester))
-   .filter(step=>!selected.length||step.userId!==requester),extras,selected):{route:[],additional:extras};
+   .filter(step=>!selected.length||step.userId!==requester),extras,selected,'completion'):{route:[],additional:extras};
  if(action==='submit'&&!route.length){
   if(hasPolicy){
    if(policy.letter==='З'&&!policy.sales)assert(isWorkingUser(u,before.assignee_id),403,'Задачу с кодом «З» завершает исполнитель.');

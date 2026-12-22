@@ -6,7 +6,7 @@ import {assert,canManage,canSee} from './domain.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import type {Approval,Step,Task,User} from '../shared/types.js';
 import {event,notify} from './service.js';
-import {completionPolicySteps} from './approval-policy.js';
+import {completionPolicySteps,withCompletionCreator} from './approval-policy.js';
 import {approvalLetter} from '../shared/approval-policy.js';
 
 export const reviewers=z.array(z.string().trim().min(1).max(100)).max(8);
@@ -23,7 +23,7 @@ export async function reviewerCandidates(db:Db,task:Task){
     AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.user_id=u.id))) ORDER BY u.name,u.id`)).rows.filter(u=>canSee(u,task)||canManage(u));
 }
 
-export async function buildTaskReviewerRoute(db:Db,task:Task,user:User,base:Step[],configured:string[],selected:string[],preview=false){
+export async function buildTaskReviewerRoute(db:Db,task:Task,user:User,base:Step[],configured:string[],selected:string[],kind:'completion'|'deadline'|'cancel',preview=false){
  const requester=[task.creator_id,task.assignee_id].find(id=>isWorkingUser(user,id))??user.id;
  const existing=appendTaskReviewers(base,configured,requester);
  const people=preview||selected.length?await reviewerCandidates(db,task):[];
@@ -31,7 +31,8 @@ export async function buildTaskReviewerRoute(db:Db,task:Task,user:User,base:Step
  assert(selected.every(id=>candidates.some(person=>person.id===id)),422,'Выберите сотрудников вне текущего маршрута.');
  const additional=[...new Set([...configured,...selected])];
  assert(additional.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
- const route=appendTaskReviewers(base,additional,requester);
+ const combined=appendTaskReviewers(base,additional,requester);
+ const route=kind==='completion'?await withCompletionCreator(db,task,requester,combined):combined;
  await validateAdditionalReviewers(db,task,additional,route,preview||selected.length?people:undefined);
  return {route,additional,candidates:candidates.map(({id,name})=>({id,name})),remaining:8-configured.length};
 }
@@ -73,12 +74,22 @@ export async function setTaskReviewers(actor:User,id:string,input:z.infer<typeof
   await db.query('UPDATE tasks SET deadline_reviewers=$2,completion_reviewers=$3,completion_reviewer_id=$4,reviewer_revision=reviewer_revision+1 WHERE id=$1',
    [id,deadline,completion,assigned]);
   if(assigned!==(task.completion_reviewer_id??null))await keepObserver(db,id,task.completion_reviewer_id??task.creator_id);
-  if(task.status==='review'&&(completion.length||assigned)&&!(await db.query(
-    "SELECT 1 FROM approvals WHERE task_id=$1 AND state='pending' AND canceled_at IS NULL",[id])).rowCount){
+  const pending=task.status==='review'?(await db.query<Approval>(
+   "SELECT * FROM approvals WHERE task_id=$1 AND state='pending' AND canceled_at IS NULL FOR UPDATE",[id])).rows[0]:undefined;
+  if(pending?.type==='completion'&&!pending.cancel_task&&activeTaskApproval(task,pending)){
+   // Only additions apply to the live request. Replacements use its versioned editor.
+   const added=completion.filter(person=>!task.completion_reviewers?.includes(person)&&
+    !pending.route.some(step=>step.userId===person)&&!pending.additional_reviewers?.includes(person));
+   if(added.length){
+    assert(!added.includes(pending.requester_id),422,'Автор сдачи не может принять собственную работу.');
+    await appendOpenReviewers(db,actor,task,pending,added,'Добавлены в карточке задачи');
+   }
+  }else if(task.status==='review'&&(completion.length||assigned)&&!pending){
    const {rows:[submission]}=await db.query<{author_id:string;result:string}>(`SELECT author_id,result FROM task_submissions
     WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL ORDER BY round DESC LIMIT 1`,[id]);
    const requester=submission?.author_id??task.assignee_id;
-   const route=appendTaskReviewers(await completionPolicySteps(db,{...task,completion_reviewer_id:assigned},requester),completion,requester);
+   const route=await withCompletionCreator(db,task,requester,appendTaskReviewers(
+    await completionPolicySteps(db,{...task,completion_reviewer_id:assigned},requester),completion,requester));
    assert(route.length&&!route.some(step=>step.userId===requester),422,'Выберите принимающего, который не сдавал эту задачу.');
    const {queueResultApproval}=await import('./workflow.js');
    await queueResultApproval(db,{...task,completion_reviewers:completion,completion_reviewer_id:assigned},requester,submission?.result??'',route);
@@ -108,6 +119,20 @@ export async function validateAdditionalReviewers(db:Db,task:Task,ids:string[],r
  if(!additional.length)return;
  const allowed=new Set((people??await reviewerCandidates(db,task)).map(user=>user.id));
  assert(additional.every(id=>allowed.has(id)),422,'У дополнительного согласующего больше нет доступа. Обновите список в карточке.');
+}
+
+async function appendOpenReviewers(db:Db,actor:User,task:Task,approval:Approval,ids:string[],reason:string){
+ const {id,current_step:step}=approval,revision=approval.action_revision+1;
+ assert((approval.additional_reviewers??[]).length+ids.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
+ const combined=appendTaskReviewers(approval.route,ids,approval.requester_id);
+ const route=approval.type==='completion'&&!approval.cancel_task?
+  await withCompletionCreator(db,task,approval.requester_id,combined,step):combined;
+ await db.query('UPDATE approvals SET route=$2,action_revision=$3,additional_reviewers=additional_reviewers || $4::text[] WHERE id=$1',
+  [id,JSON.stringify(route),revision,ids]);
+ if(!approval.deferred_until&&(!approval.clarification_requested_at||approval.clarification_answered_at))
+  await notify(db,task.id,route[step].userId,'Обновился маршрут согласования · #'+task.id,`approval:${id}:added:${revision}`);
+ await event(db,task.id,actor.id,'approval_reviewer_added','Добавлены согласующие в открытое согласование',
+  {approvalId:id,reviewerId:ids[0],reviewerIds:ids,reason,previousRoute:approval.route,route});
 }
 
 export const reviewerReplacementInput=z.object({userId:z.string().trim().min(1).max(100).optional(),userIds:reviewers.optional(),
@@ -148,18 +173,13 @@ export async function replaceCurrentReviewer(actor:User,id:string,input:z.input<
   }
   const revision=approval.action_revision+1;
   if(action==='append'){
-   assert((approval.additional_reviewers??[]).length+ids.length<=8,422,'В заявке может быть до восьми дополнительных согласующих.');
-   const route=[...approval.route,...ids.map(userId=>({userId,label:additionalReviewerLabel}))];
-   await db.query('UPDATE approvals SET route=$2,action_revision=$3,additional_reviewers=additional_reviewers || $4::text[] WHERE id=$1',
-    [id,JSON.stringify(route),revision,ids]);
-   if(!approval.deferred_until&&(!approval.clarification_requested_at||approval.clarification_answered_at))
-    await notify(db,task.id,approval.route[input.step].userId,'Обновился маршрут согласования · #'+task.id,`approval:${id}:added:${revision}`);
-   await event(db,task.id,actor.id,'approval_reviewer_added','Добавлены согласующие в открытое согласование',
-    {approvalId:id,reviewerId:userId,reviewerIds:ids,reason:input.reason});
+   await appendOpenReviewers(db,actor,task,approval,ids,input.reason);
    return {ok:true};
   }
   const original=current.substituteFor??current.userId;
-  const route=approval.route.map((step,index)=>index===target?{...step,userId,substituteFor:original}:step);
+  const replaced=approval.route.map((step,index)=>index===target?{...step,userId,substituteFor:original}:step);
+  const route=approval.type==='completion'&&!approval.cancel_task?
+   await withCompletionCreator(db,task,approval.requester_id,replaced,approval.current_step):replaced;
   const change=approval.task_change?{...approval.task_change,routeIssue:false}:null;
   await db.query(`UPDATE approvals SET route=$2,action_revision=$3,
    deferred_until=CASE WHEN $5 THEN NULL ELSE deferred_until END,
@@ -172,7 +192,7 @@ export async function replaceCurrentReviewer(actor:User,id:string,input:z.input<
   await event(db,task.id,actor.id,'approval_reviewer_replaced',target===input.step?'Заменён согласующий на текущем этапе':'Заменён согласующий на будущем этапе',
    {approvalId:id,step:target,from:current.userId,to:userId,original,reason:input.reason});
   if(target===input.step&&(!approval.clarification_requested_at||approval.clarification_answered_at))
-   await notify(db,task.id,userId,'Вам передано согласование по задаче #'+task.id,`approval:${id}:replace:${revision}`);
+   await notify(db,task.id,route[input.step].userId,'Вам передано согласование по задаче #'+task.id,`approval:${id}:replace:${revision}`);
   return {ok:true};
  });
 }

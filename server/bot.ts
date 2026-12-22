@@ -254,7 +254,10 @@ async function confirmation(u:User,ch:string,d:Dialog,db:Db,heading?:string,offe
  const hint=withdrawsDeadline?'\n\nЗапрос на перенос снимется. Крайний срок останется прежним.':'';
  const canChoose=d.payload.id&&['deadline','submit','complete'].includes(d.payload.kind??'');
  const reviewerCount=d.payload.reviewerIds?.length??0;
- return screen(u,ch,`${title}${hint}\n\n${summary.length>3000?summary.slice(0,3000)+'\n… Введённые ответы сохранены полностью.':summary}${reviewerCount?'\n\nДополнительных согласующих · '+reviewerCount:''}`,[
+ const route=d.payload.id&&(d.payload.kind==='submit'||d.payload.kind==='complete'&&reviewerCount)?
+  (await previewCompletionApproval(u,d.payload.id,d.payload.reviewerIds)).route:[];
+ const reviewHint=route.length?'\n\nПриёмка · '+route.map(step=>step.name).join(' → '):'';
+ return screen(u,ch,`${title}${hint}\n\n${summary.length>3000?summary.slice(0,3000)+'\n… Введённые ответы сохранены полностью.':summary}${reviewHint||(reviewerCount?'\n\nДополнительных согласующих · '+reviewerCount:'')}`,[
   [button(planAction(d.payload.kind)?(d.values.deferPlan==='true'?'Сохранить причину':'Сохранить день'):'Подтвердить и отправить','confirm',{...d.payload,op:'confirm',values:d.values})],
   ...(canChoose?[[button('Дополнительные согласующие','pick_reviewers',{...d.payload,op:'pick_reviewers',values:d.values,page:0})]]:[]),
   ...(d.payload.kind==='create_task'?[[button('Сохранить для панели','save_shared_draft',{...d.payload,op:'save_shared_draft',values:d.values})]]:[]),

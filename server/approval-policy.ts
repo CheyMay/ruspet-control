@@ -5,12 +5,12 @@ import {approvalHierarchy,withTaskApprovalWatches} from './approval-hierarchy.js
 import {assert,canSee} from './domain.js';
 import type {Db} from './db.js';
 
-export async function policyApprovalSteps(db:Db,task:Task,requesterId:string,fallback:()=>Promise<Step[]>){
+export async function policyApprovalSteps(db:Db,task:Task,requesterId:string,fallback:()=>Promise<Step[]>,completion=false){
  const [watched]=await withTaskApprovalWatches(db,[task]);
  const {letter,sales}=taskApprovalPolicy(watched);
  const hierarchy=await approvalHierarchy(db,true);
  let steps:Step[];
- if(letter==='П')steps=[{userId:task.creator_id,label:'Постановщик',requiredByPolicy:'creator'}];
+ if(letter==='П'||completion&&sales&&letter&&task.creator_id!==task.assignee_id)steps=[{userId:task.creator_id,label:'Постановщик',requiredByPolicy:'creator'}];
  else steps=letter?[]:await fallback();
  if(hierarchy&&!letter){
   const regular=steps.filter(step=>step.userId!==hierarchy.sales_head_id||step.label==='Постановщик'||!!step.substituteFor);
@@ -32,5 +32,29 @@ export async function policyApprovalSteps(db:Db,task:Task,requesterId:string,fal
  return steps.filter(step=>step.userId!==requesterId||!letter&&!sales);
 }
 
-export const completionPolicySteps=(db:Db,task:Task,requesterId:string)=>
- policyApprovalSteps(db,task,requesterId,async()=>completionApprovalRoute(task));
+// Manual additions and existing requests may have no policy step (e.g. code З).
+// The sales head is a second check, except when explicitly replacing the creator.
+// Do not insert before a completed step or ask the submitter to approve their own work.
+export async function withCompletionCreator(db:Db,task:Task,requester:string,route:Step[],current=0){
+ const creator=task.creator_id;
+ if(creator===requester||creator===task.assignee_id||route.some(step=>step.substituteFor===creator))return route;
+ const existing=route.findIndex(step=>step.userId===creator);
+ if(existing>=0&&existing<=current)return route;
+ let sales=route.findIndex(step=>step.requiredByPolicy==='sales');
+ if(sales<0){
+  if(route.length<=current)return route;
+  const hierarchy=await approvalHierarchy(db);
+  const heads=hierarchy?[hierarchy.sales_head_id]:(await db.query<{id:string}>(
+   "SELECT id FROM users WHERE role='sales_head' AND NOT root_access ORDER BY id LIMIT 2")).rows.map(row=>row.id);
+  if(heads.length!==1)return route;
+  sales=route.findIndex(step=>step.userId===heads[0]);
+ }
+ if(sales<current||existing>=0&&existing<=sales)return route;
+ const result=route.filter(step=>step.userId!==creator);
+ result.splice(sales,0,{userId:creator,label:'Постановщик',requiredByPolicy:'creator'});
+ return result;
+}
+
+export async function completionPolicySteps(db:Db,task:Task,requesterId:string,cancelTask=false){
+ return policyApprovalSteps(db,task,requesterId,async()=>completionApprovalRoute(task),!cancelTask);
+}

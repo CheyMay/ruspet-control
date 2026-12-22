@@ -6,7 +6,7 @@ import type {Db} from './db.js';
 import {config,event,legacyDeadlineSteps,notify} from './service.js';
 import {taskPrice} from '../shared/pricing.js';
 import {additionalReviewerLabel,completionApprovalRoute,isSelfTask} from '../shared/actions.js';
-import {completionPolicySteps,policyApprovalSteps} from './approval-policy.js';
+import {completionPolicySteps,policyApprovalSteps,withCompletionCreator} from './approval-policy.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import {AppError} from './domain.js';
 import type {Approval,ApprovalTaskChange,Step,Task} from '../shared/types.js';
@@ -67,18 +67,19 @@ export async function cancelMismatchedBitrixDeadline(db:Db,taskId:string,previou
 }
 
 export async function savedPolicyRoute(db:Db,task:Task,approval:Approval):Promise<Step[]>{
- const policyBase=approval.type==='completion'?await completionPolicySteps(db,task,approval.requester_id):
+ const policyBase=approval.type==='completion'?await completionPolicySteps(db,task,approval.requester_id,!!approval.cancel_task):
   await policyApprovalSteps(db,task,approval.requester_id,async()=>{
    const {routes,lowBudgetApprovalLimit}=(await config(db)).config;
    return legacyDeadlineSteps(db,task,approval.requester_id,routes.deadline,lowBudgetApprovalLimit);
   });
  const base=await withBranchReview(db,task,approval.requester_id,policyBase,approval.branch_review_user_id)??[];
- return appendTaskReviewers(base,approval.additional_reviewers??[],approval.requester_id).map(step=>{
+ const route=appendTaskReviewers(base,approval.additional_reviewers??[],approval.requester_id).map(step=>{
   if(step.requiredByPolicy)return step;
   const replacement=approval.route.find(saved=>saved.substituteFor===step.userId);
   return replacement&&replacement.userId!==task.assignee_id&&replacement.userId!==approval.requester_id&&
    !base.some(item=>item.userId===replacement.userId)?{...step,userId:replacement.userId,substituteFor:step.userId}:step;
  });
+ return approval.type==='completion'&&!approval.cancel_task?withCompletionCreator(db,task,approval.requester_id,route):route;
 }
 
 export async function reconcileLetterApprovals(db:Db,{taskId=null,includeLegacy=false}:{taskId?:string|null;includeLegacy?:boolean}={}){
@@ -137,7 +138,7 @@ export async function reconcileLetterApprovals(db:Db,{taskId=null,includeLegacy=
   if(!letter&&!sales&&!task.completion_reviewers?.length&&!task.completion_reviewer_id)continue;
   const author=task.reviewAuthor??task.assignee_id,extra=task.completion_reviewers??[];
   let route:Step[];
-  try{route=appendTaskReviewers(await completionPolicySteps(db,task,author),extra,author);}
+  try{route=await withCompletionCreator(db,task,author,appendTaskReviewers(await completionPolicySteps(db,task,author),extra,author));}
   catch(error){if(!(error instanceof AppError)||error.status!==422)throw error;continue;}
   if(route.length)await (await import('./workflow.js')).queueResultApproval(db,task,author,task.reviewResult??'',route,extra);
  }
@@ -190,14 +191,21 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
     return {...step,userId:replacement.userId,substituteFor:step.userId};
    return step;
   }):null);
-  const route=next?.length?next:approval.route;
+  let route=next?.length?next:approval.route;
+  if(approval.type==='completion'&&!approval.cancel_task){
+   // A change of importance or oversight cannot invalidate a decision already made.
+   const acted=approval.route.slice(0,approval.current_step);
+   const completed=new Set(acted.map(step=>step.userId));
+   route=[...acted,...route.filter(step=>!completed.has(step.userId))];
+   if(route.length===acted.length)route=approval.route;
+  }
   const routeIssue=policyIssue||next?.length===0||!policyApplies&&approval.type==='deadline'&&
    (recheck?route.some(step=>step.userId===approval.requester_id):!!approval.task_change?.routeIssue);
   const routeChanged=route.length!==approval.route.length||route.some((step,i)=>step.userId!==approval.route[i].userId);
   const change:ApprovalTaskChange={source,at:new Date().toISOString(),fields:changes,routeChanged,routeIssue};
   const revision=approval.action_revision+1;
   await db.query(`UPDATE approvals SET task_change=$2,task_version=$3,action_revision=$4,route=$5,
-   current_step=CASE WHEN $6 THEN 0 ELSE current_step END,
+   current_step=CASE WHEN $6 AND (type<>'completion' OR cancel_task) THEN 0 ELSE current_step END,
    deferred_until=CASE WHEN $6 OR $7 THEN NULL ELSE deferred_until END,
    approved_deadline=CASE WHEN $6 THEN NULL ELSE approved_deadline END,
    clarification_question=CASE WHEN $6 THEN NULL ELSE clarification_question END,
@@ -209,10 +217,37 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
    await db.query("UPDATE outbox SET withdrawn_at=now() WHERE dedupe_key LIKE $1 AND withdrawn_at IS NULL",['approval:'+approval.id+':%']);
   }
   if(!routeChanged&&!routeIssue)await carryApprovalBatch(db,approval.id,approval.current_step,approval.action_revision,revision);
-  if(routeChanged&&!routeIssue&&route[0].userId!==actorId)
-   await notify(db,after.id,route[0].userId,'Маршрут согласования изменился. Проверьте задачу #'+after.id,
+  const current=route[approval.type==='completion'&&!approval.cancel_task?approval.current_step:0];
+  if(routeChanged&&!routeIssue&&current.userId!==actorId)
+   await notify(db,after.id,current.userId,'Маршрут согласования изменился. Проверьте задачу #'+after.id,
     `approval:${approval.id}:route:${revision}`);
   await event(db,after.id,actorId,'approval_task_changed',source==='bitrix'?'Задача обновлена в Битрикс24 во время согласования':'Задача изменена в РУСПЭТ во время согласования',
    {approvalId:approval.id,change,previousRoute:approval.route,route});
+ }
+}
+
+// One-time repair: keep the original request, completed steps and all other reviewers.
+export async function restorePendingCompletionCreators(db:Db){
+ const {rows}=await db.query<Approval&{task:Task}>(`SELECT a.*,row_to_json(t) AS task
+  FROM approvals a JOIN tasks t ON t.id=a.task_id
+  WHERE a.type='completion' AND NOT a.cancel_task AND a.state='pending' AND a.canceled_at IS NULL
+   AND t.status='review' AND a.task_version=t.version ORDER BY t.id FOR UPDATE OF a,t`);
+ for(const a of rows){
+  const route=await withCompletionCreator(db,a.task,a.requester_id,a.route,a.current_step);
+  if(route===a.route)continue;
+  const previous=a.route[a.current_step].userId,current=route[a.current_step].userId;
+  await db.query(`UPDATE approvals SET route=$2,action_revision=action_revision+1,
+   deferred_until=CASE WHEN $3 THEN NULL ELSE deferred_until END WHERE id=$1`,
+   [a.id,JSON.stringify(route),previous!==current]);
+  if(previous!==current){
+   await db.query(`UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND recipient_id=$2
+    AND withdrawn_at IS NULL AND split_part(dedupe_key,':',2)=$3
+    AND split_part(dedupe_key,':',1) IN ('approval','clarification-answer','defer')`,[a.task_id,previous,a.id]);
+   if(!a.task_change?.routeIssue&&(!a.clarification_requested_at||a.clarification_answered_at))
+    await notify(db,a.task_id,current,'Проверьте результат перед руководителем продаж · #'+a.task_id,
+     `approval:${a.id}:restore-creator:${a.action_revision+1}`);
+  }
+  await event(db,a.task_id,null,'approval_route_changed','Восстановлена приёмка постановщиком перед руководителем продаж',
+   {approvalId:a.id,previousRoute:a.route,route});
  }
 }
