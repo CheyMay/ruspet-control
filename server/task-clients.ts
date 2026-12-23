@@ -35,27 +35,17 @@ function crmBindingsSql(taskFilter:string){
    ORDER BY archive.fetched_at DESC LIMIT 1
   ) a ON true
   WHERE o.portal IS NOT NULL
- ), tokens AS (
-  SELECT task_id,portal,split_part(ref,'_',1) AS kind,split_part(ref,'_',2) AS external_id,
-   bool_or(starts_with(ref,'CO_')) OVER(PARTITION BY task_id) AS has_company
+ ), company_ids AS (
+  SELECT DISTINCT task_id,portal,split_part(ref,'_',2) AS bitrix_id
   FROM task_refs CROSS JOIN LATERAL jsonb_array_elements_text(
    CASE WHEN jsonb_typeof(refs)='array' THEN refs ELSE jsonb_build_array(refs) END
   ) AS items(ref)
-  WHERE ref ~ '^(CO|D|C|L)_[1-9][0-9]{0,17}$'
- ), company_ids AS (
-  SELECT DISTINCT r.task_id,r.portal,
-   CASE WHEN r.kind='CO' THEN r.external_id ELSE
-    COALESCE(entity.raw->>'COMPANY_ID',entity.raw->>'companyId',entity.raw->>'company_id') END AS bitrix_id
-  FROM tokens r LEFT JOIN bitrix_archive_objects entity ON entity.portal=r.portal AND entity.external_id=r.external_id
-   AND entity.resource=CASE r.kind WHEN 'D' THEN 'deal' WHEN 'C' THEN 'contact' WHEN 'L' THEN 'lead' END
-   AND entity.parent_id='0' AND entity.deleted_at IS NULL
-  WHERE r.kind='CO' OR NOT r.has_company
+  WHERE ref ~ '^CO_[1-9][0-9]{0,17}$'
  ), crm_companies AS (
   SELECT ids.task_id,ids.portal,ids.bitrix_id,
    COALESCE(c.raw->>'TITLE',c.raw->>'title') AS archive_name
   FROM company_ids ids LEFT JOIN bitrix_archive_objects c ON c.portal=ids.portal AND c.resource='company'
    AND c.external_id=ids.bitrix_id AND c.parent_id='0' AND c.deleted_at IS NULL
-  WHERE ids.bitrix_id ~ '^[1-9][0-9]{0,17}$'
  )`;
 }
 
