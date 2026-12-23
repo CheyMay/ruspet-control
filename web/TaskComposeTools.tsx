@@ -16,8 +16,8 @@ export const templateExamples=[
  {name:'Проверить отгрузку',title:'Проверить готовность к отгрузке',description:'Сверить остаток, документы и дату отгрузки. В результате указать, что готово и какие вопросы открыты.',customFields:[{label:'Номер заказа',value:''}]}
 ];
 
-export function CompanyPicker({value,onChange,allowRegistry=false,onSaving,disabled=false}:{
- value:string|null;onChange:(value:string|null)=>void;allowRegistry?:boolean;onSaving?:(saving:boolean)=>void;disabled?:boolean;
+export function CompanyPicker({value,onChange,linkedNames,allowRegistry=false,onSaving,disabled=false}:{
+ value:string|null;onChange:(value:string|null)=>void;linkedNames?:string[];allowRegistry?:boolean;onSaving?:(saving:boolean)=>void;disabled?:boolean;
 }){
  const searchId=useId();
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[selected,setSelected]=useState<CompanyOption|null>(null);
@@ -66,11 +66,12 @@ export function CompanyPicker({value,onChange,allowRegistry=false,onSaving,disab
   finally{setSaving(false);onSaving?.(false);}
  }
  const current=selected?.id===value?selected:null;
+ const inherited=(!value&&linkedNames?.join(', '))||'';
  return <div className="compose-link-picker">
   <div className="compose-link-heading"><Building2 size={16} aria-hidden="true"/><span>Клиент из ОКБ</span></div>
   <div className="compose-link-current"><div>
-   <strong>{current?.name??(value?'Связанный клиент':'Без клиента')}</strong>{current?.tax_id&&<small>ИНН {current.tax_id}</small>}
-  </div><button type="button" className="text-button" aria-label={open?'Свернуть поиск клиента':value?'Сменить клиента':'Выбрать клиента'} aria-expanded={open} aria-controls={open?searchId:undefined} disabled={disabled||saving||registryBusy} onClick={()=>open?closeSearch():setOpen(true)}>{open?'Свернуть':value?'Сменить':'Выбрать'}</button>
+   <strong>{current?.name??(value?'Связанный клиент':inherited||'Без клиента')}</strong>{current?.tax_id&&<small>ИНН {current.tax_id}</small>}
+  </div><button type="button" className="text-button" aria-label={open?'Свернуть поиск клиента':value||inherited?'Сменить клиента':'Выбрать клиента'} aria-expanded={open} aria-controls={open?searchId:undefined} disabled={disabled||saving||registryBusy} onClick={()=>open?closeSearch():setOpen(true)}>{open?'Свернуть':value||inherited?'Сменить':'Выбрать'}</button>
    {value&&<button type="button" className="icon-button" aria-label="Убрать клиента" disabled={disabled||saving||registryBusy} onClick={()=>select(null)}>×</button>}
   </div>
   {open&&<div id={searchId} className="compose-link-search">
@@ -142,15 +143,6 @@ export function ParentTaskPicker({value,onChange,tasks,taskId}:{value:string;onC
    </div>}
   </div>}
  </div>;
-}
-export function CompanyReference({id,open}:{id:string;open:(id:string)=>void}){
- const [name,setName]=useState('');
- useEffect(()=>{
-  let current=true;
-  void api<CompanyOption>('/okb/companies/'+id).then(row=>{if(current)setName(row.name);}).catch(()=>{});
-  return()=>{current=false;};
- },[id]);
- return <p className="task-company-link">Компания · <button className="text-button" onClick={()=>open(id)}>{name||'Открыть в ОКБ'}</button></p>;
 }
 type Template={id:string;owner_id:string;name:string;content:TemplateContent;shared:boolean};
 export function TaskTemplates({user,canShare,read,apply}:{user:User;canShare:boolean;read:()=>TemplateContent;apply:(value:TemplateContent)=>void}){

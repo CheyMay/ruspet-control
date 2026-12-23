@@ -3,9 +3,8 @@ import {z} from 'zod';
 import {pool,type Db} from './db.js';
 import {okbPool,okbConfigured,requireOkbAccess,getCompany} from './okb.js';
 import {assert} from './domain.js';
-import {fieldValue} from './bitrix-fields.js';
 import {bitrixId} from './bitrix-sync.js';
-import {bitrixCompanyIds,importedTaskClient} from './task-clients.js';
+import {taskCrmCompanies,importedTaskClient} from './task-clients.js';
 import type {BitrixRequest} from './bitrix-rest.js';
 import type {User,Task} from '../shared/types.js';
 import type {ResponsibilityHint} from '../shared/company-responsibility.js';
@@ -74,12 +73,10 @@ export async function resolveCompanyResponsibility(task:Task,available:User[],db
    confirmedCompanyId=company?.id??null;
   }
   if(!explicitId){
-   const snapshot=(await db.query('SELECT s.raw,g.portal FROM bitrix_task_links l JOIN bitrix_task_snapshots s ON s.external_id=l.external_id CROSS JOIN bitrix_rest_gate g WHERE l.task_id=$1 AND g.id=1',[task.id])).rows[0];
-   const references=snapshot?.raw?fieldValue(snapshot.raw,'UF_CRM_TASK'):null;
-   const companies=bitrixCompanyIds(references);
+   const companies=await taskCrmCompanies([task.id],db);
    if(companies.length>1)return empty('В задаче несколько компаний. Выберите нужного клиента.');
    if(companies.length===1){
-    if(okbConfigured())company=(await okbPool().query<Company>('SELECT * FROM companies WHERE bitrix_portal=$1 AND bitrix_id=$2',[snapshot.portal||process.env.BITRIX_PORTAL,companies[0]])).rows[0]??null;
+    if(okbConfigured())company=(await okbPool().query<Company>('SELECT * FROM companies WHERE bitrix_portal=$1 AND bitrix_id=$2',[companies[0].portal,companies[0].bitrix_id])).rows[0]??null;
     if(!company)return empty('Компания из Битрикс24 ещё не найдена в ОКБ. Выберите клиента или исполнителя.');
     confirmedCompanyId=company.id;
    }

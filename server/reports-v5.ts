@@ -37,7 +37,7 @@ export async function captureFronts(db:Db,ownerIds:string[],now:Date){
  const day=moscowDay(now);
  for(const id of ownerIds){
   const exists=(await db.query('SELECT 1 FROM work_fronts WHERE user_id=$1 AND day=$2',[id,day])).rowCount;if(exists)continue;
-  const tasks=(await db.query('SELECT * FROM tasks WHERE assignee_id=$1',[id])).rows.filter(t=>!exclusionReason(t));
+  const tasks=(await db.query('SELECT * FROM ruspet_work_tasks WHERE assignee_id=$1',[id])).rows.filter(t=>!exclusionReason(t));
   await db.query('INSERT INTO work_fronts(user_id,day,captured_at,rows) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[id,day,now.toISOString(),JSON.stringify(frontTasks(tasks,day))]);
  }
 }
@@ -66,7 +66,7 @@ export async function generateReport(u:User,kind:string,slot:string,now:Date,raw
   const inView=(task:Task)=>(!controlledOnly||controlsTask(task,workScope))&&
    (split?split.teamFor(task)===view:view==='mine'?task.assignee_id===u.id:view==='created'?task.creator_id===u.id:team?team.has(task.assignee_id):true);
   const canRead=(task:Task)=>canSee(u,task)||!!split?.teamFor(task);
-  const current=(await db.query<Task>('SELECT * FROM tasks WHERE ($1::text IS NULL OR creator_id=$1) ORDER BY deadline NULLS LAST,id',[view==='created'?u.id:null])).rows.filter(canRead);
+  const current=(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE ($1::text IS NULL OR creator_id=$1) ORDER BY deadline NULLS LAST,id',[view==='created'?u.id:null])).rows.filter(canRead);
   const allowedIds=current.map(t=>t.id),allowed=new Set(allowedIds);
   const history=(await db.query('SELECT * FROM task_events WHERE task_id=ANY($1) ORDER BY created_at,id',[allowedIds])).rows as Event[];
   const byCurrent=new Map(current.map(t=>[t.id,t]));const byHistory=new Map<string,Event[]>();for(const e of history){const list=byHistory.get(e.task_id!)||[];list.push(e);byHistory.set(e.task_id!,list);}

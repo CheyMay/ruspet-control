@@ -16,7 +16,7 @@ export async function canReadCreatorTask(user:User,task:Task,db:Db){
 }
 
 export async function creatorViewTasks(user:User,creators:CreatorView[],db:Db){
- const {rows}=await db.query<Task>(`SELECT t.*, ${linkedTaskNumber} FROM tasks t
+ const {rows}=await db.query<Task>(`SELECT t.*, ${linkedTaskNumber} FROM ruspet_work_tasks t
   WHERE t.creator_id=ANY($1) AND EXISTS(
    SELECT 1 FROM task_creator_views v WHERE v.viewer_id=$2 AND v.creator_id=t.creator_id
   ) ORDER BY (t.status='completed'),t.deadline NULLS LAST,t.id`,[creators.map(item=>item.id),user.id]);

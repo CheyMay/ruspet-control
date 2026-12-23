@@ -13,7 +13,7 @@ import {resultSettingResource} from './bitrix-task-details.js';
 import {resultsResource} from './bitrix-results.js';
 import {businessDay} from '../shared/queues.js';
 import {taskRequiresResult} from '../shared/queues.js';
-import {bitrixId,remoteTask} from './bitrix-sync.js';
+import {bitrixId,remoteTask,stage} from './bitrix-sync.js';
 import {queueRefresh} from './bitrix-events.js';
 import {bitrixAllowsDirectCompletion,requiresTaskReview,taskAcceptanceSetting} from '../shared/actions.js';
 import {parsePrice,taskPrice} from '../shared/pricing.js';
@@ -64,8 +64,7 @@ export async function readLiveTask(request:BitrixRequest,externalId:string){
  const response=await request<{task:Record<string,unknown>}>('tasks.task.get',{taskId:externalId,select:await fullSelection()});
  const raw=response.task,normalized=remoteTask(raw||{});
  assert(normalized.id===externalId,409,'Битрикс24 вернул другой ID задачи.');
- await pool.query(`INSERT INTO bitrix_task_snapshots(external_id,snapshot,raw) VALUES($1,$2,$3)
- ON CONFLICT(external_id) DO UPDATE SET snapshot=excluded.snapshot,raw=excluded.raw,fetched_at=now()`,[externalId,JSON.stringify(normalized),JSON.stringify(raw)]);
+ await stage(normalized,pool,raw);
  return raw;
 }
 async function remoteValues(raw:Record<string,unknown>,cfg:Config,local?:Pick<Task,'creator_id'|'assignee_id'>):Promise<Values>{

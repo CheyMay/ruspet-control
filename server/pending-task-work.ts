@@ -24,6 +24,8 @@ export const visibleWeekendAssignmentNotice=`(NOT o.task_assignment OR EXISTS(
  AND t.status='active' AND ${latestTaskAssignment}
 ))`;
 
+export const visibleOutboxTask=`NOT EXISTS(SELECT 1 FROM ruspet_excluded_tasks e WHERE e.id=o.task_id)`;
+
 export const visibleControlNotice=`(o.read_at IS NOT NULL OR (o.dedupe_key NOT LIKE 'control:%' AND o.dedupe_key NOT LIKE 'remind:%') OR
  NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}))`;
 

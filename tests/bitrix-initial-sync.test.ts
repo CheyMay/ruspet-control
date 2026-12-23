@@ -691,9 +691,17 @@ test('excluded Bitrix staff stay out of staff sync, task import and active direc
  const former='bitrix-7101';
  await db.pool.query("INSERT INTO users(id,name,role,branch_id,position) VALUES($1,'Сотрудник другого отдела','employee','Москва','Фикстура')",[former]);
  await db.pool.query('INSERT INTO bitrix_user_links(user_id,external_id) VALUES($1,7101)',[former]);
- const oldTask=await createTask(admin,{title:'Архивная задача для проверки состава',description:'Фикстура',
+ const input={title:'Архивная задача для проверки состава',description:'Фикстура',
   assigneeId:former,price:1000,deadline:new Date(Date.now()+86400000).toISOString(),
-  important:false,customerRisk:false,plannedStart:null,plannedEnd:null,parentId:null});
+  important:false,customerRisk:false,plannedStart:null,plannedEnd:null,parentId:null};
+ const oldTask=await createTask(admin,input);
+ const snapshotTask=await createTask(admin,{...input,assigneeId:employee.id});
+ const unrelated=await createTask(admin,{...input,assigneeId:employee.id});
+ const formerWithoutMapping='bitrix-7102';
+ await db.pool.query("INSERT INTO users(id,name,role,branch_id,position) VALUES($1,'Bitrix 7102','employee','Москва','Фикстура')",[formerWithoutMapping]);
+ const orphaned=await createTask(admin,{...input,assigneeId:formerWithoutMapping});
+ await db.pool.query("INSERT INTO bitrix_task_snapshots(external_id,snapshot,raw) VALUES(97115,'{}',$1)",[JSON.stringify({createdBy:'7102'})]);
+ await db.pool.query("INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version) VALUES($1,97115,'{}',1)",[snapshotTask.id]);
  const session=await fetch(base+'/api/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:former})});
  assert.equal(session.status,200);
  const previousCookie=session.headers.get('set-cookie')!.split(';')[0];
@@ -728,9 +736,15 @@ test('excluded Bitrix staff stay out of staff sync, task import and active direc
  assert(!(await api(admin,'/system/access')).body.some((person:User)=>person.id===former));
  assert.equal((await fetch(base+'/api/auth/me',{headers:{Cookie:previousCookie}})).status,401);
  const detail=await api(admin,'/tasks/'+oldTask.id);
- assert.equal(detail.status,200);
- assert.equal(detail.body.task.assignee_id,former);
- assert.equal(detail.body.participants.find((person:User)=>person.id===former).name,'Сотрудник другого отдела');
+ assert.equal(detail.status,404);
+ const {bootstrap}=await import('../server/service.js');
+ const workspace=await bootstrap({...admin,root_access:true});
+ const hidden=[oldTask.id,snapshotTask.id,orphaned.id];
+ assert(workspace.tasks.some(task=>task.id===unrelated.id));
+ assert(!workspace.tasks.some(task=>hidden.includes(task.id)));
+ for(const task of hidden)assert.equal((await api(admin,'/tasks/'+task)).status,404);
+ assert.equal((await db.pool.query('SELECT count(*)::int AS count FROM tasks WHERE id=ANY($1)',[hidden])).rows[0].count,hidden.length);
+ assert.equal((await db.pool.query('SELECT assignee_id FROM tasks WHERE id=$1',[oldTask.id])).rows[0].assignee_id,former);
  assert.equal((await db.pool.query('SELECT external_id::text FROM bitrix_user_links WHERE user_id=$1',[former])).rows[0].external_id,'7101');
 });
 

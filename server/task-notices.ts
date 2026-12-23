@@ -62,7 +62,7 @@ function readyAssignments(rows:Assignment[],now:Date){
 
 async function planNotice(db:Db,user:User,now:Date,previous:NoticeRecord[],channel:'web'|'telegram',delivery:Delivery){
   const tasks=(await db.query<Task&{awaiting_decision:boolean}>(`SELECT t.*,${linkedTaskNumber},${hasPendingTaskApproval} AS awaiting_decision,${hasPendingTaskAcceptance} AS assignment_pending
-   FROM tasks t WHERE t.assignee_id=$1 AND t.status IN ('active','review')`,[user.id])).rows.filter(task=>canSee(user,task));
+   FROM ruspet_work_tasks t WHERE t.assignee_id=$1 AND t.status IN ('active','review')`,[user.id])).rows.filter(task=>canSee(user,task));
   if(!tasks.length)return null;
 
   const stamp=now.toISOString(),byId=new Map(tasks.filter(task=>task.status==='active'&&(!task.awaiting_decision||task.assignment_pending)).map(task=>[task.id,task]));
@@ -176,7 +176,7 @@ export async function taskNoticeScreen(user:User,ch:string,notice:TaskNotice,now
 export async function generateWebTaskNotices(now=new Date()){
  if(isMoscowWeekend(now))return;
  const users=(await pool.query<User>(`SELECT u.* FROM users u
-  WHERE EXISTS(SELECT 1 FROM tasks t WHERE t.assignee_id=u.id AND t.status='active')
+  WHERE EXISTS(SELECT 1 FROM ruspet_work_tasks t WHERE t.assignee_id=u.id AND t.status='active')
    AND (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
     OR (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id)
      AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=u.id AND s.expires_at>now())))`)).rows;

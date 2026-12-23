@@ -7,6 +7,7 @@ import {MockTaskProvider} from './providers.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {normalizeFile} from './bitrix-task-files.js';
 import {fullSelection} from './bitrix-fields.js';
+import {bitrixTaskCrmRefsSql} from './bitrix-crm-refs.js';
 import {bitrixMessageDeleted,registerBitrixComment} from './bitrix-comment-exchange.js';
 
 type Values={title:string;description:string;deadline:string|null};
@@ -39,7 +40,12 @@ export function planFields(base:Values,local:Values,remote:Values){
 }
 export async function stage(task:Remote,db:Db=pool,raw:Record<string,unknown>|null=null){
  await db.query(`INSERT INTO bitrix_task_snapshots(external_id,snapshot,raw) VALUES($1,$2,$3)
- ON CONFLICT(external_id) DO UPDATE SET snapshot=excluded.snapshot,raw=coalesce(excluded.raw,bitrix_task_snapshots.raw),fetched_at=now()`,[task.id,JSON.stringify(task),raw?JSON.stringify(raw):null]);
+ ON CONFLICT(external_id) DO UPDATE SET snapshot=excluded.snapshot,
+  raw=CASE WHEN excluded.raw IS NULL THEN bitrix_task_snapshots.raw
+   WHEN ${bitrixTaskCrmRefsSql('excluded.raw')} IS NULL AND ${bitrixTaskCrmRefsSql('bitrix_task_snapshots.raw')} IS NOT NULL
+    THEN excluded.raw || jsonb_build_object('UF_CRM_TASK',${bitrixTaskCrmRefsSql('bitrix_task_snapshots.raw')})
+   ELSE excluded.raw END,
+  fetched_at=now()`,[task.id,JSON.stringify(task),raw?JSON.stringify(raw):null]);
 }
 export async function scanProject(request:BitrixRequest,groupId:string,after:string,maxPages:number){
  let cursor=after,total=0;

@@ -100,7 +100,7 @@ async function scopedTasks(user:User,db:Db,analytics?:AnalyticsScope):Promise<Ta
  return (await db.query<Task>(`SELECT t.*, ${linkedTaskNumber}, ${hasPendingTaskAcceptance} AS assignment_pending,
   EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) AS approval_observed,
   ${taskApprovalAccessSql('t','$2')} AS approval_access
-  FROM tasks t WHERE $1 OR assignee_id=$2 OR creator_id=$2
+  FROM ruspet_work_tasks t WHERE $1 OR assignee_id=$2 OR creator_id=$2
   OR ($3 AND (branch_id=$4 OR starts_with(branch_id,$4 || ' / '))) OR assignee_id=ANY($5::text[])
   OR EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2)
   OR ${taskApprovalAccessSql('t','$2')}
@@ -130,11 +130,11 @@ async function loadWorkspaceTasks(user:User,db:Db){
 }
 async function taskFor(db:Db,id:string,user:User,lock=false,approvalAccess=false):Promise<Task> {
  if(lock)await lockDelegationChain(db,id);
- const task=(await db.query(`SELECT * FROM tasks WHERE id=$1${lock?' FOR UPDATE':''}`,[id])).rows[0];
+ const task=(await db.query(`SELECT * FROM ruspet_work_tasks WHERE id=$1${lock?' FOR UPDATE':''}`,[id])).rows[0];
  assert(task&&(canSee(user,task)||approvalAccess&&await hasTaskApprovalAccess(db,task,user)),404,'Задача не найдена или недоступна.'); return task;
 }
 async function workspaceTaskForRead(db:Db,id:string,user:User):Promise<Task>{
- const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+ const task=(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1',[id])).rows[0];
  assert(task,404,'Задача недоступна.');
  if(canSee(user,task))return task;
  if(await hasTaskApprovalAccess(db,task,user))return {...task,approval_access:true,workspace_read_only:true};

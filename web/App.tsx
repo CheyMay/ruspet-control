@@ -25,7 +25,6 @@ import {pushSectionStep} from './section-history.js';
 import {CommandPanel,type WorkspaceCommand} from './CommandPanel.js';
 import type {SearchHit} from '../shared/workspace-search.js';
 import {TaskGroupPicker,type TaskGroupsData} from './TaskGroups.js';
-import {CompanyReference} from './TaskComposeTools.js';
 import type {ClientDealRef} from '../shared/client-deals.js';
 import type {ProcessDraft} from './WorkDesign.js';
 import {BitrixActivity} from './BitrixActivity.js';
@@ -627,7 +626,7 @@ export function App(){
      {id==='state'&&<><Badge state={taskState(t)}>{taskState(t)==='overdue'?'Просрочена':undefined}</Badge>{(approval||t.status==='review')&&next?.userId&&<small>{next.label} · {userById(next.userId)?.name??next.userId}</small>}</>}
      {id==='transfers'&&(t.transfer_count||'—')}
      {id==='plan'&&(data!.workDays?.[t.id]?.split('-').reverse().join('.')||'—')}
-     {id==='client'&&((t.client_refs?.map(ref=>ref.name)??t.client_names)?.join(', ')||'—')}
+     {id==='client'&&((t.client_names??t.client_refs?.map(ref=>ref.name))?.join(', ')||'—')}
      {id==='acceptance'&&(requiresTaskReview(t)?'Обязательна':'По правилам задачи')}
      {id==='result'&&(taskRequiresResult(t)?'Обязателен':'По желанию')}
      {id==='reviewers'&&([...new Set([...(t.deadline_reviewers??[]),...(t.completion_reviewers??[])])].map(id=>userById(id)?.name??id).join(', ')||'—')}
@@ -742,8 +741,8 @@ export function App(){
  const ownerSelection=readFilterSelection(owner),selectedOwners=new Set(ownerSelection);
  const selectedCreators=new Set(readFilterSelection(creator)),selectedClients=new Set(readFilterSelection(client));
  const scopedCreators=new Set(scopedTasks.map(task=>task.creator_id));
- const taskClients=(task:Task)=>task.client_refs?.length?task.client_refs:
-  (task.client_names??[]).map(name=>({id:'name:'+name,name}));
+ const taskClients=(task:Task)=>[...(task.client_refs??[]),...(task.client_names??[])
+  .filter(name=>!task.client_refs?.some(ref=>ref.name===name)).map(name=>({id:'name:'+name,name}))];
  const clientOptions=[...new Map(scopedTasks.flatMap(taskClients).map(ref=>[ref.id,{value:ref.id,label:ref.name}])).values()]
   .sort((a,b)=>a.label.localeCompare(b.label,'ru'));
  const scopedOwners=new Set(scopedTasks.map(task=>task.assignee_id));
@@ -1121,6 +1120,11 @@ export function App(){
        {detail.task.fixed_start?<div><dt>Фиксированное время</dt><dd>{date(detail.task.fixed_start,true)}{detail.task.fixed_end&&' — '+date(detail.task.fixed_end,true)} МСК</dd></div>:
         <div><dt>День работы</dt><dd>{detail.workDay?.split('-').reverse().join('.')??'Не выбран'}</dd></div>}
        <div><dt>Цена</dt><dd>{formatPrice(detail.task)}</dd></div>
+       <div><dt>Клиент</dt><dd>{detail.task.client_names?.length?detail.task.client_names.map((name,index)=>{
+        const client=detail.task.client_refs?.find(ref=>ref.name===name);
+        return <span key={name}>{index>0&&', '}{client&&!cardReadOnly&&canUseOkb(data.user)?
+         <button type="button" className="text-button task-client-link" onClick={()=>openClient(client.id)}>{name}</button>:name}</span>;
+       }):'—'}</dd></div>
       </dl>
       {(cardApproval||nextTaskAction||detail.editAccess.canDecide)&&<TaskDecisionSummary
        title={cardApproval?(cardApprovalTurn?.clarification?'Ждёт ответа на уточнение':
@@ -1234,7 +1238,6 @@ export function App(){
      <Activity mode={cardPage==='details'?'visible':'hidden'}><section className="task-card-page task-card-details" aria-label="Детали задачи">
      <TaskCardDisclosure section="links" label="Связи, поручения и напоминания">
      <div className="task-card-links">
-     {!cardReadOnly&&canUseOkb(data.user)&&(detail.task.company_id?[detail.task.company_id]:detail.task.client_refs?.map(client=>client.id)??[]).map(id=><CompanyReference key={id} id={id} open={openClient}/>)}
      {!cardReadOnly&&detail.clientDeal&&canUseOkb(data.user)&&<div className="task-company-link">
       <span>Сделка</span> <button className="text-button" type="button" onClick={()=>openClient(detail.clientDeal!.companyId,detail.clientDeal!.id)}>{detail.clientDeal.name}</button>
       {detail.clientDeal.archivedAt&&<small> · в архиве</small>}
@@ -1251,8 +1254,6 @@ export function App(){
      {detail.task.parent_id&&<span>{taskIndex.has(detail.task.parent_id)?
       <button type="button" className="text-button" onClick={()=>void openTask(detail.task.parent_id!)}>Родительская задача</button>:'Родительская задача'} ·
       <TaskId number={taskIndex.has(detail.task.parent_id)?taskNumber(taskIndex.get(detail.task.parent_id)!):detail.task.parent_id}/></span>}
-     {(cardReadOnly||!canUseOkb(data.user)||!detail.task.company_id&&!detail.task.client_refs?.length)&&!!detail.task.client_names?.length&&
-      <p>Клиенты · {detail.task.client_names.join(', ')}</p>}
      {data.tasks.some(item=>item.parent_id===detail.task.id)&&<div className="task-subtask-list">
       <h3>Подзадачи · {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status==='completed').length} из {data.tasks.filter(item=>item.parent_id===detail.task.id&&item.status!=='canceled').length}</h3>{data.tasks.filter(item=>item.parent_id===detail.task.id).map(item=><span key={item.id}><TaskId number={taskNumber(item)}/> · <button type="button" className="text-button" onClick={()=>void openTask(item.id)}>{item.title}</button></span>)}
      </div>}
@@ -1412,7 +1413,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  const submission=detail.submissions.find(item=>item.state!=='recorded')??detail.submissions[0];
  const notes=detail.comments.filter(comment=>!comment.approval_id).slice(-3);
  const actorName=(id:string)=>data.users.find(user=>user.id===id)?.name;
- const clientNames=task.client_refs?.length?task.client_refs.map(client=>client.name):task.client_names;
+ const clientNames=task.client_names??task.client_refs?.map(client=>client.name);
  const quick=item.row?quickWorkActions({...data,approvals:detail.approvals,approvalScope:detail.approvalScope},
   {...item.row,task,needsAcceptance:!!personalPlan?.needsAcceptance}):null;
  const plannedToday=item.kind==='planned';

@@ -8,7 +8,7 @@ import {generateWebTaskNotices} from './task-notices.js';
 import {refreshFixedTaskAlerts} from './fixed-task-time.js';
 import {generateWebPlanNotices,visiblePlanNotice} from './personal-calendar.js';
 import {approvalNoticeKind,generatePushInvitations,noticeDeliveryTopic,topicOn} from './notifications.js';
-import {hasPendingTaskAcceptance,visibleDeadlineNotice} from './pending-task-work.js';
+import {hasPendingTaskAcceptance,visibleDeadlineNotice,visibleOutboxTask} from './pending-task-work.js';
 import type {ManagementNotice,User} from '../shared/types.js';
 import {accountUserId} from '../shared/work-user.js';
 import {isMoscowWeekend,weekendNoticeSql,weekendNoticeWindow} from '../shared/notification-time.js';
@@ -121,7 +121,7 @@ export async function deliverWebPush(now=new Date()){
    OR (o.management_notice IS NOT NULL AND o.management_notice->>'kind'<>'work-plan' OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
-   AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}
+   AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}
    AND NOT (${weekendNoticeSql('o.created_at')})
    AND o.created_at BETWEEN $1::timestamptz-interval '10 minutes' AND $1
    AND (o.dedupe_key NOT LIKE 'staff-review:%' OR EXISTS(SELECT 1 FROM telegram_registrations r
@@ -137,7 +137,7 @@ export async function deliverWebPush(now=new Date()){
    SELECT $1,s.endpoint,'sending' FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
    LEFT JOIN notification_preferences p ON p.user_id=s.user_id
    WHERE s.endpoint=$2 AND s.p256dh=$3 AND s.auth=$4 AND COALESCE(p.push_enabled,true)
-    AND s.user_id=(SELECT o.recipient_id FROM outbox o WHERE o.id=$1 AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleDeadlineNotice} AND ${readyAcceptancePush})
+    AND s.user_id=(SELECT o.recipient_id FROM outbox o WHERE o.id=$1 AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush})
    ON CONFLICT DO NOTHING`,[row.id,row.endpoint,row.p256dh,row.auth]);
   if(!claim.rowCount)continue;
   try{

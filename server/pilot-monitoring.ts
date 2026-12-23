@@ -46,7 +46,7 @@ function delegationReason(task:DelegationSource,defaultReason='Ждёт деле
 export async function delegationIntake(actor:User){
  assert(actor.role!=='employee',403,'Разбор поручений доступен руководителям.');
  const {rows}=await pool.query<DelegationSource>(`SELECT t.*, ${linkedTaskNumber}, ${delegationFields}
-  FROM tasks t JOIN users creator ON creator.id=t.creator_id ${delegationJoins}
+  FROM ruspet_work_tasks t JOIN users creator ON creator.id=t.creator_id ${delegationJoins}
   WHERE t.status='active' AND creator.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL
   AND (t.assignee_id=$1 OR EXISTS(SELECT 1 FROM org_substitutions s WHERE s.manager_id=t.assignee_id
    AND s.deputy_id=$1 AND s.revoked_at IS NULL AND s.starts_at<=now() AND s.ends_at>now()))
@@ -79,7 +79,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
   FROM users u JOIN ruspet_active_staff s USING(id) LEFT JOIN actions a ON a.actor_id=u.id WHERE u.role='employee'
   ORDER BY u.branch_id,u.name,u.id`,[Object.keys(activity)]),
   pool.query<DelegationRow>(`WITH sources AS (
-   SELECT t.id,t.branch_id,t.assignee_id,t.created_at,t.status FROM tasks t JOIN users u ON u.id=t.creator_id
+   SELECT t.id,t.branch_id,t.assignee_id,t.created_at,t.status FROM ruspet_work_tasks t JOIN users u ON u.id=t.creator_id
     WHERE u.position ILIKE '%налитик%' AND t.delegated_from_id IS NULL
   ), waiting AS (
    SELECT s.branch_id,s.assignee_id,count(*)::int AS pending,min(s.created_at) AS "oldestAt" FROM sources s
@@ -103,7 +103,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
   pool.query<DelegationSource&{assignmentAt:string|null;awaiting:boolean;plan_reason:string|null;review_on:string|null;effectivePlan:string|null}>(`SELECT t.*,${linkedTaskNumber},
    p.plan_reason,p.review_on,COALESCE(t.fixed_start,p.planned_at) AS "effectivePlan",${delegationFields},
    o.created_at AS "assignmentAt",COALESCE(p.requires_acceptance AND p.accepted_at IS NULL,false) AS awaiting
-   FROM tasks t JOIN users creator ON creator.id=t.creator_id
+   FROM ruspet_work_tasks t JOIN users creator ON creator.id=t.creator_id
    LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
    ${delegationJoins}
    LEFT JOIN LATERAL (SELECT created_at FROM outbox WHERE task_id=t.id AND recipient_id=t.assignee_id AND task_assignment
@@ -118,6 +118,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
    bool_or(e.kind='created') AND t.creator_id=t.assignee_id AND t.delegated_from_id IS NULL AS "selfCreated"
    FROM task_events e JOIN tasks t ON t.id=e.task_id
    WHERE e.created_at>=$1 AND e.kind IN ('created','task_completed')
+   AND NOT EXISTS(SELECT 1 FROM ruspet_excluded_tasks excluded WHERE excluded.id=t.id)
    AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id)
    GROUP BY t.id ORDER BY t.created_at,t.id`,[day+'T00:00:00+03:00']),
  ]);
@@ -165,7 +166,7 @@ export async function pilotMonitoring(actor:User,checkDay?:string){
   evening:clientChecks.rows.filter(row=>row.hasRequests===null||row.hasRequests&&!row.taskIds.length).map(row=>({...row,nextAt:new Date(Date.parse(row.requestedAt)+30*60000).toISOString()})),
  };
  const checkTaskIds=[...new Set(clientChecks.rows.flatMap(row=>row.taskIds))];
- const linked=checkTaskIds.length?(await pool.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE t.id=ANY($1)`,[checkTaskIds])).rows.filter(t=>canSee(actor,t)):[];
+ const linked=checkTaskIds.length?(await pool.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM ruspet_work_tasks t WHERE t.id=ANY($1)`,[checkTaskIds])).rows.filter(t=>canSee(actor,t)):[];
  const checks=clientChecks.rows.map(row=>({...row,tasks:row.taskIds.flatMap(id=>{
   const match=linked.find(t=>t.id===id);return match?[compact(match)]:[];
  })}));

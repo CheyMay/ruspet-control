@@ -4,7 +4,7 @@ import {compactTaskTitle} from '../shared/task-title.js';
 import type {User} from '../shared/types.js';
 import {pool,type Db} from './db.js';
 import {approvalNoticeKind,noticeDeliveryTopic,topicOn} from './notifications.js';
-import {visibleWeekendAssignmentNotice,visibleControlNotice,visibleDeadlineNotice} from './pending-task-work.js';
+import {visibleWeekendAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleOutboxTask} from './pending-task-work.js';
 import {validPlanAlert,visiblePlanNotice} from './personal-calendar.js';
 import {visibleTasks} from './service.js';
 
@@ -19,7 +19,7 @@ export async function collectWeekendReminders(window:Window){
  await pool.query(`INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at)
   SELECT gen_random_uuid(),a.task_id,a.recipient_id,
    'Напоминание за выходные · '||split_part(a.body,E'\\n',2),'weekend-reminder:'||a.id,a.due_at
-  FROM task_alerts a JOIN tasks t ON t.id=a.task_id AND t.status IN ('active','review')
+  FROM task_alerts a JOIN ruspet_work_tasks t ON t.id=a.task_id AND t.status IN ('active','review')
   WHERE a.kind='task' AND a.personal_plan_epoch IS NULL AND a.due_at>=$1 AND a.due_at<$2
    AND a.acknowledged_at IS NULL AND a.canceled_at IS NULL AND a.dedupe_key NOT LIKE 'fixed-task:%'
    AND (a.reminder_id IS NULL OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled
@@ -38,7 +38,7 @@ export async function weekendDigestRows(db:Db,user:User,window:Window,channel:Ch
   FROM outbox o LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
   WHERE o.recipient_id=$1 AND o.created_at>=greatest($2::timestamptz,$4::timestamptz) AND o.created_at<$3
    AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleWeekendAssignmentNotice} AND ${visiblePlanNotice}
-   AND ${visibleControlNotice} AND ${visibleDeadlineNotice}
+   AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
    AND o.dedupe_key NOT LIKE 'enable-push:%' AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND o.task_notice IS NULL
    AND (${channel==='telegram'?`NOT EXISTS(SELECT 1 FROM telegram_delivery d WHERE d.outbox_ids ? o.id::text)
     AND NOT EXISTS(SELECT 1 FROM task_alert_deliveries d WHERE d.alert_id=o.personal_plan_alert_id)`:

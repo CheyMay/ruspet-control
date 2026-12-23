@@ -51,7 +51,7 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   const scope=await loadAnalyticsScope(user,db);
   const raw=(await db.query<Task&{pending:boolean}>(`SELECT
    t.id,t.title,t.branch_id,t.assignee_id,t.creator_id,t.created_at,t.completed_at,t.status,t.deadline,t.company_id,t.source_fields,
-   (t.status<>'completed' AND ${hasPendingTaskApproval}) AS pending FROM tasks t`)).rows;
+   (t.status<>'completed' AND ${hasPendingTaskApproval}) AS pending FROM ruspet_work_tasks t`)).rows;
   const clientBranches=await analyticsClientBranches(raw.filter(t=>scope.salesIds.has(t.assignee_id)),db);
   const candidates=raw.map(task=>({...task,branch_id:clientBranches.get(task.id)??task.branch_id})).filter(scope.visible);
   const date=businessDay(now),nextWorkday=nextBusinessDay(date);

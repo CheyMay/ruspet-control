@@ -73,7 +73,13 @@ async function peopleFor(request:BitrixRequest,raw:Record<string,unknown>,db:Db=
 async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=false,historical=false){
  const remote=remoteTask(raw);
  const parties=[remote.responsibleId,remote.createdBy].filter((id):id is string=>!!id);
- if((await excludedBitrixIds(parties)).size)return {ignored:excludedBitrixStaff};
+ if((await excludedBitrixIds(parties)).size){
+  // Keep the observed parties of an already known task so it stays outside
+  // the working lists even while a later notification is being processed.
+  await pool.query(`UPDATE bitrix_task_snapshots SET snapshot=snapshot||$2::jsonb WHERE external_id=$1`,
+   [remote.id,JSON.stringify({responsibleId:remote.responsibleId,createdBy:remote.createdBy})]);
+  return {ignored:excludedBitrixStaff};
+ }
  if(await linkCreatedTaskFromEvent(request.portal!,raw))return {changed:false,conflict:false,linkedCreation:true};
  if(adopt&&remote.responsibleId){
   const scope=await pool.query(`SELECT 1 FROM bitrix_user_links WHERE external_id=$1::text::bigint

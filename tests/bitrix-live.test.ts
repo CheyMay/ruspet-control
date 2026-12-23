@@ -1020,3 +1020,19 @@ test('a newly received ordinary Bitrix task is planned when creation and deadlin
  assert.equal(detail.personalPlan?.needsAcceptance,false);
  assert.equal(detail.task.deadline,deadline);
 });
+
+test('partial REST responses retain the last CRM binding and an explicit empty value clears it',async()=>{
+ const id='98261',request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const item={id,title:'Проверить привязку клиента',description:'Проверка',deadline:null,
+  status:'2',responsibleId:'202',createdBy:'201',ufCrmTask:['CO_801']};
+ remote.set(id,item);
+ await live.readLiveTask(request,id);
+ const {ufCrmTask,...partial}=item;
+ remote.set(id,partial);
+ await live.readLiveTask(request,id);
+ const refs=async()=>(await db.pool.query("SELECT coalesce(raw->'ufCrmTask',raw->'UF_CRM_TASK') refs FROM bitrix_task_snapshots WHERE external_id=$1",[id])).rows[0].refs;
+ assert.deepEqual(await refs(),ufCrmTask);
+ remote.set(id,{...partial,ufCrmTask:[]});
+ await live.readLiveTask(request,id);
+ assert.deepEqual(await refs(),[]);
+});

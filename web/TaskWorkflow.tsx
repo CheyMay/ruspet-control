@@ -455,7 +455,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    <label>Срок после запуска · часов<input name="deadlineHours" type="number" min="1" max="8760" placeholder="Без срока" value={schedule.deadlineHours??''} onChange={e=>setSchedule({...schedule,deadlineHours:e.target.value})}/></label>
   </div>}
   <div className="editor-grid compose-links">
-   {deal?<div className="inline-note">Сделка · {deal.name}</div>:canLink&&<CompanyPicker value={companyId} allowRegistry disabled={busy} onSaving={setCompanySaving} onChange={value=>{setEdited(true);setCompanyId(value);setExtra(current=>({...current,companyChosen:'true'}));}}/>}
+   {deal?<div className="inline-note">Сделка · {deal.name}</div>:canLink&&<CompanyPicker value={companyId} linkedNames={task&&!task.company_id?task.client_names:undefined} allowRegistry disabled={busy} onSaving={setCompanySaving} onChange={value=>{setEdited(true);setCompanyId(value);setExtra(current=>({...current,companyChosen:'true'}));}}/>}
    {!step&&mode!=='conditional'&&<ParentTaskPicker tasks={taskLinks} taskId={task?.id} value={extra.parentId??parent?.id??initial?.parent_id??''}
     onChange={id=>{setEdited(true);setExtra(current=>({...current,parentId:id}));}}/>}
   </div>

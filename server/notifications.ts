@@ -6,7 +6,7 @@ import {notificationTopics,type NotificationPreferences} from '../shared/notific
 import {pool,transaction,type Db} from './db.js';
 import {event,visibleTasks} from './service.js';
 import {visiblePlanNotice} from './personal-calendar.js';
-import {hasPendingTaskAcceptance,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleWeekendAssignmentNotice} from './pending-task-work.js';
+import {hasPendingTaskAcceptance,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleWeekendAssignmentNotice,visibleOutboxTask} from './pending-task-work.js';
 import {assert,canSee} from './domain.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
 import type {Notification,Task,User} from '../shared/types.js';
@@ -72,7 +72,7 @@ export async function taskNotifications(userId:string,tasks:string[],db:Db,{unre
   CROSS JOIN LATERAL (SELECT coalesce(l.external_id::text,'R'||t.local_number,o.task_id) AS display) number
   WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visiblePlanNotice}
    AND (${visibleAssignmentNotice} OR ${weekendNoticeSql('o.created_at')} AND o.task_assignment AND ${visibleWeekendAssignmentNotice})
-   AND ${visibleControlNotice} AND ${visibleDeadlineNotice}
+   AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
    AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
    AND (o.task_id IS NULL OR o.task_id=ANY($2)) AND (NOT $3 OR o.read_at IS NULL)
    AND ($4 OR o.personal_plan_alert_id IS NULL)

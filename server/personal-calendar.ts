@@ -75,7 +75,7 @@ export async function assignmentWorkload(db:Db,users:string[],excludeId:string,d
   .filter(day=>(!last||day<=last)&&!(deadline&&Date.parse(deadline)<=+now));
  const rows=days.length?(await db.query<{userId:string;day:string;count:number;fixed:import('../shared/personal-calendar.js').DayWorkload['fixed']}>(`WITH slots AS (
   SELECT t.assignee_id,((coalesce(t.fixed_start,p.planned_at)) AT TIME ZONE 'Europe/Moscow')::date AS day,t.fixed_start,t.fixed_end
-  FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+  FROM ruspet_work_tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
   WHERE t.assignee_id=ANY($1) AND t.id<>$2 AND t.status='active'
  )
  SELECT assignee_id AS "userId",day,count(*)::int,
@@ -123,14 +123,14 @@ export async function requireTaskAcceptance(user:User,task:Task,db:Db){
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
  if(user.root_access&&!user.owner_account_id||!taskIds.length)return [];
  return (await db.query<{id:string}>(`SELECT t.id FROM personal_task_plans p
-  JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
+  JOIN ruspet_work_tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
   WHERE p.user_id=$1 AND t.id=ANY($2) AND t.status='active' AND p.requires_acceptance AND p.accepted_at IS NULL ORDER BY t.id`,
  [user.id,taskIds])).rows.map(row=>row.id);
 }
 
 export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof taskPlanInput>,connection?:Db,approvedBy?:string){
  async function save(db:Db){
-  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  const task=(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
   assert(task&&canSee(user,task),404,'Задача недоступна.');
   const current=await taskPersonalPlan(user,task,db);
   assert(current,403,'План задачи может заполнить только исполнитель.');
@@ -213,7 +213,7 @@ export async function personalPlanningQueues(user:User,now=new Date(),db:Db=pool
  const today=businessDay(now);
  const {rows}=await db.query<Task&Partial<PlanRow>>(`SELECT t.*, ${linkedTaskNumber},
   p.requires_acceptance,p.accepted_at,p.planned_at,p.revision,p.plan_reason,p.review_on,p.deferred_from
-  FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+  FROM ruspet_work_tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
   WHERE t.assignee_id=ANY($1) AND t.status='active' AND t.fixed_start IS NULL
    AND NOT ${hasPendingTaskApproval}
    AND (p.planned_at IS NULL OR p.planned_at<($2::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')
@@ -231,7 +231,7 @@ export async function personalPlanningQueues(user:User,now=new Date(),db:Db=pool
 
 export async function bulkPlanTasks(user:User,input:z.infer<typeof bulkPlanInput>){
  const ids=[...new Set(input.ids)];
- const {rows}=await pool.query<Task>(`SELECT * FROM tasks WHERE id=ANY($1) AND assignee_id=ANY($2) AND status='active'
+ const {rows}=await pool.query<Task>(`SELECT * FROM ruspet_work_tasks WHERE id=ANY($1) AND assignee_id=ANY($2) AND status='active'
   ORDER BY deadline NULLS LAST,(priority='high') DESC,id`,[ids,[user.id,accountUserId(user)]]);
  const results:{id:string;plannedDay?:string|null;error?:string}[]=ids.filter(id=>!rows.some(task=>task.id===id)).map(id=>({id,error:'Задача недоступна для планирования.'}));
  for(const task of rows){
@@ -255,16 +255,16 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const first=calendarMonthInput.parse(month)+'-01';
  const identities=[user.id,accountUserId(user)];
  const plans=(await db.query<Task&PlanRow>(`SELECT t.*,${linkedTaskNumber},p.requires_acceptance,p.accepted_at,p.planned_at,p.revision
-  FROM personal_task_plans p JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
+  FROM personal_task_plans p JOIN ruspet_work_tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
   WHERE p.user_id=ANY($1) AND t.status='active' AND (p.planned_at >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
    AND p.planned_at < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow'
    OR p.requires_acceptance AND p.accepted_at IS NULL AND t.status='active')
   ORDER BY p.planned_at NULLS LAST,t.updated_at DESC,t.id`,[identities,first])).rows.filter(task=>canSee(user,task));
- const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status='active'
+ const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM ruspet_work_tasks t WHERE assignee_id=ANY($1) AND status='active'
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[identities,first])).rows
   .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
- const fixed=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM tasks t WHERE assignee_id=ANY($1) AND status='active'
+ const fixed=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM ruspet_work_tasks t WHERE assignee_id=ANY($1) AND status='active'
   AND fixed_start >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND fixed_start < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY fixed_start,id`,[identities,first])).rows
   .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status,fixed_start,fixed_end})=>
@@ -289,7 +289,7 @@ export async function saveStaffWork(user:User,date:string,input:z.infer<typeof s
  return result.rows[0];
 }
 
-export const validPlanAlert=`EXISTS(SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.status='active'
+export const validPlanAlert=`EXISTS(SELECT 1 FROM ruspet_work_tasks t WHERE t.id=a.task_id AND t.status='active'
  AND t.assignee_id=a.recipient_id AND (
   t.fixed_start IS NULL AND t.assignment_epoch=a.personal_plan_epoch
   OR t.fixed_start IS NOT NULL AND starts_with(a.dedupe_key,'fixed-task:'||t.id||':'||t.fixed_revision||':')
@@ -311,7 +311,7 @@ export async function notifyEveningPlan(now:Date){
  await pool.query(`INSERT INTO outbox(id,recipient_id,body,dedupe_key,management_notice,created_at)
   SELECT gen_random_uuid(),t.assignee_id,'На сегодня осталось задач по плану: '||count(*)||'. Проверьте и перенесите незавершённое.',
    'plan-review:'||$2||':'||t.assignee_id,jsonb_build_object('kind','plan-review','day',$2),$1
-  FROM tasks t JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
+  FROM ruspet_work_tasks t JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
   WHERE t.status='active' AND t.fixed_start IS NULL AND (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=$2::date
   GROUP BY t.assignee_id ON CONFLICT(dedupe_key) DO NOTHING`,[now.toISOString(),day]);
 }

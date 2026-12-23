@@ -462,3 +462,43 @@ test('client deals group local and Bitrix tasks without changing deadlines, vers
  assert.equal((await request(director,'/undo',{id:undo.data.id,confirmed:true})).status,200);
  assert.equal((await row(local)).client_deal_id,deal);
 });
+
+test('CRM elements connect task and company views through a recorded deal or contact',async()=>{
+ const service=await import('../server/service.js');
+ const portal='fixture.bitrix24.ru',companyRow=await company();
+ await okb.okbPool().query('UPDATE companies SET bitrix_portal=$1,bitrix_id=7512 WHERE id=$2',[portal,companyRow.id]);
+ const {rows:[run]}=await db.pool.query("INSERT INTO bitrix_archive_runs(id,portal,state,scope) VALUES(gen_random_uuid(),$1,'ready','{}') RETURNING id",[portal]);
+ const archive=(resource:string,id:string,raw:object)=>db.pool.query(
+  'INSERT INTO bitrix_archive_objects(portal,resource,external_id,raw,run_id) VALUES($1,$2,$3,$4,$5)',[portal,resource,id,JSON.stringify(raw),run.id],
+ );
+ await archive('deal','7515',{ID:'7515',COMPANY_ID:'7512'});
+ await archive('contact','7515',{ID:'7515',COMPANY_ID:'7512'});
+ await archive('contact','7516',{ID:'7516',COMPANY_ID:'0'});
+ await archive('company','7517',{ID:'7517',TITLE:'Компания только в архиве'});
+ const items=await Promise.all(Array.from({length:5},()=>source()));
+ const refs=[['D_7515','C_7515'],['C_7515'],['D_7515','CO_7517'],['C_7516'],null];
+ for(const [i,id] of items.entries()){
+  const external=7520+i;
+  const raw=refs[i]===null?{}:{UF_CRM_TASK:refs[i]};
+  await db.pool.query("INSERT INTO bitrix_task_snapshots(external_id,snapshot,raw) VALUES($1,'{}',$2)",[external,JSON.stringify(raw)]);
+  await db.pool.query("INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version) VALUES($1,$2,'{}',1)",[id,external]);
+ }
+ await archive('tasks','7524',{id:'7524',ufCrmTask:['D_7515']});
+
+ for(const id of [items[0],items[1],items[4]]){
+  const detail=await service.detail(director,id);
+  assert.deepEqual(detail.task.client_refs,[{id:companyRow.id,name:companyRow.name}]);
+  assert.equal((await workflow.delegationTargets(lead,id)).responsibility.confirmedCompanyId,companyRow.id);
+ }
+ assert.deepEqual((await service.detail(director,items[2])).task.client_names,['Компания только в архиве']);
+ assert.deepEqual((await service.detail(director,items[2])).task.client_refs,[]);
+ assert.equal((await service.detail(director,items[3])).task.client_refs,undefined);
+ const work=await request(director,'/okb/companies/'+companyRow.id+'/work');
+ assert.equal(work.status,200);
+ assert.deepEqual(work.data.tasks.map((t:Task)=>t.id).sort(),[items[0],items[1],items[4]].sort());
+
+ await db.pool.query("UPDATE bitrix_task_snapshots SET raw='{\"ufCrmTask\":[]}' WHERE external_id=7524");
+ assert.equal((await service.detail(director,items[4])).task.client_refs,undefined);
+ const after=await request(director,'/okb/companies/'+companyRow.id+'/work');
+ assert(!after.data.tasks.some((t:Task)=>t.id===items[4]));
+});
