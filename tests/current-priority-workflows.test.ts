@@ -984,3 +984,21 @@ test('adding oversight after the creator approved keeps their decision and other
   assert.equal((await task(id)).status,'completed');
  }finally{await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');}
 });
+
+test('the executor confirms a fixed time in the bot without choosing a second day',async()=>{
+ const {saveFixedTime}=await import('../server/fixed-task-time.js');
+ const bot=await import('../server/bot.js');
+ const {id}=await workflow.createTask(director,input(worker.id));
+ const day=businessDay(new Date(Date.now()+86400000));
+ await saveFixedTime(director,id,{start:day+'T13:00:00+03:00',end:day+'T14:00:00+03:00',version:1,revision:0});
+ const channel='fixed-assignment-confirmation';
+ const card=await bot.botView(worker,channel,{op:'task',id});
+ const confirm=card.buttons.flat().find(item=>item.text==='Подтвердить время');
+ assert(confirm,card.text);
+ assert(!card.buttons.flat().some(item=>/ознаком/i.test(item.text)));
+ await bot.botClick(worker,channel,confirm.token);
+ const detail=await service.detail(worker,id);
+ assert.equal(detail.personalPlan?.plannedDay,day);
+ assert.equal(detail.personalPlan?.needsAcceptance,false);
+ assert.equal(detail.task.status,'active');
+});

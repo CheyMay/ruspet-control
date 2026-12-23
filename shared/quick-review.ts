@@ -7,7 +7,7 @@ import {isWorkingUser} from './work-user.js';
 import {workBuckets,type WorkQueue,type WorkTask} from './work-queue.js';
 
 export const quickReviewLabels={
- assignment:'Ознакомление',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
+ assignment:'Новые задачи',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
  decision:'Переносы',cancel:'Отмена задачи',rework:'Доработка',unplanned:planningQueueLabels.unplanned,
  replan:planningQueueLabels.overdue,planned:planningQueueLabels.today,
 } as const;

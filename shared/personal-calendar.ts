@@ -6,6 +6,12 @@ export function lastDeferralDay(start:string,deadline?:string|null){
  return deadline&&businessDay(deadline)<limit?businessDay(deadline):limit;
 }
 
+export function assignmentPlanLabel(task:Pick<Task,'deadline'|'fixed_start'|'fixed_end'>,now:Date){
+ if(task.deadline&&Date.parse(task.deadline)<=+now)return 'Открыть задачу';
+ if(task.fixed_start)return task.fixed_end&&Date.parse(task.fixed_end)<=+now?'Взять в работу':'Подтвердить время';
+ return 'Запланировать';
+}
+
 export type TaskPersonalPlan={
  epoch:number;revision:number;needsAcceptance:boolean;acceptedAt:string|null;plannedDay:string|null;
  plannedAt:string|null; suggestedDay?:string|null; suggestedByManager?:boolean; planReason?:string|null; reviewOn?:string|null; deferredFrom?:string|null;

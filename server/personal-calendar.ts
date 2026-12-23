@@ -112,7 +112,7 @@ export async function taskAssignmentSummary(task:Task,plan:TaskPersonalPlan|null
 
 export async function requireTaskAcceptance(user:User,task:Task,db:Db){
  if(isWorkingUser(user,task.assignee_id))
-  assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Ознакомьтесь с задачей и выберите день работы.');
+  assert(!completionBlockedByAcceptance(task,(await taskPersonalPlan(user,task,db))?.needsAcceptance),409,'Сначала запланируйте задачу или подтвердите фиксированное время.');
 }
 export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
  if(user.root_access&&!user.owner_account_id||!taskIds.length)return [];
@@ -138,7 +138,7 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
   const samePlan=current.plannedDay===plannedDay&&(current.planReason??null)===planReason&&(current.reviewOn??null)===reviewOn;
   if(current.revision===input.revision+1&&samePlan&&(!input.accept||current.acceptedAt))return current;
   assert(current.revision===input.revision,409,'План уже изменился. Обновите карточку.');
-  assert(current.needsAcceptance===input.accept,409,current.needsAcceptance?'Сначала подтвердите ознакомление с задачей.':'Ознакомление уже подтверждено.');
+  assert(current.needsAcceptance===input.accept,409,current.needsAcceptance?'Откройте задачу и сохраните план.':'План уже изменился. Обновите карточку.');
   if(plannedDay){
    if(task.fixed_start)assert(plannedDay===businessDay(task.fixed_start),400,'День работы задан фиксированным временем задачи.');
    checkPersonalPlanDay(plannedDay,task.deadline,now);

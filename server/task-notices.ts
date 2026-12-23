@@ -1,3 +1,4 @@
+import {assignmentPlanLabel} from '../shared/personal-calendar.js';
 import {isMoscowWeekend,weekendNoticeSql} from '../shared/notification-time.js';
 import {randomUUID} from 'node:crypto';
 import {pool,transaction,type Db} from './db.js';
@@ -137,7 +138,7 @@ function noticeContent(notice:TaskNotice,now:Date){
   sections.push({heading:label+' · '+total,lines});
  };
  if(needsAcceptance.length){
-  sections.push({heading:needsAcceptance.length===1?'У вас новая задача к ознакомлению':'У вас новые задачи к ознакомлению',
+  sections.push({heading:needsAcceptance.length===1?'У вас новая задача':'У вас новые задачи',
    lines:needsAcceptance.map(task=>'#'+taskNumber(task)+' · '+compactTaskTitle(task.title,180))});
  }
  add('Просрочены с прошлых дней',notice.overdue);
@@ -153,7 +154,9 @@ export async function taskNoticeScreen(user:User,ch:string,notice:TaskNotice,now
  const {sections,taskIds,hasDeadlines,hasAssignments,needsAcceptance}=noticeContent(notice,now);
  const accept=await Promise.all(notice.assignments.filter(task=>task.assignment_pending).slice(0,3).map(async task=>{
   const plan=await taskPersonalPlan(user,task);
-  return plan?.needsAcceptance?{id:task.id,button:button('Ознакомлен #'+taskNumber(task),'ack_assignment',{
+  const label=assignmentPlanLabel(task,now);
+  if(label==='Открыть задачу')return {id:task.id,button:button('Открыть #'+taskNumber(task),'task',{id:task.id})};
+  return plan?.needsAcceptance?{id:task.id,button:button(label+' #'+taskNumber(task),'ack_assignment',{
    id:task.id,kind:'accept_assignment',version:plan.epoch,revision:plan.revision,list:{op:'personal_plan',filter:'awaiting'}
   })}:null;
  }));
@@ -163,7 +166,7 @@ export async function taskNoticeScreen(user:User,ch:string,notice:TaskNotice,now
  const buttons=taskIds.filter(id=>!direct.some(item=>item.id===id)).map(id=>button('#'+(numbers.get(id)??id),'task',{id}));
  return htmlScreen(user,ch,sections.map(s=>'<b>'+h(s.heading)+'</b>\n'+s.lines.map(h).join('\n')).join('\n\n'),[
   ...direct.map(item=>[item.button]),
-  ...(needsAcceptance?[[button('Все задачи к принятию','personal_plan',{filter:'awaiting'})]]:[]),
+  ...(needsAcceptance?[[button('Все новые задачи','personal_plan',{filter:'awaiting'})]]:[]),
   ...Array.from({length:Math.ceil(buttons.length/3)},(_,i)=>buttons.slice(i*3,i*3+3)),
   [...(hasDeadlines?[notice.prepare?button('Задачи к 15:00','tasks',{filter:'my_due'}):button(workQueueTitle,'inbox')]:[]),
    ...(hasAssignments&&!needsAcceptance?[button('Мои задачи','tasks',{filter:'mine'})]:[])]

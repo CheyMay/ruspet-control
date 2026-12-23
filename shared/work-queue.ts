@@ -1,3 +1,4 @@
+import {assignmentPlanLabel} from './personal-calendar.js';
 import {actionItems,activeTaskApproval,canReview,taskNextAction,type ActionItem} from './actions.js';
 import {isWorkingUser} from './work-user.js';
 import {businessDay} from './queues.js';
@@ -12,7 +13,7 @@ export type WorkScope='mine'|TeamScope;
 export type WorkTask={
  task:Task;bucket:WorkBucket;deadlineState:'earlier'|'expired'|'today'|null;
  ownerId:string|null;action:ActionItem|null;needsAcceptance:boolean;pendingApproval:boolean;
- label:string;tab:'info'|'discussion'|'approvals'|'result';
+ label:string;tab:'info'|'plan'|'discussion'|'approvals'|'result';
 };
 export type WorkQueue=Record<WorkBucket,WorkTask[]>;
 const priority:Record<ActionItem['kind'],number>={clarification:0,decision:1,review:2,answer:3,rework:4,edit_permission:5,delegation_clarification:0};
@@ -69,8 +70,8 @@ export function workQueue(data:Bootstrap,scope:WorkScope='mine'):WorkQueue{
   else continue;
   const action=waiting?null:related;
   const accept=needsAcceptance&&!pendingApproval;
-  const label=accept?'Принять назначение':action?.label??turn?.label??'Проверить состояние задачи';
-  const tab=accept?'info':action?tabs[action.kind]:pendingApproval?'approvals':task.status==='review'?'result':'info';
+  const label=accept?assignmentPlanLabel(task,now):action?.label??turn?.label??'Проверить состояние задачи';
+  const tab=accept&&isWorkingUser(user,task.assignee_id)&&label!=='Открыть задачу'?'plan':accept?'info':action?tabs[action.kind]:pendingApproval?'approvals':task.status==='review'?'result':'info';
   queue[bucket].push({task,bucket,deadlineState:deadline,ownerId:action?.ownerId??turn?.userId??null,
    action,needsAcceptance:accept,pendingApproval,label,tab});
  }

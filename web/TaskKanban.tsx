@@ -32,7 +32,7 @@ function TaskBoardCard({task,names,viewerId,now,open,startDrag,endDrag}:{task:Ta
   </span></span>
   <button type="button" className="kanban-card-title" onClick={event=>{event.stopPropagation();open(task.id);}}>{task.title}</button>
   {(task.assignment_pending||task.priority==='high'||task.critical)&&<span className="task-flags">
-   {task.assignment_pending&&<small>Не принята</small>}{task.priority==='high'&&<small>Высокий приоритет</small>}{task.critical&&<small>Критичная</small>}
+   {task.assignment_pending&&<small>Новое назначение</small>}{task.priority==='high'&&<small>Высокий приоритет</small>}{task.critical&&<small>Критичная</small>}
   </span>}
   {!!task.client_names?.length&&<span className="kanban-client">{task.client_names.join(' · ')}</span>}
   {due&&<span className="kanban-card-deadline"><CalendarDays size={15} aria-hidden="true"/><time dateTime={task.deadline!}>{due}</time></span>}

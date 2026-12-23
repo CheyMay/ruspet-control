@@ -203,10 +203,7 @@ async function prompt(u:User,ch:string,d:Dialog,db:Db){
   if(task.deadline&&Date.parse(task.deadline)<=+now){
    await saveDialog(db,u,ch,{payload:{op:'context',id:d.payload.id},fields:[],index:0,values:{}},15);
    const card=await renderBotTask(u,ch,{op:'task',id:d.payload.id,list:d.payload.list},db);
-   const ack=d.payload.kind==='accept_assignment' ? await screen(u,ch,'',[
-    [button('Ознакомиться без плана','confirm',{...d.payload,op:'confirm',values:{skipPlan:'true'}})]
-   ],db):null;
-   return {...card,text:'Крайний срок прошёл '+date(task.deadline)+' МСК.\n\n'+card.text,buttons:[...(ack?.buttons??[]),...card.buttons]};
+   return {...card,text:'Крайний срок прошёл '+date(task.deadline)+' МСК.\n\n'+card.text};
   }
   const quick=[choose('Сегодня',today)];
   if(!lastDay||tomorrow<=lastDay)quick.push(choose('Завтра',tomorrow));
@@ -465,7 +462,8 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
    }
    const saved=await saveTaskPlan(u,p.id!,taskPlanInput.parse({epoch:p.version,revision:p.revision,accept,plannedDay,deferral:defer?{reason:p.values?.reason,reviewOn:p.values?.reviewOn}:undefined}));
    const card=await renderBotTask(u,ch,{op:'task',id:p.id,list:p.list},db);
-   const text=(accept?'Ознакомление подтверждено. ':'')+(saved.plannedDay?'День в календаре — '+dayText(saved.plannedDay)+' МСК.':saved.reviewOn?'Повторная проверка — '+dayText(saved.reviewOn)+'.':'');
+   const text=saved.plannedDay?'День в календаре — '+dayText(saved.plannedDay)+' МСК.':
+    saved.reviewOn?'Повторная проверка — '+dayText(saved.reviewOn)+'.':'Задача взята в работу.';
    const response={...card,text:text.trim()+'\n\n'+card.text};
    await db.query('UPDATE bot_buttons SET receipt=$2 WHERE token=$1',[token,JSON.stringify(response)]);
    await saveDialog(db,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);

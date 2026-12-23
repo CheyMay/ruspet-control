@@ -70,6 +70,8 @@ test('personal work queue separates expired tasks, remaining deadlines, next ste
  assert.deepEqual(result.today.map(row=>row.task.id),['inactive-approval','new-today','today']);
  assert.deepEqual(result.today.find(row=>row.task.id==='today')?.tab,'discussion');
  assert.equal(result.today.find(row=>row.task.id==='new-today')?.needsAcceptance,true);
+ assert.equal(result.today.find(row=>row.task.id==='new-today')?.label,'Запланировать');
+ assert.equal(result.today.find(row=>row.task.id==='new-today')?.tab,'plan');
  assert.deepEqual(result.next.map(row=>row.task.id),['new','other-review']);
  assert.equal(result.next.find(row=>row.task.id==='other-review')?.tab,'result');
  assert.equal(result.waiting.find(row=>row.task.id==='waiting')?.ownerId,'director');

@@ -1672,7 +1672,7 @@ test('sales assignment needs acceptance in web and bot, adds a private calendar 
  const assigned=(await db.pool.query('SELECT id,created_at FROM outbox WHERE task_id=$1 AND task_assignment',[id])).rows[0];
  await generateWebTaskNotices(new Date(Date.parse(assigned.created_at)+11*60000));
  const assignmentNotice=(await request(manager.id,'/notifications')).data.find((n:{id:string;task_assignment?:boolean})=>n.id===assigned.id&&n.task_assignment);
- assert.match(assignmentNotice?.body??'',/Подтвердите ознакомление/);
+ assert.match(assignmentNotice?.body??'',/запланировать работу/);
 
  const body={epoch:personalPlan.epoch,revision:0,plannedDay,accept:true};
  assert.equal((await request('admin',path+'/personal-plan',body,'PUT')).status,403);
@@ -1722,11 +1722,11 @@ test('sales assignment needs acceptance in web and bot, adds a private calendar 
  const second=await request('admin','/tasks',{...template,title:'Проверка приёма через Telegram',deadline:new Date(now+3*86400000).toISOString()});
  const {botView,botClick}=await import('../server/bot.js'),channel='personal-plan-fixture';
  const card=await botView(manager,channel,{op:'task',id:second.data.id});
- const start=card.buttons.flat().find(b=>b.text==='Ознакомлен');assert(start);
+ const start=card.buttons.flat().find(b=>b.text==='Запланировать');assert(start);
  const prompt=await botClick(manager,channel,start.token);
  const tomorrow=prompt.buttons.flat().find(button=>button.text==='Завтра');assert(tomorrow);
  const accepted=await botClick(manager,channel,tomorrow.token);
- assert.match(accepted.text,/Ознакомление подтверждено/);
+ assert.match(accepted.text,/День в календаре/);
  assert(accepted.buttons.flat().some(button=>button.text==='Сдать результат'));
  const acknowledged=(await request(manager.id,'/tasks/'+second.data.id)).data;
  assert.equal(acknowledged.personalPlan.needsAcceptance,false);assert.equal(acknowledged.personalPlan.plannedDay,plannedDay);

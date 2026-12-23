@@ -1,3 +1,4 @@
+import {assignmentPlanLabel} from '../shared/personal-calendar.js';
 import {approvalReminderMinutes} from '../shared/task-defaults.js';
 import {isWorkingUser} from '../shared/work-user.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
@@ -195,9 +196,12 @@ export async function renderBotTask(u:User,ch:string,p:Payload,db:Db=pool){
  const plan=d.personalPlan;
  if(d.creatorHandoffPending)rows.push([button('Ознакомился как постановщик','confirm',{...extra,kind:'accept_creator_handoff'})]);
  if(plan&&t.status==='active'){
-  if(plan.needsAcceptance)context.push(t.fixed_start?'Подтвердите ознакомление с фиксированным временем.':'Подтвердите ознакомление и выберите день работы.');
-  if(plan.needsAcceptance||!t.fixed_start)(plan.needsAcceptance?rows:planningRows).push([button(plan.needsAcceptance?'Ознакомлен':plan.plannedDay?'Изменить мой план':'Добавить в мой план',plan.needsAcceptance?'ack_assignment':'form',
-   {...extra,kind:plan.needsAcceptance?'accept_assignment':'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
+  const next=assignmentPlanLabel(t,now);
+  if(plan.needsAcceptance&&!pending&&next!=='Открыть задачу')
+   rows.push([button(next,'ack_assignment',{...extra,kind:'accept_assignment',version:plan.epoch,revision:plan.revision})]);
+  else if(!plan.needsAcceptance&&!t.fixed_start)
+   planningRows.push([button(plan.plannedDay?'Изменить мой план':'Запланировать','form',
+    {...extra,kind:'edit_personal_plan',version:plan.epoch,revision:plan.revision})]);
  }
  const control=!pending&&d.controls.find(c=>['waiting','escalated'].includes(c.state)&&(isWorkingUser(u,c.assignee_id)||u.role==='admin'));
  const overdue=taskQueue(t,now)==='overdue'||elapsedToday(t,now);

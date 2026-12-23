@@ -89,7 +89,7 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
  await db.query('UPDATE outbox SET withdrawn_at=now() WHERE task_assignment AND task_id=$1 AND dedupe_key<>$2 AND withdrawn_at IS NULL',[task.id,key]);
  if(task.assignee_id===actorId)return;
  const number=await displayTaskNumber(task.id,db);
- const body=acceptance?'У вас новая задача #'+number+' · '+compactTaskTitle(task.title,120)+'\nПодтвердите ознакомление и выберите день работы.':label+' #'+number+' · '+compactTaskTitle(task.title,120);
+ const body=acceptance?'У вас новая задача #'+number+' · '+compactTaskTitle(task.title,120)+'\nОткройте задачу, чтобы запланировать работу.':label+' #'+number+' · '+compactTaskTitle(task.title,120);
  await notify(db,task.id,task.assignee_id,body,key,true);
 }
 export async function config(db:Db=pool):Promise<{version:number;config:Rules}> { const row=(await db.query('SELECT * FROM rule_versions ORDER BY version DESC LIMIT 1')).rows[0];return {...row,config:{requiredPrice:true,showPlanning:false,writtenRules:[],...row.config}}; }

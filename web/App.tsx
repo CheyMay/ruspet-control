@@ -2,7 +2,7 @@ import {approvalReminderMinutes,defaultDeadlineTime,defaultLowBudgetApprovalLimi
 import {OrderedItems,orderedItems} from './OrderedItems.js';
 import {TeamPlanFact} from './DailyPlanFact.js';
 import type {TaskChecklistItem} from '../shared/types.js';
-import {planningQueueLabels,type PlanningQueues} from '../shared/personal-calendar.js';
+import {assignmentPlanLabel,planningQueueLabels,type PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
 import {quickReviewItems,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
@@ -133,7 +133,7 @@ const taskColumnLabels={people:'Исполнитель и постановщик
 type TaskColumn=keyof typeof taskColumnLabels;
 const taskColumns=Object.keys(taskColumnLabels) as TaskColumn[];
 const initialTaskColumns='people,price,deadline,state,transfers';
-const stateLabels:Record<string,string>={unaccepted:'Ждёт ознакомления',canceled:'Отменено',pending:'На согласовании',approved:'Согласовано',rejected:'Отказано',stale:'Требует нового запроса',active:'В работе',review:'Ждёт приёмки',completed:'Завершена',waiting:'Ждём ответа',answered:'Ответ получен',escalated:'Эскалация',resolved:'Устранено'};
+const stateLabels:Record<string,string>={unaccepted:'Новое назначение',canceled:'Отменено',pending:'На согласовании',approved:'Согласовано',rejected:'Отказано',stale:'Требует нового запроса',active:'В работе',review:'Ждёт приёмки',completed:'Завершена',waiting:'Ждём ответа',answered:'Ответ получен',escalated:'Эскалация',resolved:'Устранено'};
 const managed=(u:User)=>u.role!=='employee';
 const allowedRequest=(u:User,t:Task)=>u.id===t.assignee_id||u.id===t.creator_id||managed(u)&&(u.role!=='branch_manager'||(u.company_branch_access||branchCovers(u.branch_id,t.branch_id)));
 function Empty({children}: {children:ReactNode}){return <div className="empty"><CheckCheck size={28}/><h3>Здесь пока нет записей</h3><p>{children}</p></div>;}
@@ -563,7 +563,7 @@ export function App(){
   void api<TaskGroupsData>('/task-groups').then(next=>{if(active)setGroups(next);}).catch(()=>{});
   return()=>{active=false;};
  },[data?.user.id,page,viewingEmployee]);
- const taskState=(t:Task)=>t.status==='active'&&(t.assignment_pending||detail?.task.id===t.id&&detail.assignmentReceipt?.state==='pending')?'unaccepted':onApproval(t)?'pending':overdue(t)?'overdue':t.status;
+ const taskState=(t:Task)=>onApproval(t)?'pending':overdue(t)?'overdue':t.status==='active'&&(t.assignment_pending||detail?.task.id===t.id&&detail.assignmentReceipt?.state==='pending')?'unaccepted':t.status;
  const filterTasks=(items:Task[],f=filter)=>items.filter(t=>{
   if(f.startsWith('day:'))return t.status==='active'&&!onApproval(t)&&!!t.deadline&&businessDay(t.deadline)===f.slice(4);
   const deadline=taskQueue(t,now);
@@ -633,7 +633,8 @@ export function App(){
      {id==='reviewers'&&([...new Set([...(t.deadline_reviewers??[]),...(t.completion_reviewers??[])])].map(id=>userById(id)?.name??id).join(', ')||'—')}
     </td>)}
     <td><div className="task-row-actions">
-     {!viewingEmployee&&!t.workspace_read_only&&t.assignee_id===data!.user.id&&t.assignment_pending&&<button type="button" className="button secondary" onClick={()=>void openTask(t.id)}>Ознакомиться</button>}
+     {!viewingEmployee&&!t.workspace_read_only&&isWorkingUser(data!.user,t.assignee_id)&&t.assignment_pending&&!approval&&blockedByAcceptance&&
+      <button type="button" className="button secondary" onClick={()=>void openTask(t.id,'plan')}>{assignmentPlanLabel(t,now)}</button>}
      {!viewingEmployee&&canAcceptCurrentResult(data!.user,t,approval)&&
       <button type="button" className="button primary" disabled={busy} onClick={()=>void act(`/tasks/${t.id}/review`,{action:'accept',comment:'',expectedVersion:t.version},'POST','Результат принят, задача завершена.')}>Принять задачу</button>}
      {!viewingEmployee&&!t.workspace_read_only&&canComplete(data!.user,t,data!.approvalScope)&&approval?.type!=='completion'&&!blockedByAcceptance&&
@@ -757,7 +758,7 @@ export function App(){
   if(canMoveBoardTask(task)){setError('');setBoardMove({id:task.id,deadline});}
  }
  const matchingTasks=scopedTasks.filter(t=>inEpic(t)&&(priceFilter==='all'||readFilterSelection(priceFilter).includes(priceBand(t)))&&(!data.user.root_access||branch==='all'||readFilterSelection(branch).includes(t.branch_id))&&(!selectedCreators.size||selectedCreators.has(t.creator_id))&&(!selectedClients.size||taskClients(t).some(ref=>selectedClients.has(ref.id)))&&(currentScope==='mine'&&!linkedIds||!selectedOwners.size||selectedOwners.has(t.assignee_id))&&(!fromDate||!!t.deadline&&businessDay(t.deadline)>=fromDate)&&(!toDate||!!t.deadline&&businessDay(t.deadline)<=toDate)&&`${t.title} ${taskNumberAliases(t).join(' ')} ${userById(t.assignee_id)?.name}`.toLowerCase().includes(normalizeTaskNumber(search).toLowerCase()));
- const unaccepted=data.tasks.filter(task=>task.assignee_id===data.user.id&&task.assignment_pending).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
+ const unaccepted=data.tasks.filter(task=>isWorkingUser(data.user,task.assignee_id)&&task.assignment_pending&&!onApproval(task)).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
  const visible=filterTasks(matchingTasks).sort((a,b)=>(showPersonalAssignments?Number(b.assignee_id===data.user.id&&!!b.assignment_pending)-Number(a.assignee_id===data.user.id&&!!a.assignment_pending):0)||(sort==='price_desc'?(taskPrice(b)??-1)-(taskPrice(a)??-1):sort==='urgency'?Number(!!b.critical)-Number(!!a.critical)||Number(b.priority==='high')-Number(a.priority==='high')||(a.deadline||'9999').localeCompare(b.deadline||'9999'):sort==='work_priority'?compareWorkPlan(a,b,workDay||businessDay(now)):sort==='title'?a.title.localeCompare(b.title,'ru'):sort==='transfers'?b.transfer_count-a.transfer_count:(a.deadline||'9999').localeCompare(b.deadline||'9999')));
  const myWork=workQueue(data),myActionCount=workCount(myWork);
  const showingQuickReview=!!quickPlanningUser;
@@ -779,7 +780,7 @@ export function App(){
   key={item.key} item={item} detail={taskDetail} data={data} busy={busy} error={error} act={act} done={done} lock={lock}/>;
  const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&(!taskIndex.get(a.task_id)?.workspace_read_only||taskIndex.get(a.task_id)?.approval_access));
  const scopedMetrics=summarize(matchingTasks,now,pendingTasks);
- const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||(t.status==='active'||t.status==='review')).length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'К ознакомлению',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'completed',label:'Завершены'},...(scopedMetrics.canceled?[{id:'canceled',label:'Отменены',count:scopedMetrics.canceled}]:[])];
+ const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||(t.status==='active'||t.status==='review')).length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'Новые',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'completed',label:'Завершены'},...(scopedMetrics.canceled?[{id:'canceled',label:'Отменены',count:scopedMetrics.canceled}]:[])];
  const cardReadOnly=viewingEmployee||!!detail?.task.workspace_read_only;
  const cardApproval=detail?.approvals.find(a=>activeTaskApproval(detail.task,a));
  const cardBlockedByAcceptance=!!detail&&completionBlockedByAcceptance(detail.task,detail.personalPlan?.needsAcceptance,now);
@@ -830,12 +831,12 @@ export function App(){
  if(detail&&!cardReadOnly){
   if(cardCanReview){
    if(cardPage!=='decisions')cardAction={label:'Принять задачу',run:()=>beginCompletion(detail.task,'accept')};
-  }else if(cardBlockedByAcceptance&&cardHasPlan)cardAction={label:'Ознакомиться',run:()=>setPlanDialog(detail.task.id)};
+  }else if(!cardApproval&&cardBlockedByAcceptance&&cardHasPlan)cardAction={label:assignmentPlanLabel(detail.task,now),run:()=>{setError('');setPlanDialog(detail.task.id);}};
   else if(cardCanComplete)cardAction={label:'Завершить задачу',run:()=>beginCompletion(detail.task,'complete')};
   else if(cardCanSubmit)cardAction={label:latestSubmission?.state==='returned'||resultFromApproval?.state==='returned'?'Сдать доработку':'Передать на приёмку',run:()=>beginCompletion(detail.task,'submit')};
  }
- const cardPlanAction=cardHasPlan&&!detail?.task.fixed_start&&detail?{
-  label:detail.personalPlan?.plannedDay?'Перенести день работы':'Планирование',
+ const cardPlanAction=cardHasPlan&&!cardBlockedByAcceptance&&!cardApproval&&!detail?.task.fixed_start&&detail?{
+  label:detail.personalPlan?.plannedDay?'Перенести день работы':'Запланировать',
   run:()=>{setError('');setPlanDialog(detail.task.id);}
  }:undefined;
  const cardDeadlineAction=cardCanMove?{
@@ -949,15 +950,15 @@ export function App(){
 
 
   {page==='tasks'&&<>
-   {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи к ознакомлению">
-    <div className="panel-heading"><div><h2>Новые задачи к ознакомлению · {unaccepted.length}</h2>
-     <p>Откройте задачу, выберите день работы и подтвердите ознакомление.</p></div>
+   {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи">
+    <div className="panel-heading"><h2>Новые задачи · {unaccepted.length}</h2>
      {filter!=='unaccepted'&&<button type="button" className="button secondary" onClick={()=>go('tasks','unaccepted','mine')}>Показать все</button>}
     </div>
     {filter!=='unaccepted'&&<ul>{unaccepted.slice(0,3).map(task=><li key={task.id}>
      <div><TaskId number={taskNumber(task)}/> · <button type="button" className="text-button assignment-title" onClick={()=>void openTask(task.id)}>{task.title}</button>
       {task.description&&<p className="muted assignment-description">{task.description.trim().slice(0,160)}{task.description.trim().length>160?'…':''}</p>}</div>
-     <button type="button" className="button primary" onClick={()=>void openTask(task.id)}>Ознакомиться</button>
+     <button type="button" className="button primary" onClick={()=>void openTask(task.id,completionBlockedByAcceptance(task,true,now)?'plan':'info')}>
+      {assignmentPlanLabel(task,now)}</button>
     </li>)}</ul>}
    </section>}
    <div className="task-view-bar"><div className="task-scope-switches" aria-label="Область задач">
@@ -1406,7 +1407,8 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
  const [transferDraft,setTransfer]=useState<{plannedDay?:string}|null>(null);
  const [uploading,setUploading]=useState(false);
  const {task,personalPlan}=detail;
- const approval=detail.approvals.find(a=>a.id===item.approvalId&&activeTaskApproval(task,a));
+ const pendingApproval=detail.approvals.find(a=>activeTaskApproval(task,a));
+ const approval=pendingApproval?.id===item.approvalId?pendingApproval:undefined;
  const submission=detail.submissions.find(item=>item.state!=='recorded')??detail.submissions[0];
  const notes=detail.comments.filter(comment=>!comment.approval_id).slice(-3);
  const actorName=(id:string)=>data.users.find(user=>user.id===id)?.name;
@@ -1415,17 +1417,16 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
   {...item.row,task,needsAcceptance:!!personalPlan?.needsAcceptance}):null;
  const plannedToday=item.kind==='planned';
  const planning=item.kind==='unplanned'||item.kind==='replan'||plannedToday;
- const pendingApproval=planning?detail.approvals.find(a=>activeTaskApproval(task,a)):approval;
  const deadlineExpired=!!task.deadline&&Date.parse(task.deadline)<=Date.parse(data.serverTime);
- const canPlan=planning&&!!personalPlan&&!personalPlan.needsAcceptance&&!task.workspace_read_only&&task.status==='active'&&!task.fixed_start;
+ const canPlan=planning&&!pendingApproval&&!!personalPlan&&!personalPlan.needsAcceptance&&!task.workspace_read_only&&task.status==='active'&&!task.fixed_start;
  const mayMove=!pendingApproval&&(quick?.deadline||canPlan&&allowedRequest(data.user,task));
  const mayPlan=canPlan&&(!deadlineExpired||mayMove);
  const transfer=mayMove?transferDraft:null;
- const mayAccept=!!personalPlan?.needsAcceptance&&!approval&&!task.workspace_read_only&&task.status==='active';
+ const mayAccept=!!personalPlan?.needsAcceptance&&!pendingApproval&&!task.workspace_read_only&&task.status==='active';
  const resultAction=quick?.accept?'accept':quick?.finish;
  const disabled=busy||uploading;
  const overdue=task.status==='active'&&!!task.deadline&&Date.parse(task.deadline)<=Date.parse(data.serverTime);
- const status=detail.approvalProgress?'pending':personalPlan?.needsAcceptance?'unaccepted':overdue?'overdue':task.status;
+ const status=detail.approvalProgress?'pending':overdue?'overdue':personalPlan?.needsAcceptance?'unaccepted':task.status;
  const save:Act=async(path,body,method,message)=>{
   const saved=await act(path,body,method,message);
   if(saved&&(planning||!approval||path.startsWith('/approvals/')))done();

@@ -1,3 +1,4 @@
+import {isMoscowWeekend} from '../shared/notification-time.js';
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -145,7 +146,8 @@ test('turning off work control stops automatic checks while new assignments and 
 test('a fixed-time reminder is delivered once with general digests off',async()=>{
  const {saveFixedTime}=await import('../server/fixed-task-time.js');
  const {deliver}=await import('../server/telegram-pilot.js');
- const day=futureDay(3),now=at(day,'10:32');
+ const day=[3,4,5].map(futureDay).find(value=>!isMoscowWeekend(at(value,'10:32')))!;
+ const now=at(day,'10:32');
  const id=await makeTask('Фиксированная встреча',null);
  await saveFixedTime(director,id,{start:at(day,'11:00').toISOString(),end:at(day,'12:00').toISOString(),version:1,revision:0});
  const config=(await db.pool.query('SELECT delivery,task_delivery,deadline_delivery FROM telegram_settings WHERE id=1')).rows[0];
@@ -738,20 +740,20 @@ test('Telegram plans new assignments and can submit expired work directly from a
  const current=await api(manager,'/notifications');
  const message=current.body.find((item:{task_id:string;task_assignment?:boolean})=>item.task_id===assigned&&item.task_assignment);
  assert(message);
- assert.match(message.body,/Подтвердите ознакомление/);assert.match(message.body,/выберите день работы/);
+ assert.match(message.body,/Откройте задачу, чтобы запланировать работу/);
  await api(manager,'/notifications/read','POST',{ids:[message.id]});
  const chatId='93819382',channel='telegram:'+chatId;
  await db.pool.query("UPDATE telegram_settings SET enabled=true,task_delivery=true,deadline_delivery=false WHERE id=1");
  await db.pool.query('INSERT INTO telegram_binding(id,chat_id,user_id,paired_at) VALUES(9021,$1,$2,$3)',[chatId,manager.id,paired.toISOString()]);
  const before=await bot.botView(manager,channel,{op:'tasks',filter:'mine'});
- assert.match(before.text,/К ознакомлению · 1/);
+ assert.match(before.text,/Новые задачи · 1/);
  const notice=await notices.claimTelegramTaskNotice(manager,chatId,paired);
  assert(notice);
  const screen=await notices.taskNoticeScreen(manager,channel,notice,paired);
- assert.match(screen.text,/У вас новая задача к ознакомлению/);
+ assert.match(screen.text,/У вас новая задача/);
  assert.doesNotMatch(screen.text,/Фикстура уведомлений|Крайний срок/);
  const assignedNumber=await displayTaskNumber(assigned);
- const first=screen.buttons.flat().find(button=>button.text==='Ознакомлен #'+assignedNumber);
+ const first=screen.buttons.flat().find(button=>button.text==='Запланировать #'+assignedNumber);
  assert(first);
  const prompt=await bot.botClick(manager,channel,first.token);
  assert.match(prompt.text,/день работы/);
@@ -759,7 +761,7 @@ test('Telegram plans new assignments and can submit expired work directly from a
  const draft=await bot.botText(manager,channel,'20.03.2035','plan-day');
  const save=draft.buttons.flat().find(button=>button.text==='Сохранить день');assert(save,draft.text);
  const result=await bot.botClick(manager,channel,save.token);
- assert.match(result.text,/Ознакомление подтверждено/);
+ assert.match(result.text,/День в календаре/);
  assert(result.buttons.flat().some(button=>button.text==='Сдать результат'));
  assert.deepEqual(await bot.botClick(manager,channel,save.token),result);
  const planned=await service.detail(manager,assigned);
@@ -777,12 +779,10 @@ test('Telegram plans new assignments and can submit expired work directly from a
  assert(expiredNotice);
  const expiredScreen=await notices.taskNoticeScreen(manager,channel,expiredNotice,paired);
  const expiredNumber=await displayTaskNumber(expired);
- const expiredAccept=expiredScreen.buttons.flat().find(item=>item.text==='Ознакомлен #'+expiredNumber);
+ const expiredAccept=expiredScreen.buttons.flat().find(item=>item.text==='Открыть #'+expiredNumber);
  assert(expiredAccept);
- // A previously delivered button follows the current deadline policy.
- await db.pool.query("UPDATE bot_buttons SET payload=jsonb_set(payload,'{op}','\"form\"') WHERE token=$1",[expiredAccept.token]);
  const expiredPrompt=await bot.botClick(manager,channel,expiredAccept.token);
- assert.match(expiredPrompt.text,/Крайний срок прошёл/);
+ assert(!expiredPrompt.buttons.flat().some(item=>/ознаком|запланировать/i.test(item.text)));
  const submit=expiredPrompt.buttons.flat().find(item=>item.text==='Сдать результат');assert(submit);
  const expiredDetail=await service.detail(manager,expired);
  assert.equal(expiredDetail.personalPlan?.plannedAt,null);
@@ -852,7 +852,7 @@ test('assignment acknowledgement and the opened bot card commit together and old
  const bot=await import('../server/bot.js'),service=await import('../server/service.js');
  const manager=(await db.pool.query<User>("SELECT * FROM users WHERE id='optional-plan-manager'")).rows[0],channel='acknowledgement-rollback';
  const id=await makeTask('Проверка атомарного ознакомления',null,manager);
- const card=await bot.botView(manager,channel,{op:'task',id}),button=card.buttons.flat().find(item=>item.text==='Ознакомлен');assert(button);
+ const card=await bot.botView(manager,channel,{op:'task',id}),button=card.buttons.flat().find(item=>item.text==='Запланировать');assert(button);
  assert(!card.buttons.flat().some(item=>item.text==='Сдать результат'));
  await bot.botClick(manager,channel,button.token);
  const draft=await bot.botText(manager,channel,'завтра','acknowledgement-rollback-day');

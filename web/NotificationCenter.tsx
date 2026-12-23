@@ -44,7 +44,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
        setSetup(true);setupPanel.current?.scrollIntoView({block:'nearest'});setupPanel.current?.querySelector('summary')?.focus();
       }}>Настроить push</button>}
       {latest.task_id&&<span className="notice-task"><TaskId number={latest.task_number??latest.task_id}/>
-       <button type="button" className="text-button" onClick={()=>open(latest.task_id!)}>{latest.task_assignment?'Ознакомиться':'Открыть задачу'} <ArrowUpRight size={14}/></button></span>}
+       <button type="button" className="text-button" onClick={()=>open(latest.task_id!)}>Открыть задачу <ArrowUpRight size={14}/></button></span>}
       {latest.task_notice?.taskIds.slice(0,3).map(id=><span key={id} className="notice-task"><TaskId number={id}/>
        <button type="button" className="text-button" aria-label={'Открыть задачу '+id} onClick={()=>open(id)}><ArrowUpRight size={14}/></button></span>)}
       {latest.task_notice?.hasDeadlines&&<a className="text-button" href="/?view=tasks&scope=mine&filter=my_due">Мои задачи по срокам</a>}
