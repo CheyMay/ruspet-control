@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {AppError,assert,canSee} from './domain.js';
 import {pool,transaction,type Db} from './db.js';
 import {displayTaskNumber,linkedTaskNumber} from './task-numbers.js';
+import {hasPendingTaskApproval} from './pending-task-work.js';
 import {event} from './service.js';
 import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
@@ -208,6 +209,7 @@ export async function personalPlanningQueues(user:User,now=new Date(),db:Db=pool
   p.requires_acceptance,p.accepted_at,p.planned_at,p.revision,p.plan_reason,p.review_on,p.deferred_from
   FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
   WHERE t.assignee_id=ANY($1) AND t.status='active' AND t.fixed_start IS NULL
+   AND NOT ${hasPendingTaskApproval}
    AND (p.planned_at IS NULL OR p.planned_at<($2::date+1)::timestamp AT TIME ZONE 'Europe/Moscow')
    AND (p.review_on IS NULL OR p.review_on<=$2::date OR p.planned_at IS NOT NULL OR p.requires_acceptance AND p.accepted_at IS NULL)
   ORDER BY (p.review_on<=$2::date) DESC NULLS LAST,t.deadline NULLS LAST,t.id`,[[user.id,accountUserId(user)],today]);

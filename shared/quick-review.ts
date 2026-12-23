@@ -21,6 +21,11 @@ export function reviewIsDue(item:QuickReviewItem,dates:Record<string,string>|und
 
 export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:PlanningQueues,selected?:keyof PlanningQueues):QuickReviewItem[]{
  const items:QuickReviewItem[]=[];
+ const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
+ const pendingApproval=(task:Task)=>{
+  const approval=approvals.get(task.id);
+  return approval&&activeTaskApproval(task,approval)?approval:undefined;
+ };
  const addPlanning=(buckets:(keyof PlanningQueues)[],dedicated:boolean)=>{
   if(!planning)return;
   const tasks=new Map(data.tasks.map(task=>[task.id,task]));
@@ -30,7 +35,7 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
   for(const bucket of buckets)for(const {id,plan} of planning[bucket]){
    const task=tasks.get(id);
    if(!task||task.workspace_read_only||task.status!=='active'||task.fixed_start||
-      !isWorkingUser(data.user,task.assignee_id)||plan.needsAcceptance&&!dedicated)continue;
+      !isWorkingUser(data.user,task.assignee_id)||pendingApproval(task)||plan.needsAcceptance&&!dedicated)continue;
    const kind=plan.needsAcceptance?'assignment':kinds[bucket];
    items.push({key:kind+':'+id,kind,task,reviewOn:plan.reviewOn??undefined,row:ownRows?.get(id)});
   }
@@ -38,13 +43,12 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
  if(selected){addPlanning([selected],true);return items;}
  const today=businessDay(data.serverTime);
  const recurringToday=new Set(planning?.today.filter(task=>/^П[ВПЗ][БМ]\*$/.test(taskCode(task.title).code)).map(task=>task.id));
- const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
  for(const bucket of workBuckets){
   for(const row of queue[bucket]){
    const task=row.task;
    if(task.workspace_read_only&&!task.approval_access||!isWorkingUser(data.user,row.ownerId))continue;
-   const approval=approvals.get(task.id);
-   if(approval&&activeTaskApproval(task,approval)){
+   const approval=pendingApproval(task);
+   if(approval){
     const turn=approvalTurn(approval);
     if(isWorkingUser(data.user,turn.userId)&&!approval.task_change?.routeIssue&&
        (!approval.deferred_until||Date.parse(approval.deferred_until)<=Date.parse(data.serverTime))){

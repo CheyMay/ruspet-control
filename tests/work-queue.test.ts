@@ -119,6 +119,32 @@ test('opening a planning queue reviews just those tasks in calendar order',()=>{
  assert(!quickReviewItems(fixture,work,queues).some(item=>item.task.id==='recurring'));
 });
 
+test('quick review filters cached planning rows against the current approval and task status',()=>{
+ const worker=user('worker');
+ const items=[
+  task('transfer','worker',today),task('closing','worker',today),
+  task('review','worker',today,{status:'review'}),task('closed','worker',today,{status:'completed'}),
+  task('new-version','worker',today,{version:2}),task('returned','worker',today),
+ ];
+ const fixture=data(worker,{tasks:items,approvals:[
+  approval('waiting','transfer','director',{deferred_until:tomorrow}),
+  approval('close','closing','director',{type:'completion',clarification_requested_at:now}),
+  approval('stale','new-version','director'),
+  approval('refused','returned','director',{type:'completion',state:'rejected'}),
+ ]});
+ const missed=items.map(item=>({...item,status:'active' as const,plan:{
+  epoch:1,revision:1,needsAcceptance:false,acceptedAt:null,plannedDay:'2026-11-19',plannedAt:null,
+ }}));
+ const queues:PlanningQueues={unplanned:missed,overdue:missed,today:missed};
+ const work=workQueue(fixture);
+ for(const bucket of ['unplanned','overdue','today'] as const){
+  assert.deepEqual(quickReviewItems(fixture,work,queues,bucket).map(item=>item.task.id),['new-version','returned']);
+ }
+ const combined=quickReviewItems(fixture,work,queues);
+ assert.deepEqual(combined.filter(item=>item.kind==='replan').map(item=>item.task.id),['new-version','returned']);
+ assert(combined.some(item=>item.task.id==='closing'&&item.kind==='review'));
+});
+
 test('team work requires explicit scope and respects the manager team and current decision owner',()=>{
  const head=user('lead','branch_manager');
  const fixture=data(head,{

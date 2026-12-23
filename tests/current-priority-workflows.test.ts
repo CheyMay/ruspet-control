@@ -406,6 +406,7 @@ test('workday queues separate missed plans and a date from the transfer form is 
  const before=await task(id);
  const approval=await service.requestApproval(worker,id,{type:'deadline',reason:'Нужно запланировать дополнительный день',
   plannedDay:day(4),proposedDeadline:at(5),expectedVersion:before.version});
+ assert(!(await calendar.personalPlanningQueues(worker)).overdue.some(row=>row.id===id));
  assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.plannedDay,day(-1));
  await service.decide(director,approval.id,{decision:'approve',comment:'',expectedStep:0});
  assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.plannedDay,day(4));
@@ -416,6 +417,33 @@ test('workday queues separate missed plans and a date from the transfer form is 
  await calendar.notifyEveningPlan(new Date());
  assert.equal((await db.pool.query(`SELECT count(*)::int AS n FROM outbox
   WHERE recipient_id=$1 AND management_notice->>'kind'='plan-review'`,[worker.id])).rows[0].n,1);
+});
+
+test('a missed plan is actionable again once the transfer is decided or the result is returned',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const at=(offset:number)=>new Date(Date.now()+offset*86400000).toISOString();
+ const day=(offset:number)=>businessDay(at(offset));
+ for(const outcome of ['approve','reject'] as const){
+  const {id}=await workflow.createTask(director,{...input(worker.id),title:'РПМ* Проверить расчёт',deadline:at(2)});
+  await plan(worker,id);
+  const current=await calendar.taskPersonalPlan(worker,await task(id));
+  assert(current);
+  if(!current.plannedDay)await calendar.saveTaskPlan(worker,id,{
+   accept:current.needsAcceptance,epoch:current.epoch,revision:current.revision,plannedDay:day(0),
+  });
+  await db.pool.query('UPDATE personal_task_plans SET planned_at=$2 WHERE task_id=$1',[id,at(-1)]);
+  const queues=async()=>(await calendar.personalPlanningQueues(worker)).overdue.some(row=>row.id===id);
+  assert(await queues());
+  const request=await service.requestApproval(worker,id,{type:'deadline',reason:'Клиент попросил другой срок',
+   proposedDeadline:at(4),expectedVersion:(await task(id)).version});
+  assert.equal(await queues(),false);
+  await service.decide(director,request.id,{decision:outcome,comment:'Решение по крайнему сроку',expectedStep:0});
+  assert(await queues());
+  await workflow.reviewTask(worker,id,'submit','Расчёт подготовлен',(await task(id)).version);
+  assert.equal(await queues(),false);
+  await workflow.reviewTask(director,id,outcome==='approve'?'accept':'return','Проверить итоговую сумму',(await task(id)).version);
+  assert.equal(await queues(),outcome==='reject');
+ }
 });
 
 test('a required file can be the result of direct completion and only task participants can download it',async()=>{
