@@ -76,11 +76,11 @@ test('a delegated task inherits its business fields and links with fresh executi
   deadline:fromNow(48),plannedStart:fromNow(24),plannedEnd:fromNow(25),priority:'high',critical:true,
   important:true,customerRisk:true,resultRequired:false,customFields:[{label:'Тестовый заказ',value:'123'}]})).id;
  const before=await row(original);
- const earlier=fromNow(12);
+ const earlier=new Date(businessDay(before.created_at)+'T23:59:59.999+03:00').toISOString();
  const short=await row((await workflow.delegateTask(lead,original,{assigneeId:ivan.id,expectedVersion:before.version,deadline:earlier})).id);
  assert.equal(short.deadline,earlier);assert.equal(short.planned_start,null);assert.equal(short.planned_end,null);
  assert.equal((await row(original)).planned_end,before.planned_end);
- assert.equal((await (await import('../server/service.js')).detail(ivan,short.id)).personalPlan?.plannedDay,null);
+ assert.equal((await (await import('../server/service.js')).detail(ivan,short.id)).personalPlan?.plannedDay,businessDay(earlier));
  const created=await workflow.delegateTask(lead,original,{assigneeId:anna.id,expectedVersion:before.version});
  const delegated=await row(created.id);
  for(const field of ['title','description','branch_id','price','deadline','planned_start','planned_end','priority','critical',

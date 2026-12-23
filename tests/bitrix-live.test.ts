@@ -1001,3 +1001,22 @@ test('readiness passes a fully prepared two-manager fixture and blocks again whe
   assert.equal(linked.ready,true,JSON.stringify(linked.checks.filter(c=>c.level==='block')));
  }finally{restoreStat();for(const [key,value] of Object.entries(saved)){if(value===undefined)delete process.env[key];else process.env[key]=value;}await rm(folder,{recursive:true,force:true});}
 });
+
+test('a newly received ordinary Bitrix task is planned when creation and deadline share a Moscow date',async()=>{
+ const {queueRefresh}=await import('../server/bitrix-events.js');
+ const {tickInboundTasks}=await import('../server/bitrix-inbound.js');
+ const request=Object.assign(transport,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ const today=businessDay(new Date());
+ const id='98260',createdDate=new Date(today+'T00:15:00+03:00').toISOString();
+ const deadline=new Date(today+'T23:59:59+03:00').toISOString();
+ assert.notEqual(createdDate.slice(0,10),deadline.slice(0,10));
+ remote.set(id,{id,chatId:id,title:'РПМ* Проверить расчёт клиента',description:'Новая задача на сегодня',
+  status:'2',responsibleId:'202',createdBy:'201',createdDate,deadline,taskControl:'Y'});
+ await queueRefresh(db.pool,request.portal,'task_inbound_new',id);
+ const tick=await tickInboundTasks(request,id);
+ assert(tick?.result,JSON.stringify(tick));
+ const detail=await service.detail(anna,id);
+ assert.equal(detail.personalPlan?.plannedDay,today);
+ assert.equal(detail.personalPlan?.needsAcceptance,false);
+ assert.equal(detail.task.deadline,deadline);
+});

@@ -30,7 +30,7 @@ import {branchCovers,unassignedBranch} from '../shared/branches.js';
 import {resultRequiredByCode,taskRequiresResult} from '../shared/queues.js';
 import {attachResultFiles} from './task-result-files.js';
 import {config,decideCore,event,notify,notifyTaskAssignment,refreshTaskFindings} from './service.js';
-import {assignmentWorkload,checkAssignmentPlanDeadline,checkPersonalPlanDay,planDailyTask,requireTaskAcceptance,saveTaskPlan,suggestWorkDay} from './personal-calendar.js';
+import {assignmentWorkload,checkAssignmentPlanDeadline,checkPersonalPlanDay,planNewTaskAutomatically,requireTaskAcceptance,saveTaskPlan,suggestWorkDay} from './personal-calendar.js';
 import {getCompany} from './okb.js';
 import {MockTaskProvider} from './providers.js';
 import type {Approval,Step,Task,User} from '../shared/types.js';
@@ -95,7 +95,7 @@ export async function createTask(u:User,input:TaskInput&{checklistItemId?:string
   const created=await insertTask(db,u,deal?{...input,companyId:deal.companyId}:input,undefined,u,deal?.id,partner);
   if(recurrenceDay){
    const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[created.id])).rows[0];
-   await planDailyTask(db,task,recurrenceDay);
+   await planNewTaskAutomatically(db,task,recurrenceDay);
   }
   if(input.checklistItemId)await linkChecklistAction(db,u,input.parentId!,input.checklistItemId,created.id);
   return created;
@@ -162,6 +162,7 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  await event(db,id,performer.id,'created',message,{after:task,partner,delegatedFrom:delegated?.id,copiedFrom:copy?.id,...(input.deadlineReason?{deadlineReason:input.deadlineReason}:{})});
  if(input.workDay)await saveTaskPlan(u,id,{epoch:task.assignment_epoch??1,revision:0,plannedDay:input.workDay,accept:false},db);
  if(input.fixedTime)await saveFixedTime(u,id,{...input.fixedTime,version:task.version,revision:task.fixed_revision??0},db);
+ if(!input.workDay&&!input.fixedTime)await planNewTaskAutomatically(db,task);
  await notifyTaskAssignment(db,task,performer.id,delegated?'Вам делегировали задачу':'Вам поставили задачу');
  await recordTaskBarrier(db,performer,id,delegated?'Делегирование задачи':'Создание задачи');return {id};
 }

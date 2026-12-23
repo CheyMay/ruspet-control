@@ -1002,3 +1002,48 @@ test('the executor confirms a fixed time in the bot without choosing a second da
  assert.equal(detail.personalPlan?.needsAcceptance,false);
  assert.equal(detail.task.status,'active');
 });
+
+test('ordinary tasks due on the Moscow day they are assigned already have a day in the executor calendar',async()=>{
+ const calendar=await import('../server/personal-calendar.js');
+ const today=businessDay(new Date());
+ const deadline=today+'T23:59:59.999+03:00';
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РЗМ* Подготовить расчёт сегодня',deadline});
+ const detail=await service.detail(worker,id);
+ assert.equal(detail.personalPlan?.plannedDay,today);
+ assert.equal(detail.personalPlan?.needsAcceptance,false);
+ assert.equal(detail.personalPlan?.acceptedAt,null);
+ assert.equal((await service.bootstrap(worker)).workDays?.[id],today);
+ assert((await calendar.personalPlanningQueues(worker)).today.some(item=>item.id===id));
+ assert((await calendar.personalCalendar(worker,today.slice(0,7))).scheduled.some(item=>item.id===id));
+ await workflow.reviewTask(worker,id,'complete','',1);
+ assert.equal((await task(id)).status,'completed');
+
+ const tomorrow=businessDay(new Date(Date.now()+86400000));
+ const next=await workflow.createTask(director,{...input(worker.id),deadline:tomorrow+'T23:59:59+03:00'});
+ assert.equal((await service.detail(worker,next.id)).personalPlan?.plannedDay,null);
+});
+
+test('the update fills missing same-day plans once and preserves a saved plan or deferral',async()=>{
+ const today=businessDay(new Date());
+ const deadline=today+'T23:59:59.999+03:00';
+ const tomorrow=businessDay(new Date(Date.now()+86400000));
+ const create=async()=>await workflow.createTask(director,{...input(worker.id),deadline:tomorrow+'T23:59:59+03:00'});
+ const missing=await create(),planned=await create(),deferred=await create();
+ await db.pool.query('UPDATE tasks SET deadline=$2,original_deadline=$2 WHERE id=ANY($1)',[
+  [missing.id,planned.id,deferred.id],deadline,
+ ]);
+ await db.pool.query('UPDATE personal_task_plans SET planned_at=$2 WHERE task_id=$1',[planned.id,today+'T00:00:00+03:00']);
+ await db.pool.query("UPDATE personal_task_plans SET plan_reason='Ждём ответ клиента',review_on=$2 WHERE task_id=$1",[deferred.id,today]);
+ const before=(await service.detail(worker,planned.id)).personalPlan;
+ const migration=await readFile(new URL('../server/migrations/101_same_day_task_plans.sql',import.meta.url),'utf8');
+ await db.pool.query(migration);
+ await db.pool.query(migration);
+ const view=await service.detail(worker,missing.id);
+ assert.equal(view.personalPlan?.plannedDay,today);
+ assert.equal(view.personalPlan?.needsAcceptance,false);
+ assert.equal(view.events.filter(e=>e.kind==='personal_plan_changed').length,1);
+ const preserved=(await service.detail(worker,planned.id)).personalPlan;
+ assert.equal(preserved?.plannedDay,before?.plannedDay);
+ assert.equal(preserved?.revision,before?.revision);
+ assert.equal((await service.detail(worker,deferred.id)).personalPlan?.planReason,'Ждём ответ клиента');
+});

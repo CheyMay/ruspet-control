@@ -28,14 +28,20 @@ export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(10
 export const staffWorkInput=z.object({minutes:z.number().int().min(0).max(1440).nullable(),
  note:z.string().trim().max(2000),revision:z.number().int().nonnegative()});
 
-export async function planDailyTask(db:Db,task:Task,day=businessDay(new Date())){
- if(task.status!=='active'||task.fixed_start||task.deadline&&businessDay(task.deadline)<day)return false;
+export async function planNewTaskAutomatically(db:Db,task:Task,recurrenceDay?:string){
+ if(task.status!=='active'||task.fixed_start)return false;
+ const deadlineDay=task.deadline?businessDay(task.deadline):null;
+ const sameDay=deadlineDay!==null&&businessDay(task.created_at)===deadlineDay;
+ const day=sameDay?deadlineDay:recurrenceDay;
+ if(!day||deadlineDay&&deadlineDay<day)return false;
  const result=await db.query(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,planned_at,revision)
   VALUES($1,$2,$3,$4::date::timestamp AT TIME ZONE 'Europe/Moscow',1)
-  ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET planned_at=EXCLUDED.planned_at,revision=p.revision+1
+  ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET planned_at=EXCLUDED.planned_at,revision=p.revision+1,
+   requires_acceptance=p.requires_acceptance AND NOT $5::boolean
    WHERE p.user_id=EXCLUDED.user_id AND p.planned_at IS NULL AND p.plan_reason IS NULL`,
- [task.id,taskEpoch(task),task.assignee_id,day]);
- if(result.rowCount)await event(db,task.id,null,'personal_plan_changed','Ежедневная задача добавлена в план',
+ [task.id,taskEpoch(task),task.assignee_id,day,sameDay]);
+ if(result.rowCount)await event(db,task.id,null,'personal_plan_changed',
+  sameDay?'Задача запланирована на день постановки':'Ежедневная задача добавлена в план',
   {after:{plannedDay:day},assigneeId:task.assignee_id,automatic:true});
  return !!result.rowCount;
 }
