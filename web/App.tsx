@@ -51,7 +51,6 @@ import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingList,MeetingsButton,type MeetingRequest} from './Meetings.js';
 import {TaskBatchActions} from './TaskBatchActions.js';
-import {TaskSpreadsheet} from './TaskSpreadsheet.js';
 import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {OwnerPet} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
@@ -109,6 +108,7 @@ const TeamAnalytics=lazy(()=>import('./TeamAnalytics.js').then(module=>({default
 const Reports=lazy(()=>import('./Reports.js').then(module=>({default:module.Reports})));
 const Okb=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.Okb})));
 const WorkDesign=lazy(()=>import('./WorkDesign.js').then(module=>({default:module.WorkDesign})));
+const TaskSpreadsheet=lazy(()=>import('./TaskSpreadsheet.js').then(module=>({default:module.TaskSpreadsheet})));
 const canUseOkb=(user:User)=>canOpenWorkspacePage(user,'okb');
 const canManageCatalog=(user:User)=>['admin','director','sales_head'].includes(user.role);
 const retryableTaskWrite=(method:string,path:string)=>method==='PATCH'&&/^\/tasks\/[^/]+\/price$/.test(path)||method==='POST'&&(path==='/tasks'||/^\/tasks\/[^/]+\/(copy|comments|review|approvals|checklist(?:\/batch)?)$/.test(path)||/^\/approvals\/[^/]+\/(decision|clarification)$/.test(path))
@@ -1484,8 +1484,9 @@ export function App(){
      act={async(...args)=>{const saved=await act(...args);if(saved)setReviewerDialog(false);return saved;}}/>
    </section>
   </div>}
-  {taskSpreadsheet&&!viewingEmployee&&page==='tasks'&&<TaskSpreadsheet tasks={visible} users={data.users} user={data.user}
-   close={()=>setTaskSpreadsheet(false)} changed={refresh}/>}
+  {taskSpreadsheet&&!viewingEmployee&&page==='tasks'&&<WorkspaceSection label="Загружаем импорт задач…">
+   <TaskSpreadsheet tasks={visible} users={data.users} user={data.user} close={()=>setTaskSpreadsheet(false)} changed={refresh}/>
+  </WorkspaceSection>}
   {lifecycleAction&&detail&&cardLifecycle.includes(lifecycleAction)&&<TaskLifecycle key={detail.task.id+lifecycleAction}
    detail={detail} action={lifecycleAction} busy={busy} error={error} act={act} close={()=>{setLifecycleAction(null);setError('');}}/>}
   {transferRole&&detail&&<RoleTransferDialog key={detail.task.id+transferRole} task={detail.task} role={transferRole}

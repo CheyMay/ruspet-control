@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import readXlsxFile from 'read-excel-file/node';
 import {z} from 'zod';
-import {taskSpreadsheetColumns,taskSpreadsheetRow,type TaskSpreadsheetPreview,type TaskSpreadsheetRow} from '../shared/task-spreadsheet.js';
+import {taskSpreadsheetColumns,type TaskSpreadsheetPreview,type TaskSpreadsheetRow} from '../shared/task-spreadsheet.js';
 import {accountUserId} from '../shared/work-user.js';
 import {taskPrice} from '../shared/pricing.js';
 import {batchRow,pool,transaction} from './db.js';
@@ -12,6 +12,8 @@ import {createTask,editTask,newTaskAssignees} from './workflow.js';
 import {taskEditAccess} from './task-edit-permissions.js';
 import {checkWorkbookZip} from './xlsx.js';
 import type {Task,User} from '../shared/types.js';
+const taskSpreadsheetRow=z.object({key:z.uuid(),number:z.string().trim().max(100),title:z.string().trim().max(500),
+ assignee:z.string().trim().max(150),deadline:z.string().trim().max(50),description:z.string().trim().max(10000),price:z.string().trim().max(32)});
 
 function parseCsv(body:string){
  const source=body.replace(/^\uFEFF/,'');
