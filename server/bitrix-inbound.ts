@@ -397,7 +397,7 @@ async function refreshComments(request:BitrixRequest,id:string){
   assert(result,409,missingDiscussionLink);
  }
  const {sync_linked_tasks:legacyFallback}=(await pool.query('SELECT sync_linked_tasks FROM bitrix_live_config WHERE id=1')).rows[0];
- return syncActivity(request,result.task_id,undefined,{task:result.snapshot,commentsOnly:true,legacyFallback});
+ return syncActivity(request,result.task_id,undefined,{task:result.snapshot,commentsOnly:true,legacyFallback,notifyNew:true});
 }
 export async function tickInboundTasks(request:BitrixRequest,id?:string){
  const portal=request.portal;

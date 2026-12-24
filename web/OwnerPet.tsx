@@ -42,11 +42,12 @@ function seenMessages(userId:string,day:string){
   catch{return new Set<string>();}
 }
 
-function Bottle({fill,mood,animationId}:{fill:number;mood:Mood;animationId:string}){
+function Bottle({fill,mood,animationId,winter}:{fill:number;mood:Mood;animationId:string;winter:boolean}){
   return <span className="pet-bottle-stage" aria-hidden="true">
     <span className="pet-bottle" key={animationId} data-mood={mood} style={{'--pet-fill':(6+fill*60)+'%'} as CSSProperties}>
       <span className="pet-bottle-interior"><span className="pet-bottle-water"><i/><i/><i/></span></span>
       <img src={bottle} alt="" draggable={false} width="32" height="48"/>
+      {winter&&<span className="pet-winter-hat"/>}
       <span className="pet-bottle-eyes"/><span className="pet-bottle-mouth"/>
       <span className="pet-bottle-signal"><i/><i/><i/></span>
     </span>
@@ -215,7 +216,9 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
   },[open,obstructed]);
 
   const statusText=total===0?'План на сегодня пока пуст':remaining===0?'План на сегодня выполнен':`Осталось по плану ${remaining}`;
-  const mascot=<Bottle fill={total?completed/total:0} mood={current?.mood??(Date.now()-rest<1700?'rest':'idle')} animationId={current?.id??'rest:'+rest}/>;
+  const season=new Date(Date.now()+3*3600000);
+  const winter=season.getUTCMonth()===11&&season.getUTCDate()>=20||season.getUTCMonth()===0&&season.getUTCDate()<=10;
+  const mascot=<Bottle fill={total?completed/total:0} mood={current?.mood??(Date.now()-rest<1700?'rest':'idle')} animationId={current?.id??'rest:'+rest} winter={winter}/>;
   const caption=current&&<div className="pet-message" data-mood={current.mood} role="status">
     <span className="pet-message-tail" aria-hidden="true"/>
     {current.mood==='overdue'||current.mood==='missed'||current.mood==='reminder'?<Clock3 size={15}/>:
@@ -231,7 +234,7 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
   </div>;
   const daily=progress.daily;
   if(obstructed)return null;
-  return <aside ref={corner} className="pet-corner" data-mobile={mobile||undefined} aria-label="Питомец">
+  return <aside ref={corner} className="pet-corner" data-mobile={mobile||undefined} aria-label="ПЭТя">
    {open?<section className="pet-progress-panel" id={panelId} aria-labelledby={panelId+'-title'}>
       <div className="pet-plan">
         <div className="pet-title"><h2 id={panelId+'-title'}>План на сегодня</h2>
@@ -283,7 +286,7 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
       })}</ul>
     </details>
    </section>:caption}
-   <button ref={trigger} type="button" className="pet-corner-button" title={statusText} aria-label="Питомец и достижения"
+   <button ref={trigger} type="button" className="pet-corner-button" title={'ПЭТя · '+statusText} aria-label="ПЭТя и достижения"
     aria-expanded={open} aria-controls={open?panelId:undefined} onClick={()=>setOpen(!open)}>
      {mascot}
      <span>{total?`${completed}/${total}`:'Мой план'}</span>

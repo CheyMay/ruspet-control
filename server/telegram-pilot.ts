@@ -208,6 +208,7 @@ export async function pendingOutbox(user:User,enabledAt:string|null,pairedAt:str
 }
 export async function deliver(now=new Date()){
  const cfg=(await pool.query('SELECT * FROM telegram_settings WHERE id=1')).rows[0];if(!cfg.enabled)return;
+ await deliverCalendarReminders(now);
  if(isMoscowWeekend(now)){
   await tickTaskReminders(now);
   return;
@@ -292,6 +293,33 @@ export async function deliver(now=new Date()){
  catch{await pool.query("UPDATE telegram_delivery SET state='uncertain',error='Нет подтверждения Telegram. Автоповтор остановлен, чтобы не дублировать возможную доставку.' WHERE id=$1",[id])}
  }
 }
+async function deliverCalendarReminders(now:Date){
+ const {rows}=await pool.query<{id:string;chat_id:string;body:string;day:string}>(`SELECT o.id,b.chat_id,o.body,o.management_notice->>'day' AS day
+  FROM outbox o JOIN telegram_binding b ON b.user_id=o.recipient_id
+  JOIN ruspet_active_staff s ON s.id=o.recipient_id LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
+  WHERE o.dedupe_key LIKE 'calendar-reminder:%' AND o.withdrawn_at IS NULL AND ${topicOn('telegram','reminders')}
+   AND o.created_at BETWEEN $1::timestamptz-interval '12 hours' AND $1 AND b.paired_at<=o.created_at
+   AND NOT EXISTS(SELECT 1 FROM telegram_delivery d WHERE d.outbox_ids ? o.id::text)
+  ORDER BY o.created_at LIMIT 20`,[now.toISOString()]);
+ for(const row of rows){
+  const id=randomUUID();
+  const claimed=await transaction(async db=>{
+   const active=await db.query('SELECT id FROM outbox WHERE id=$1 AND withdrawn_at IS NULL FOR UPDATE',[row.id]);
+   if(!active.rowCount)return false;
+   return (await db.query(`INSERT INTO telegram_delivery(id,chat_id,outbox_ids,state,created_at)
+    SELECT $1,$2,$3,'sending',$4 WHERE NOT EXISTS(SELECT 1 FROM telegram_delivery WHERE outbox_ids ? $5)`,
+   [id,row.chat_id,JSON.stringify([row.id]),now.toISOString(),row.id])).rowCount;
+  });
+  if(!claimed)continue;
+  try{
+   const sent=await send(row.chat_id,{text:'Личное напоминание\n\n'+row.body,buttons:[],links:[
+    {text:'Календарь в РУСПЭТ',url:new URL('/?view=calendar&date='+row.day,publicOrigin()).href}]});
+   await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
+  }catch(error){
+   await pool.query("UPDATE telegram_delivery SET state=$2 WHERE id=$1",[id,error instanceof TelegramRejected?'failed':'uncertain']);
+  }
+ }
+}
 async function deliverWeekendDigest(user:User,binding:{id:number;chat_id:string;paired_at:Date},
  cfg:{enabled_at:Date|null;delivery:boolean;task_delivery:boolean;workday_delivery:boolean},
  window:NonNullable<ReturnType<typeof weekendNoticeWindow>>,now:Date){
@@ -359,6 +387,7 @@ async function deliverPushInvitations(now:Date){
 async function deliverManagementNotices(user:User,chatId:string,now:Date,management:boolean,workday:boolean,pairedAt:string,digests=false){
  const rows=(await pool.query<{id:string;body:string;management_notice:ManagementNotice}>(`SELECT o.id,o.body,o.management_notice
   FROM outbox o WHERE o.recipient_id=$1 AND o.management_notice IS NOT NULL AND o.withdrawn_at IS NULL
+  AND o.dedupe_key NOT LIKE 'calendar-reminder:%'
   AND NOT (${weekendNoticeSql('o.created_at')})
   AND o.created_at BETWEEN $2::timestamptz-interval '24 hours' AND $2
   AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests','work-plan')) OR ($4 AND o.management_notice->>'kind' IN ('workday','client-requests')
@@ -388,15 +417,17 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
     button('Есть просьбы','client_requests',{target:notice.day,values:{answer:'yes'}})]]:notice.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:notice.batchId})]]:
     notice.kind==='weekly-deadline-watch'?[[button('Выбрать задачи','director_weekly',{target:notice.week})]]:workdayButtons;
    const planDay=notice.kind==='workday'?notice.workPlanDay:notice.kind==='work-plan'?notice.day:null;
-   if(planDay)actions.push([button('Задачи в боте','tasks',{filter:'my_due'})]);
+   if(planDay){
+    const voice=await voiceEnabled('telegram',user.id);
+    actions.push([button('Задачи в боте','tasks',{filter:'my_due'}),...(voice?[button('Работать голосом','voice_work')]:[])]);
+   }
    const buttons=actions.length?(await screen(user,'telegram:'+chatId,'',actions)).buttons:[];
    const links=planDay?[
     {text:'Календарь в РУСПЭТ',url:new URL('/?view=calendar&date='+planDay,publicOrigin()).href},
     {text:'Сроки сегодня и просрочки в РУСПЭТ',url:new URL('/?view=tasks&scope=mine&filter=my_due',publicOrigin()).href},
     ...('needsApproval' in notice&&notice.needsApproval?[{text:'Согласования в РУСПЭТ',url:new URL('/?view=approvals',publicOrigin()).href}]:[])
    ]:notice.kind==='workday'||notice.kind==='client-requests'?undefined:[{text:'Открыть в РУСПЭТ',url:new URL(path,publicOrigin()).href}];
-   const voiceHint=planDay&&await voiceEnabled('telegram',user.id)?'\n\nМожно открыть список или прислать голосовое с задачей и нужным действием.':'';
-   const sent=await send(chatId,{text:row.body+voiceHint,buttons,links});
+   const sent=await send(chatId,{text:row.body,buttons,links});
    await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
   }catch(error){
    await pool.query('UPDATE telegram_delivery SET state=$2,error=$3 WHERE id=$1',[id,error instanceof TelegramRejected?'failed':'uncertain',

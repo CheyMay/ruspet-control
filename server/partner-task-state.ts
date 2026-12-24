@@ -54,7 +54,7 @@ export async function partnerTaskState(source:Partner,externalId:string){
   const id=task.id;
   const {rows:[plan]}=await db.query(`SELECT revision,planned_at,requires_acceptance,accepted_at FROM personal_task_plans
    WHERE task_id=$1 AND assignment_epoch=$2 AND user_id=$3`,[id,task.assignment_epoch,task.assignee_id]);
-  const pendingCreator=await db.query('SELECT 1 FROM task_creator_handoffs WHERE task_id=$1 AND creator_id=$2 AND accepted_at IS NULL',[id,task.creator_id]);
+  const pendingCreator=await db.query('SELECT 1 FROM task_creator_handoffs WHERE task_id=$1 AND coalesce(previous_creator_id,creator_id)=$2 AND accepted_at IS NULL',[id,task.creator_id]);
   const {rows:approvals}=await db.query<Approval>(`SELECT id,type,requester_id,reason,plan,proposed_deadline,approved_deadline,
    state,current_step,route,action_revision,created_at,canceled_at,cancel_task,clarification_question,clarification_answer,
    clarification_requested_at,clarification_answered_at,deferred_until FROM approvals WHERE task_id=$1 ORDER BY created_at,id`,[id]);

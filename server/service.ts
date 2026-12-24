@@ -50,6 +50,8 @@ import {companyTaskRows,withTaskClients} from './task-clients.js';
 import {taskClientDeal} from './client-deals.js';
 import {hasPendingTaskAcceptance,pendingTaskWorkIds} from './pending-task-work.js';
 const adapters=providers();
+const invitedCreatorSql=`EXISTS(SELECT 1 FROM task_creator_handoffs h WHERE h.task_id=t.id AND h.creator_id=$2
+ AND h.previous_creator_id=t.creator_id AND h.accepted_at IS NULL AND t.status='active')`;
 const planningFindings=new Set(['planned_overdue','missing_plan_start','missing_plan_end','negative_plan','long_plan','plan_after_deadline','plan_before_creation','child_plan','parent_unavailable','child_deadline','children_unavailable']);
 export async function event(db:Db,taskId:string|null,actor:string|null,kind:string,message:string,data:object={}) {
  const {after,source}=data as {after?:Task;source?:string};
@@ -85,7 +87,7 @@ export async function noticeAuthor(db:Db,actor:string|null){
  return {name:rows[0]?.name??null,ids:new Set([actor,...rows.map(row=>row.id),...rows.flatMap(row=>row.owner_work_profile_id?[row.owner_work_profile_id]:[])])};
 }
 export async function notify(db:Db,taskId:string|null,recipient:string,body:string,key:string,taskAssignment=false) {
- if(taskId&&/^(approval|clarify|clarification-answer|rejected|review|review-return|review-accepted|approved|approved-assignee|bitrix-review|task-fields|branch-review|role-transfer):/.test(key)){
+ if(taskId&&/^(approval|clarify|clarification-answer|rejected|review|review-return|review-accepted|approved|approved-assignee|bitrix-review|task-fields|branch-review|role-transfer|role-transfer-confirmed|assignee-change|assignee-change-decision):/.test(key)){
   const title=(await db.query<{title:string}>('SELECT title FROM tasks WHERE id=$1',[taskId])).rows[0]?.title;
   if(title)body=compactTaskTitle(title,91)+'\n'+body;
  }
@@ -109,11 +111,12 @@ export async function visibleTasksForCompany(user:User,id:string):Promise<Task[]
 }
 async function scopedTasks(user:User,db:Db,analytics?:AnalyticsScope):Promise<Task[]> {
  return (await db.query<Task>(`SELECT t.*, ${linkedTaskNumber}, ${hasPendingTaskAcceptance} AS assignment_pending,
-  EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) AS approval_observed,
+  (EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) OR ${invitedCreatorSql}) AS approval_observed,
   ${taskApprovalAccessSql('t','$2')} AS approval_access
   FROM ruspet_work_tasks t WHERE $1 OR assignee_id=$2 OR creator_id=$2
   OR ($3 AND (branch_id=$4 OR starts_with(branch_id,$4 || ' / '))) OR assignee_id=ANY($5::text[])
   OR EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2)
+  OR ${invitedCreatorSql}
   OR ${taskApprovalAccessSql('t','$2')}
   ORDER BY deadline ASC NULLS LAST,id`,[globalAccess(user)||user.role==='branch_manager'&&!!user.company_branch_access,user.id,
    user.role==='branch_manager'&&!!user.branch_id&&user.branch_id!==unassignedBranch,user.branch_id,[...(analytics?.salesIds??[])]])).rows;
@@ -149,7 +152,8 @@ async function workspaceTaskForRead(db:Db,id:string,user:User):Promise<Task>{
  assert(task,404,'Задача недоступна.');
  if(canSee(user,task))return task;
  if(await hasTaskApprovalAccess(db,task,user))return {...task,approval_access:true,workspace_read_only:true};
- const observer=(await db.query('SELECT 1 FROM task_approval_observers WHERE task_id=$1 AND user_id=$2',[id,user.id])).rowCount;
+ const observer=(await db.query(`SELECT 1 FROM tasks t WHERE t.id=$1 AND
+  (EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) OR ${invitedCreatorSql})`,[id,user.id])).rowCount;
  assert(observer||await canReadCreatorTask(user,task,db)||hasSplitTeams(user)&&(await loadAnalyticsScope(user,db)).teamFor(task),404,'Задача недоступна.');
  return {...task,workspace_read_only:true};
 }
@@ -301,9 +305,16 @@ export async function detail(user:User,id:string,db:Db=pool,includeDeadlineHisto
  const portal=imported.portal;
  const bitrixTaskUrl=imported.bitrixId&&/^[1-9]\d*$/.test(imported.bitrixUserId??'')&&portal&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+bitrix24\.[a-z]{2,6}$/i.test(portal)?
   'https://'+portal+'/company/personal/user/'+imported.bitrixUserId+'/tasks/task/view/'+imported.bitrixId+'/':null;
- const creatorHandoffPending=isWorkingUser(user,task.creator_id)&&!!(await db.query(
-  'SELECT 1 FROM task_creator_handoffs WHERE task_id=$1 AND creator_id=$2 AND accepted_at IS NULL',[id,task.creator_id])).rowCount;
- return {creatorHandoffPending,
+ const creatorHandoff=(await db.query<{creatorId:string;previousId:string|null;acceptedAt:string|null;name:string;previousName:string|null}>(`SELECT
+  h.creator_id AS "creatorId",h.previous_creator_id AS "previousId",h.accepted_at AS "acceptedAt",u.name,p.name AS "previousName"
+  FROM task_creator_handoffs h JOIN users u ON u.id=h.creator_id LEFT JOIN users p ON p.id=h.previous_creator_id
+  WHERE h.task_id=$1 AND (h.accepted_at IS NOT NULL AND h.creator_id=$2 OR h.accepted_at IS NULL AND coalesce(h.previous_creator_id,h.creator_id)=$2)`,
+ [id,task.creator_id])).rows[0]??null;
+ const creatorHandoffPending=task.status==='active'&&!!creatorHandoff&&!creatorHandoff.acceptedAt&&isWorkingUser(user,creatorHandoff.creatorId);
+ const assigneeChange=task.status==='active'?(await db.query<{revision:string;personId:string;name:string;reason:string}>(`SELECT
+  r.revision,r.proposed_id AS "personId",u.name,r.reason FROM task_assignee_requests r JOIN users u ON u.id=r.proposed_id
+  WHERE r.task_id=$1 AND r.assignee_id=$2 AND r.creator_id=$3 AND r.decision IS NULL`,[id,task.assignee_id,task.creator_id])).rows[0]??null:null;
+ return {creatorHandoffPending,creatorHandoff,assigneeChange,
   participants:(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',
     [[task.assignee_id,task.creator_id,task.completion_reviewer_id,current?.requester_id,...(current?.route.map(step=>step.userId)??[])].filter(Boolean)])).rows,
   branchApprovalLeads:await branchApprovalLeads(db),task:{...task,bitrix_id:imported.bitrixId},personalPlan,...assignment,deadlineHistory,deadlineApproverId:hierarchy?.sales_head_id??null,approvalScope:approvalScope(hierarchy),approvalProgress,

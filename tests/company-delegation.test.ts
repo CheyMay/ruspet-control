@@ -363,6 +363,13 @@ test('clients, contacts, catalog and voice notes respect company ownership',asyn
  const notes=await request(anna,path+'/notes');
  assert.deepEqual(notes.data.notes.map((n:{body:string})=>n.body),[body]);
  assert.equal((await request(ivan,path+'/notes')).status,404);
+ await db.pool.query("UPDATE users SET position='Аналитик' WHERE id=$1",[ivan.id]);
+ try{
+  const directory=await request(ivan,'/okb/companies?q='+encodeURIComponent(client.name));
+  assert(directory.data.some((row:{id:string})=>row.id===client.id));
+  assert.equal((await request(ivan,path)).data.work_allowed,false);
+  assert.equal((await request(ivan,path+'/notes')).status,404);
+ }finally{await db.pool.query('UPDATE users SET position=$2 WHERE id=$1',[ivan.id,ivan.position]);}
  const product={sku:'FIXTURE-P01',name:'Преформа для проверки',category:'preform',specs:'Тестовая запись'};
  assert.equal((await request(anna,'/catalog',product)).status,403);
  const saved=await request(director,'/catalog',product);

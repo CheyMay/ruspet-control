@@ -56,7 +56,7 @@ test('bot records an intermediate result and acknowledges the new creator withou
  const originalPlan=(await service.detail(worker,id)).personalPlan;
  await workflow.transferTaskRole(director,id,'creator',head.id,(await task(id)).version);
  screen=await bot.botView(head,channel,{op:'task',id});
- await bot.botClick(head,channel,token(screen,'Ознакомился как постановщик'));
+ await bot.botClick(head,channel,token(screen,'Принять роль постановщика'));
  assert.equal((await service.detail(head,id)).creatorHandoffPending,false);
  const currentPlan=(await service.detail(worker,id)).personalPlan;
  assert.equal(currentPlan?.needsAcceptance,originalPlan?.needsAcceptance);
@@ -118,8 +118,10 @@ test('Telegram adds two reviewers to a deadline request and lets the creator han
  await click('Передать роль постановщика');
  await click(head.name);
  await click('Подтвердить передачу');
- assert.equal((await task(next.id)).creator_id,head.id);
+ assert.equal((await task(next.id)).creator_id,director.id);
  assert((await service.detail(head,next.id)).creatorHandoffPending);
+ await workflow.acceptCreatorHandoff(head,next.id);
+ assert.equal((await task(next.id)).creator_id,head.id);
 });
 
 test('bot starts a deadline request for a selected plan day and uses the configured default time',async()=>{
@@ -745,12 +747,14 @@ test('task composition plans self work, records progress, and transfers the crea
  assert.equal((await service.detail(worker,id)).submissions[0].state,'recorded');
  await workflow.transferTaskRole(worker,id,'creator',head.id,current.version);
  current=await task(id);
- assert.equal(current.creator_id,head.id);
+ assert.equal(current.creator_id,worker.id);
  assert.equal(current.assignee_id,worker.id);
  const handoff=await service.detail(head,id);
  assert.equal(handoff.creatorHandoffPending,true);
  assert.equal(handoff.personalPlan,null);
  await workflow.acceptCreatorHandoff(head,id);
+ current=await task(id);
+ assert.equal(current.creator_id,head.id);
  assert.equal((await service.detail(head,id)).creatorHandoffPending,false);
  assert.equal((await service.detail(worker,id)).personalPlan?.plannedDay,day);
  await workflow.reviewTask(worker,id,'complete','',current.version);
@@ -887,6 +891,63 @@ test('closing with a saved result carries its text and attached files into the c
  assert.equal(detail.submissions[0].files?.[0].name,'Расчёт.txt');
  assert.notEqual(detail.submissions[0].files?.[0].id,file);
  assert.equal(detail.submissions[1].files?.[0].id,file);
+});
+
+test('assignee change takes effect after the current creator approves the exact request',async()=>{
+ const {id}=await workflow.createTask(director,input(worker.id));
+ await workflow.requestAssigneeChange(worker,id,head.id,1,'Передать продолжение работы по клиенту');
+ assert.equal((await task(id)).assignee_id,worker.id);
+ const proposal=(await service.detail(director,id)).assigneeChange!;
+ assert.equal(proposal.personId,head.id);
+ await assert.rejects(workflow.decideAssigneeChange(worker,id,proposal.revision,'approve'),/постановщик/);
+ await workflow.decideAssigneeChange(director,id,proposal.revision,'approve');
+ assert.equal((await task(id)).assignee_id,head.id);
+ assert.equal((await service.detail(director,id)).assigneeChange,null);
+});
+
+test('import previews changes, honors task versions and creates each row only once',async()=>{
+ const transfer=await import('../server/task-import.js');
+ const csv='Номер;Название;Исполнитель;Описание;Цена\r\n;"Договор; уточнить";'+worker.id+';"Первая строка\nВторая строка";1250';
+ const [row]=await transfer.readTaskSpreadsheet(Buffer.from(csv),false);
+ const [preview]=await transfer.previewTaskImport(director,[row]);
+ assert.equal(preview.change,'create');assert.equal(preview.error,undefined);
+ const created=(await transfer.applyTaskImport(director,[{row}])).results[0];
+ assert(created.id);
+ assert.equal((await transfer.applyTaskImport(director,[{row}])).results[0].id,created.id);
+ assert.equal((await task(created.id)).title,'Договор; уточнить');
+ const change={...row,number:created.id,title:'Проверить изменённый договор'};
+ const [update]=await transfer.previewTaskImport(director,[change]);
+ assert.deepEqual(update.fields?.map(field=>field.label),['Название']);
+ assert((await transfer.applyTaskImport(director,[{row:change,version:99}])).results[0].error);
+ assert.equal((await transfer.applyTaskImport(director,[{row:change,version:update.version}])).results[0].id,created.id);
+ assert.equal((await task(created.id)).title,change.title);
+});
+
+test('bulk actions report stale rows and apply valid task changes',async()=>{
+ const {applyTaskBatch}=await import('../server/task-batch.js');
+ const good=await workflow.createTask(worker,{...input(worker.id),title:'РЗМ* Закрыть расчёт'});
+ const stale=await workflow.createTask(worker,input(worker.id));
+ const {results}=await db.transaction(()=>applyTaskBatch(worker,{
+  tasks:[{id:stale.id,version:99},{id:good.id,version:1}],action:{type:'complete',reason:''}
+ }));
+ assert(results[0].error);
+ assert.equal(results[1].state,'completed');
+ assert.equal((await task(stale.id)).status,'active');
+});
+
+test('a calendar reminder is private, appears when due and can be removed',async()=>{
+ const reminders=await import('../server/calendar-reminders.js');
+ const notifications=await import('../server/notifications.js');
+ const due=new Date(Date.now()+60_000),id=randomUUID();
+ await reminders.createCalendarReminder(worker,id,'Позвонить клиенту',due.toISOString());
+ const month=businessDay(due).slice(0,7)+'-01';
+ assert((await reminders.calendarReminders(worker,month)).some(item=>item.id===id));
+ assert(!(await reminders.calendarReminders(director,month)).some(item=>item.id===id));
+ assert(!(await notifications.taskNotifications(worker.id,[],db.pool)).some(item=>item.id===id));
+ assert((await notifications.taskNotifications(worker.id,[],db.pool,{now:due})).some(item=>item.id===id));
+ await assert.rejects(reminders.removeCalendarReminder(director,id),/не найдено/);
+ await reminders.removeCalendarReminder(worker,id);
+ assert(!(await reminders.calendarReminders(worker,month)).some(item=>item.id===id));
 });
 
 test('sales head joins a completion via settings, submit, open request or control without bypassing the creator',async()=>{

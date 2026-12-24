@@ -5,6 +5,7 @@ import {AppError,assert,canSee} from './domain.js';
 import {pool,transaction,type Db} from './db.js';
 import {displayTaskNumber,linkedTaskNumber} from './task-numbers.js';
 import {hasPendingTaskApproval} from './pending-task-work.js';
+import {calendarReminders} from './calendar-reminders.js';
 import {event} from './service.js';
 import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
@@ -263,18 +264,18 @@ export async function personalCalendar(user:User,month:string,db:Db=pool,now=new
  const deadlines=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM ruspet_work_tasks t WHERE assignee_id=ANY($1) AND status='active'
   AND deadline >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND deadline < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY deadline,id`,[identities,first])).rows
-  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status})=>({id,bitrix_id,local_number,title,deadline,status}));
+  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status,version})=>({id,bitrix_id,local_number,title,deadline,status,version}));
  const fixed=(await db.query<Task>(`SELECT t.*,${linkedTaskNumber} FROM ruspet_work_tasks t WHERE assignee_id=ANY($1) AND status='active'
   AND fixed_start >= $2::date::timestamp AT TIME ZONE 'Europe/Moscow'
   AND fixed_start < ($2::date+interval '1 month') AT TIME ZONE 'Europe/Moscow' ORDER BY fixed_start,id`,[identities,first])).rows
-  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status,fixed_start,fixed_end})=>
-   ({id,bitrix_id,local_number,title,deadline,status,start:fixed_start!,end:fixed_end!}));
+  .filter(task=>canSee(user,task)).map(({id,bitrix_id,local_number,title,deadline,status,version,fixed_start,fixed_end})=>
+   ({id,bitrix_id,local_number,title,deadline,status,version,start:fixed_start!,end:fixed_end!}));
  const canLogWork=canLogStaffWork(user);
  const work=canLogWork?(await db.query<StaffWorkDay>(`SELECT work_date date,worked_minutes minutes,note,revision FROM staff_work_days
   WHERE user_id=$1 AND work_date >= $2 AND work_date < $2::date+interval '1 month' ORDER BY work_date`,[user.id,first])).rows:[];
- const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,plan:ownPlan(row)});
+ const compact=(row:Task&PlanRow):CalendarTask=>({id:row.id,bitrix_id:row.bitrix_id,local_number:row.local_number,title:row.title,deadline:row.deadline,status:row.status,version:row.version,plan:ownPlan(row)});
  const scheduled=plans.filter(p=>!p.fixed_start&&p.planned_at&&businessDay(p.planned_at).startsWith(month)).map(compact);
- return {today:businessDay(now),canLogWork,work,deadlines,scheduled,fixed,
+ return {today:businessDay(now),canLogWork,work,deadlines,scheduled,fixed,reminders:await calendarReminders(user,first,db),
   awaiting:user.root_access&&!user.owner_account_id?[]:plans.filter(p=>p.status==='active'&&p.assignee_id===user.id&&p.requires_acceptance&&!p.accepted_at).map(compact)};
 }
 

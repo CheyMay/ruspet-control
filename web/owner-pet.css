@@ -212,6 +212,13 @@
 
 .pet-bottle-stage { display: inline-block; width: 64px; height: 96px; }
 .pet-bottle { display: block; position: relative; width: 100%; height: 100%; transform-origin: 50% 90%; }
+.pet-winter-hat {
+  position:absolute; z-index:2; left:37%; top:-1%; width:32%; height:14%;
+  transform:rotate(-17deg); background:#b93340; border-radius:75% 36% 12% 12%; border-bottom:3px solid #fff4ea;
+}
+.pet-winter-hat::after {
+  content:""; position:absolute; right:-8%; top:-7%; width:32%; aspect-ratio:1; border-radius:50%; background:#fff4ea;
+}
 .pet-bottle > img { display: block; position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
 .pet-bottle-interior {
   position: absolute;

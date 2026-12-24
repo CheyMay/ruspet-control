@@ -528,6 +528,24 @@ export async function reviewTask(...args:Parameters<typeof reviewTaskCore>){
 export function canTransferTaskRole(actor:User,task:Task){
  return task.status==='active'&&(isWorkingUser(actor,task.creator_id)||canManage(actor)&&canSee(actor,task));
 }
+async function applyTaskRole(db:Db,actor:User,task:Task,role:'assignee'|'creator',personId:string){
+ const after=(await db.query<Task>(`UPDATE tasks SET
+  creator_id=CASE WHEN $2='creator' THEN $3 ELSE creator_id END,
+  assignee_id=CASE WHEN $2='assignee' THEN $3 ELSE assignee_id END,
+  version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[task.id,role,personId])).rows[0];
+ await provider.applyApprovedChange(db,after,task.version);
+ await keepTaskApprovals(db,task,after,[role==='creator'?'creator_id':'assignee_id'],'ruspet',actor.id);
+ if(role==='creator'){
+  await db.query('INSERT INTO task_approval_observers(task_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[task.id,task.creator_id]);
+ }else{
+  await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
+  await notifyTaskAssignment(db,after,actor.id,'Вам передали задачу');
+ }
+ await refreshTaskFindings(db,after,actor);
+ await event(db,task.id,actor.id,'task_edited',role==='creator'?'Задача передана другому постановщику':'Задача передана другому исполнителю',{before:task,after});
+ await recordTaskBarrier(db,actor,task.id,'Передача роли в задаче');
+ return after;
+}
 
 export async function transferTaskRole(actor:User,id:string,role:'assignee'|'creator',personId:string,version:number){
  return transaction(async db=>{
@@ -535,45 +553,89 @@ export async function transferTaskRole(actor:User,id:string,role:'assignee'|'cre
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
   assert(task&&canSee(actor,task),404,'Задача недоступна.');
   assert(canTransferTaskRole(actor,task),403,'Передать роль может постановщик или руководитель с доступом к задаче в работе.');
+  if(role==='assignee')assert(actor.role==='admin'||!isWorkingUser(actor,task.assignee_id)||isWorkingUser(actor,task.creator_id),
+   403,'Запросите смену исполнителя у постановщика.');
   assert(task.version===version,409,'Задача изменилась. Откройте актуальную карточку.');
   const previous=role==='creator'?task.creator_id:task.assignee_id;
   if(personId===previous)return {id};
   const candidate=(await newTaskAssignees(actor,db)).find(user=>user.id===personId);
   assert(candidate,400,'Этот сотрудник недоступен для назначения.');
   assert(role==='creator'||personId!==task.completion_reviewer_id,422,'Сначала назначьте другого принимающего.');
-  const after=(await db.query<Task>(`UPDATE tasks SET
-   creator_id=CASE WHEN $2='creator' THEN $3 ELSE creator_id END,
-   assignee_id=CASE WHEN $2='assignee' THEN $3 ELSE assignee_id END,
-   version=version+1,updated_at=now() WHERE id=$1 RETURNING *`,[id,role,personId])).rows[0];
-  await provider.applyApprovedChange(db,after,task.version);
-  await keepTaskApprovals(db,task,after,[role==='creator'?'creator_id':'assignee_id'],'ruspet',actor.id);
   if(role==='creator'){
    const same=isWorkingUser(actor,personId);
-   await db.query(`INSERT INTO task_creator_handoffs(task_id,creator_id,accepted_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)
-    ON CONFLICT(task_id) DO UPDATE SET creator_id=excluded.creator_id,accepted_at=excluded.accepted_at,created_at=now()`,[id,personId,same]);
-   await db.query('INSERT INTO task_approval_observers(task_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,previous]);
-   if(!same)await notify(db,id,personId,'Вам передали роль постановщика. Ознакомьтесь с задачей #'+id,'role-transfer:'+id+':'+after.version);
+   await db.query(`INSERT INTO task_creator_handoffs(task_id,creator_id,previous_creator_id,accepted_at)
+    VALUES($1,$2,$3,CASE WHEN $4 THEN now() END) ON CONFLICT(task_id) DO UPDATE
+    SET creator_id=excluded.creator_id,previous_creator_id=excluded.previous_creator_id,accepted_at=excluded.accepted_at,created_at=now()`,[id,personId,previous,same]);
+   await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND dedupe_key LIKE 'role-transfer:%' AND read_at IS NULL",[id]);
+   if(!same){
+    await event(db,id,actor.id,'creator_handoff_requested','Запрошена передача роли постановщика',{from:previous,to:personId});
+    await notify(db,id,personId,actor.name+' предлагает вам стать постановщиком задачи #'+id,'role-transfer:'+id+':'+randomUUID());
+    return {id,pending:true};
+   }
+   await applyTaskRole(db,actor,task,role,personId);
   }else{
-   await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
-   await notifyTaskAssignment(db,after,actor.id,'Вам передали задачу');
+   await applyTaskRole(db,actor,task,role,personId);
   }
-  await refreshTaskFindings(db,after,actor);
-  await event(db,id,actor.id,'task_edited',role==='creator'?'Задача передана другому постановщику':'Задача передана другому исполнителю',{before:task,after});
-  await recordTaskBarrier(db,actor,id,'Передача роли в задаче');
   return {id};
  });
 }
 
 export async function acceptCreatorHandoff(actor:User,id:string){
  return transaction(async db=>{
+  await lockDelegationChain(db,id);
   const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
-  assert(task&&isWorkingUser(actor,task.creator_id),404,'Задача недоступна.');
-  const updated=await db.query(`UPDATE task_creator_handoffs SET accepted_at=now()
-   WHERE task_id=$1 AND creator_id=$2 AND accepted_at IS NULL`,[id,task.creator_id]);
-  if(updated.rowCount){
-   await db.query("UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE task_id=$1 AND recipient_id=$2 AND dedupe_key LIKE 'role-transfer:%'",[id,task.creator_id]);
-   await event(db,id,actor.id,'creator_handoff_accepted','Новый постановщик ознакомился с задачей');
+  const handoff=(await db.query<{creator_id:string;previous_creator_id:string|null;accepted_at:string|null}>(
+   'SELECT creator_id,previous_creator_id,accepted_at FROM task_creator_handoffs WHERE task_id=$1 FOR UPDATE',[id])).rows[0];
+  assert(task&&handoff&&isWorkingUser(actor,handoff.creator_id),404,'Передача роли недоступна.');
+  if(handoff.accepted_at)return {ok:true};
+  assert(task.creator_id===(handoff.previous_creator_id??handoff.creator_id)&&task.status==='active',409,'Задача изменилась. Попросите постановщика отправить новый запрос.');
+  if(handoff.previous_creator_id){
+   await applyTaskRole(db,actor,task,'creator',handoff.creator_id);
+   await notify(db,id,handoff.previous_creator_id,actor.name+' принял роль постановщика задачи #'+id,'role-transfer-confirmed:'+id+':'+task.version);
   }
+  await db.query('UPDATE task_creator_handoffs SET accepted_at=now() WHERE task_id=$1',[id]);
+  await db.query("UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE task_id=$1 AND recipient_id=$2 AND dedupe_key LIKE 'role-transfer:%'",[id,handoff.creator_id]);
+  await event(db,id,actor.id,'creator_handoff_accepted','Новый постановщик принял роль');
   return {ok:true};
+ });
+}
+export async function requestAssigneeChange(actor:User,id:string,personId:string,version:number,reason:string){
+ return transaction(async db=>{
+  await lockDelegationChain(db,id);
+  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  assert(task&&task.status==='active'&&isWorkingUser(actor,task.assignee_id),404,'Запрос может отправить текущий исполнитель.');
+  assert(task.version===version,409,'Задача изменилась. Откройте актуальную карточку.');
+  assert(!isWorkingUser(actor,task.creator_id)&&personId!==task.assignee_id&&personId!==task.completion_reviewer_id,422,'Выберите другого исполнителя.');
+  assert((await newTaskAssignees(actor,db)).some(user=>user.id===personId),400,'Этот сотрудник недоступен для назначения.');
+  const revision=randomUUID();
+  await db.query(`INSERT INTO task_assignee_requests(task_id,assignee_id,creator_id,proposed_id,reason,revision)
+   VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(task_id) DO UPDATE SET
+   assignee_id=excluded.assignee_id,creator_id=excluded.creator_id,proposed_id=excluded.proposed_id,reason=excluded.reason,
+   revision=excluded.revision,created_at=now(),decision=NULL`,[id,task.assignee_id,task.creator_id,personId,reason,revision]);
+  await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND dedupe_key LIKE 'assignee-change:%' AND read_at IS NULL",[id]);
+  await event(db,id,actor.id,'assignee_change_requested','Исполнитель предложил переназначить задачу',{personId,reason,revision});
+  await notify(db,id,task.creator_id,actor.name+' просит сменить исполнителя задачи #'+id,'assignee-change:'+revision);
+  return {id,pending:true};
+ });
+}
+
+export async function decideAssigneeChange(actor:User,id:string,revision:string,decision:'approve'|'reject'){
+ return transaction(async db=>{
+  await lockDelegationChain(db,id);
+  const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  assert(task&&isWorkingUser(actor,task.creator_id),404,'Решение принимает постановщик.');
+  const {rows:[request]}=await db.query<{assignee_id:string;creator_id:string;proposed_id:string;decision:string|null}>(`SELECT
+   assignee_id,creator_id,proposed_id,decision FROM task_assignee_requests WHERE task_id=$1 AND revision=$2 FOR UPDATE`,[id,revision]);
+  assert(request&&task.status==='active'&&task.assignee_id===request.assignee_id&&task.creator_id===request.creator_id&&!request.decision,409,'Запрос уже обработан или участники задачи изменились.');
+  if(decision==='approve'){
+   assert(request.proposed_id!==task.completion_reviewer_id&&(await newTaskAssignees(actor,db)).some(user=>user.id===request.proposed_id),
+    422,'Предложенного сотрудника сейчас нельзя назначить.');
+   await applyTaskRole(db,actor,task,'assignee',request.proposed_id);
+  }
+  await db.query('UPDATE task_assignee_requests SET decision=$2 WHERE task_id=$1',[id,decision]);
+  await db.query('UPDATE outbox SET read_at=coalesce(read_at,now()) WHERE dedupe_key=$1',['assignee-change:'+revision]);
+  await event(db,id,actor.id,'assignee_change_decision',decision==='approve'?'Постановщик согласовал смену исполнителя':'Постановщик отклонил смену исполнителя',{revision,decision});
+  await notify(db,id,request.assignee_id,actor.name+(decision==='approve'?' согласовал':' отклонил')+' смену исполнителя задачи #'+id,'assignee-change-decision:'+revision);
+  return {id,decision};
  });
 }

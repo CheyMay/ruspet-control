@@ -384,6 +384,9 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .calendar-menu summary { list-style:none; font-size:1.2rem; }
 .calendar-menu summary::-webkit-details-marker { display:none; }
 .calendar-menu .task-card-more-actions { min-width:205px; }
+.task-batch-actions { padding:12px; }
+.task-batch-results { flex-basis:100%; max-height:190px; overflow:auto; }
+.task-spreadsheet { width:min(940px,calc(100vw - 24px)); }
 .approval-task-facts { margin-bottom:12px; }
 .approval-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(196px,28%); gap:20px; align-items:start; }
 .approval-context.single { grid-template-columns:1fr; }

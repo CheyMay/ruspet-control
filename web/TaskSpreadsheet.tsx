@@ -1,0 +1,103 @@
+import {useState} from 'react';
+import {api} from './api.js';
+import {taskSpreadsheetColumns,taskSpreadsheetCsv,type TaskSpreadsheetPreview,type TaskSpreadsheetRow} from '../shared/task-spreadsheet.js';
+import type {Task,User} from '../shared/types.js';
+
+function download(tasks:Task[],users:User[],name:string){
+ const url=URL.createObjectURL(new Blob([taskSpreadsheetCsv(tasks,users)],{type:'text/csv;charset=utf-8'}));
+ const link=document.createElement('a');
+ link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+const newRow=():TaskSpreadsheetRow=>({key:crypto.randomUUID(),number:'',title:'',assignee:'',deadline:'',description:'',price:''});
+
+export function TaskSpreadsheet({tasks,users,user,close,changed}:{tasks:Task[];users:User[];user:User;close:()=>void;changed:()=>Promise<unknown>}){
+ const [rows,setRows]=useState<TaskSpreadsheetRow[]>([]);
+ const [preview,setPreview]=useState<TaskSpreadsheetPreview[]|null>(null);
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[completed,setCompleted]=useState(0);
+ const [rowErrors,setRowErrors]=useState<Record<string,string>>({});
+ const clear=()=>{setPreview(null);setError('');setRowErrors({});setCompleted(0);};
+ function edit(key:string,field:keyof typeof taskSpreadsheetColumns,value:string){
+  setRows(current=>current.map(row=>row.key===key?{...row,[field]:value}:row));
+  setPreview(null);setRowErrors(current=>({...current,[key]:''}));
+ }
+ async function load(file:File){
+  setBusy(true);clear();
+  try{
+   const result=await fetch('/api/tasks/import/file?format='+(file.name.toLowerCase().endsWith('.xlsx')?'xlsx':'csv'),{
+    method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)
+   });
+   const data=await result.json().catch(()=>null);
+   if(!result.ok)throw new Error(data?.error??'Не удалось прочитать файл.');
+   setRows(data);
+  }catch(error){setError((error as Error).message);}
+  finally{setBusy(false);}
+ }
+ async function showPreview(){
+  setBusy(true);clear();
+  try{setPreview(await api<TaskSpreadsheetPreview[]>('/tasks/import/preview','POST',rows.map(row=>({row}))));}
+  catch(error){setError((error as Error).message);}
+  finally{setBusy(false);}
+ }
+ async function apply(){
+  const ready=preview?.filter(row=>!row.error)??[];
+  if(!ready.length||!window.confirm('Сохранить задачи по '+ready.length+' строкам?'))return;
+  const approved=new Map(ready.map(row=>[row.key,row]));
+  setBusy(true);setError('');
+  try{
+   const {results}=await api<{results:{key:string;id?:string;error?:string}[]}>('/tasks/import/apply','POST',
+    rows.filter(row=>approved.has(row.key)).map(row=>({row,version:approved.get(row.key)?.version})),
+    {key:crypto.randomUUID(),timeout:60000});
+   const successes=new Set(results.filter(item=>item.id).map(item=>item.key));
+   setCompleted(successes.size);
+   setRows(current=>current.filter(row=>!successes.has(row.key)));
+   setRowErrors(Object.fromEntries(results.flatMap(row=>row.error?[[row.key,row.error]]:[])));
+   setPreview(null);await changed();
+  }catch(error){setError((error as Error).message);}
+  finally{setBusy(false);}
+ }
+ return <div className="modal-backdrop"><section className="modal task-editor task-action-dialog task-spreadsheet" role="dialog" aria-modal="true" aria-label="Импорт и экспорт задач">
+  <div className="panel-heading"><h2>Импорт и экспорт задач</h2><button type="button" className="button secondary" onClick={close} disabled={busy}>Закрыть</button></div>
+  <div className="calendar-actions">
+   <button type="button" className="button secondary" disabled={!tasks.length} onClick={()=>download(tasks,users,'Задачи РУСПЭТ.csv')}>Скачать текущую выборку · {tasks.length}</button>
+   <button type="button" className="button secondary" onClick={()=>download([],[],'Шаблон задач РУСПЭТ.csv')}>Шаблон CSV</button>
+  </div>
+  <p>Пустой номер создаёт задачу. Существующий номер обновляет заполненные поля. Крайний срок действующей задачи меняется через перенос.</p>
+  <div className="calendar-actions">
+   <label>Файл CSV или XLSX<input type="file" accept=".csv,.xlsx" disabled={busy} onChange={event=>{
+    const file=event.target.files?.[0];event.target.value='';
+    if(file)void load(file);
+   }}/></label>
+   <button type="button" className="button secondary" disabled={busy||rows.length>=30} onClick={()=>{
+    setRows(current=>[...current,{...newRow(),assignee:user.name+' ['+user.id+']'}]);setPreview(null);
+   }}>Добавить строку</button>
+  </div>
+  {rows.map((row,index)=>{
+   const result=preview?.find(item=>item.key===row.key);
+   const problem=result?.error||rowErrors[row.key];
+   return <details className="report-more" key={row.key} open={rows.length===1?true:undefined}>
+    <summary>{index+1}. {row.number?'#'+row.number+' · ':''}{row.title||'Новая строка'}{problem?' · '+problem:''}</summary>
+    <div className="editor-grid">
+     {Object.entries(taskSpreadsheetColumns).map(([field,label])=>{
+      const key=field as keyof typeof taskSpreadsheetColumns;
+      return <label key={field}>{label}{key==='description'?<textarea value={row[key]} disabled={busy}
+       onChange={event=>edit(row.key,key,event.target.value)}/>:<input value={row[key]} disabled={busy}
+        placeholder={key==='deadline'?'ГГГГ-ММ-ДД ЧЧ:ММ':undefined} onChange={event=>edit(row.key,key,event.target.value)}/>}</label>;
+     })}
+     <button type="button" className="text-button" disabled={busy} onClick={()=>{setRows(current=>current.filter(item=>item.key!==row.key));setPreview(null);}}>Убрать строку</button>
+    </div>
+    {result&&!problem&&<div>
+     <p>{result.change==='create'?'Новая задача · '+result.assignee:result.fields?.length?'Обновить задачу #'+row.number:'Поля уже совпадают'}</p>
+     {!!result.fields?.length&&<ul>{result.fields.map(field=><li key={field.label}>{field.label} · {field.before||'—'} → {field.after||'—'}</li>)}</ul>}
+    </div>}
+   </details>;
+  })}
+  {completed>0&&<p role="status">Обработано строк · {completed}</p>}
+  {error&&<p className="alert error" role="alert">{error}</p>}
+  <div className="calendar-actions">
+   <button type="button" className="button secondary" disabled={busy||!rows.length} onClick={()=>void showPreview()}>Проверить строки</button>
+   <button type="button" className="button primary" disabled={busy||!preview?.some(item=>!item.error)} onClick={()=>void apply()}>
+    Сохранить проверенные · {preview?.filter(item=>!item.error).length??0}
+   </button>
+  </div>
+ </section></div>;
+}

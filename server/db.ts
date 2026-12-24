@@ -18,6 +18,14 @@ export async function transaction<T>(run: (db: Db) => Promise<T>): Promise<T> {
   catch(error) { try{await client.query('ROLLBACK');}catch{discard=true;}throw error; }
   finally { client.release(discard); }
 }
+export async function batchRow<T>(run:()=>Promise<T>){
+ const current=scope.getStore();
+ if(!current)return run();
+ await current.query('SAVEPOINT batch_row');
+ try{return await run();}
+ catch(error){await current.query('ROLLBACK TO SAVEPOINT batch_row');throw error;}
+ finally{await current.query('RELEASE SAVEPOINT batch_row');}
+}
 
 /** Acquire the report request lock before the snapshot, using one pooled connection. */
 export async function reportTransaction<T>(key:string,run:(db:Db)=>Promise<T>):Promise<T>{

@@ -19,6 +19,7 @@ import {personalNotifications} from './notifications.js';
 import {personalCalendar} from './personal-calendar.js';
 import {groupNotifications} from '../shared/notifications.js';
 import {teamScopeLabels} from '../shared/team-scopes.js';
+import {voiceEnabled} from './transcription.js';
 import type {PersonalTaskScope,Report,User,Task} from '../shared/types.js';
 
 const tasksPerPage=4;
@@ -52,6 +53,12 @@ async function taskList(u:User,ch:string,p:Payload,items:TaskListItem[],label:st
 }
 
 export async function renderBotNavigation(u:User,ch:string,p:Payload,db:Db=pool){
+ if(p.op==='voice_work'){
+  const active=await voiceEnabled(ch.startsWith('telegram:')?'telegram':'web',u.id);
+  return htmlScreen(u,ch,active?'Запишите голосовое прямо в этом чате. Назовите номер задачи или клиента и действие.\n\n'+
+   'Например: «Добавь комментарий по задаче 123: согласовали условия» или «Перенеси задачу по Ромашке на завтра».':
+   'Голосовые сейчас недоступны. Можно написать действие текстом.',[[button('Задачи в боте','tasks',{filter:'my_due'})]],db);
+ }
  if(p.op==='creator_tasks'){
   const {creator,tasks,people}=await listCreatorTasks(u,p.target!,db);
   const names=new Map(people.map(person=>[person.id,person.name]));

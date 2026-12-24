@@ -55,6 +55,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
       {latest.management_notice?.kind==='morning-report'&&<a className="text-button" href={'/?view=reports&report='+latest.management_notice.reportId}>Открыть отчёт</a>}
       {latest.management_notice?.kind==='inactivity'&&<a className="text-button" href="/?view=tasks&scope=team&filter=overdue">Проверить просрочки</a>}
       {latest.management_notice?.kind==='work-plan'&&<a className="text-button" href={'/?view=calendar&date='+latest.management_notice.day}>Открыть день в календаре</a>}
+      {latest.management_notice?.kind==='calendar-reminder'&&<a className="text-button" href={'/?view=calendar&date='+latest.management_notice.day}>Открыть в календаре</a>}
       {latest.management_notice?.kind==='plan-review'&&<a className="text-button" href="/?view=calendar&plan=today">Проверить план дня</a>}
       {workdayReports(latest.management_notice).map(report=><a key={report.id} className="text-button" href={'/?view=reports&report='+report.id}>{report.label}</a>)}
       {!readOnly&&rows.some(row=>!row.read_at)&&<button className="text-button" disabled={busy} onClick={()=>void mark(rows)}>Прочитано</button>}
@@ -85,10 +86,11 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
   })}
   {!groups.length&&!requests.length&&<p className="personal-empty">{filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
   {groups.map(rows=>{
-   const weekend=weekendNoticeRelease(rows[0].created_at);
-   if(!weekend)return renderGroup(rows);
-   return <details className="notice-weekend" key={weekend}>
-    <summary>Уведомления за выходные · {rows.length}</summary>
+   const weekend=rows[0].management_notice?.kind!=='calendar-reminder'&&weekendNoticeRelease(rows[0].created_at);
+   const daily=rows.length>1&&rows.every(row=>['workday','work-plan','morning-report'].includes(row.management_notice?.kind??''));
+   if(!weekend&&!daily)return renderGroup(rows);
+   return <details className="notice-weekend" key={weekend||rows[0].id}>
+    <summary>{weekend?'Уведомления за выходные':'Планы и отчёты за день'} · {rows.length}</summary>
     {rows.map(row=>renderGroup([row],row.id))}
     {!readOnly&&rows.some(row=>!row.read_at)&&<button className="text-button notice-weekend-read" disabled={busy} onClick={()=>void mark(rows)}>Прочитать сводку</button>}
    </details>;

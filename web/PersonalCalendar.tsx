@@ -1,7 +1,8 @@
 import type {ReactNode} from 'react';
 import {DailyPlanFact} from './DailyPlanFact.js';
+import {TaskBatchActions} from './TaskBatchActions.js';
 import {TaskId} from './TaskId.js';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {CalendarDays,ChevronLeft,ChevronRight} from 'lucide-react';
 import {taskNumber} from '../shared/task-number.js';
 import {lastDeferralDay,moscowClock,type CalendarDeadline,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
@@ -93,7 +94,7 @@ function WorkLog({day,work,saved}:{day:string;work?:StaffWorkDay;saved:(entry:St
  </form>;
 }
 
-export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed,deadlineRequest}:{open?:(id:string)=>void;refreshKey?:string;showFact?:boolean;actions?:(id:string)=>ReactNode;changed?:()=>Promise<unknown>;deadlineRequest?:(id:string,day:string)=>void}){
+export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed,deadlineRequest,deadlineTime='18:00'}:{open?:(id:string)=>void;refreshKey?:string;showFact?:boolean;actions?:(id:string)=>ReactNode;changed?:()=>Promise<unknown>;deadlineRequest?:(id:string,day:string)=>void;deadlineTime?:string}){
  const [day,setDay]=useState(()=>{const date=new URLSearchParams(location.search).get('date');return date&&/^20\d{2}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(+dateOf(date))?date:businessDay(new Date());});
  const month=day.slice(0,7);
  const [loaded,setLoaded]=useState<{month:string;data:PersonalCalendarMonth}|null>(null);
@@ -102,6 +103,10 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
  const [bulk,setBulk]=useState(false),[selected,setSelected]=useState<string[]>([]);
  const [bulkDay,setBulkDay]=useState(day),[bulkBusy,setBulkBusy]=useState(false);
  const [bulkFeedback,setBulkFeedback]=useState<string[]>([]);
+ const [extendedBatch,setExtendedBatch]=useState(false);
+ const [addingReminder,setAddingReminder]=useState(false),[reminderBusy,setReminderBusy]=useState(false);
+ const [reminderError,setReminderError]=useState('');
+ const reminderDraft=useRef<{value:string;id:string}|null>(null);
  useEffect(()=>{
   let current=true;
   setFailure(null);
@@ -111,6 +116,10 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
   return()=>{current=false};
  },[month,refreshKey,attempt]);
  const data=loaded?.month===month?loaded.data:null;
+ const monthTasks=new Map([...data?.awaiting??[],...data?.scheduled??[],...data?.deadlines??[],...data?.fixed??[]].map(task=>[task.id,task]));
+ const chosen=selected.flatMap(id=>{const task=monthTasks.get(id);return task?.version?[{...task,version:task.version}]:[];});
+ const checkbox=(task:CalendarDeadline)=>bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)}
+  disabled={bulkBusy} onChange={event=>setSelected(current=>event.target.checked?[...current,task.id]:current.filter(id=>id!==task.id))}/>;
  const today=data?.today??businessDay(new Date());
  const first=dateOf(month+'-01'),year=first.getUTCFullYear(),m=first.getUTCMonth();
  const pad=(first.getUTCDay()+6)%7,days=new Date(Date.UTC(year,m+1,0)).getUTCDate();
@@ -140,15 +149,40 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
    ].join('   /   '):'Дни работы, фиксированное время и крайние сроки · МСК'}</p></div>
    <div className="calendar-header-actions">
     <button className="button secondary" type="button" onClick={()=>setDay(today)}>Сегодня</button>
-    {data&&(bulk||data.awaiting.length>0||data.scheduled.length>0)&&<details className="calendar-menu task-card-more">
+    {data&&<details className="calendar-menu task-card-more">
      <summary className="button secondary" aria-label="Действия в календаре">≡</summary>
-     <div className="task-card-more-actions"><button type="button" disabled={bulkBusy} onClick={event=>{
+     <div className="task-card-more-actions">
+      <button type="button" onClick={event=>{
+      event.currentTarget.closest('details')?.removeAttribute('open');setReminderError('');setAddingReminder(true);
+      }}>Добавить напоминание</button>
+      {(bulk||monthTasks.size>0)&&<button type="button" disabled={bulkBusy} onClick={event=>{
       event.currentTarget.closest('details')?.removeAttribute('open');
-      setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);
-     }}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
+      setBulk(!bulk);setExtendedBatch(false);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);
+     }}>{bulk?'Отменить выбор':'Массовые действия'}</button>}</div>
     </details>}
    </div>
   </div>
+  {addingReminder&&<form className="calendar-actions" onSubmit={async event=>{
+   event.preventDefault();
+   const fields=new FormData(event.currentTarget);
+   const dueAt=String(fields.get('dueAt'));
+   const title=String(fields.get('title')).trim();
+   const value=JSON.stringify([title,dueAt]);
+   if(reminderDraft.current?.value!==value)reminderDraft.current={value,id:crypto.randomUUID()};
+   setReminderBusy(true);setReminderError('');
+   try{
+    await api('/personal-calendar/reminders','POST',{id:reminderDraft.current.id,title,dueAt:dueAt+':00+03:00'});
+    reminderDraft.current=null;
+    setAddingReminder(false);setDay(dueAt.slice(0,10));setAttempt(previous=>previous+1);
+   }catch(error){setReminderError((error as Error).message);}
+   finally{setReminderBusy(false);}
+  }}>
+   <label>О чём напомнить<input name="title" autoFocus required minLength={2} maxLength={400}/></label>
+   <label>Дата и время · МСК<input name="dueAt" type="datetime-local" required defaultValue={(day<today?today:day)+'T18:00'}/></label>
+   <button className="button primary" disabled={reminderBusy}>Сохранить</button>
+   <button className="button secondary" type="button" disabled={reminderBusy} onClick={()=>setAddingReminder(false)}>Отмена</button>
+  </form>}
+  {reminderError&&<p role="alert" className="alert error">{reminderError}</p>}
   {failure&&<div className="alert error" role="alert">{failure} <button className="text-button" onClick={()=>setAttempt(attempt+1)}>Повторить</button></div>}
   {data&&<section className="calendar-new">
    {data.awaiting.length>0&&<>
@@ -161,14 +195,14 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
     {bulk&&<form className="calendar-actions" onSubmit={async e=>{
      e.preventDefault();setBulkBusy(true);setBulkFeedback([]);
      try {
-      const row=selected.length===1?[...data.awaiting,...data.scheduled].find(task=>task.id===selected[0]):undefined;
+      const row=selected.length===1?monthTasks.get(selected[0]):undefined;
       if(row?.deadline&&deadlineRequest&&(businessDay(row.deadline)<bulkDay||Date.parse(row.deadline)<=Date.now())){
        deadlineRequest(row.id,bulkDay);return;
       }
       const result=await api<{results:Array<{id:string;plannedDay?:string|null;error?:string}>}>('/personal-calendar/bulk-plan','POST',{ids:selected,plannedDay:bulkDay,reschedule:true});
       const succeeded=result.results.filter(item=>!item.error).length;
       setBulkFeedback(['Запланировано '+succeeded+' из '+result.results.length,...result.results.filter(item=>!!item.error)
-       .map(item=>([...data.awaiting,...data.scheduled].find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)]);
+       .map(item=>(monthTasks.get(item.id)?.title??item.id)+' · '+item.error)]);
       if(succeeded)setDay(bulkDay);
       setSelected(result.results.filter(item=>!!item.error).map(item=>item.id));setAttempt(previous=>previous+1);
       await changed?.();
@@ -185,15 +219,19 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
        setBulkFeedback([
         'Завершено · '+results.filter(item=>item.state==='completed').length,
         'Передано на приёмку · '+results.filter(item=>item.state==='review').length,
-        ...failures.map(item=>([...data.awaiting,...data.scheduled].find(task=>task.id===item.id)?.title??item.id)+' · '+item.error)
+        ...failures.map(item=>(monthTasks.get(item.id)?.title??item.id)+' · '+item.error)
        ]);
        setSelected(failures.map(item=>item.id));setAttempt(previous=>previous+1);
        await changed?.();
       }catch(error){setBulkFeedback([(error as Error).message]);}
       finally{setBulkBusy(false);}
      }}>Завершить или сдать · {selected.length}</button>
+     {!extendedBatch&&<button type="button" className="button secondary" disabled={!chosen.length||bulkBusy}
+      onClick={()=>setExtendedBatch(true)}>Срок и участники</button>}
      {selected.length>30&&<p className="calendar-warning">Выберите до 30 задач за раз.</p>}
     </form>}
+   {bulk&&extendedBatch&&<TaskBatchActions tasks={chosen} deadlineTime={deadlineTime} close={()=>setExtendedBatch(false)}
+    applied={async failed=>{setSelected(failed);setAttempt(previous=>previous+1);await changed?.();}}/>}
    {!!bulkFeedback.length&&<ul aria-live="polite">{bulkFeedback.map((line,index)=><li key={index}>{line}</li>)}</ul>}
   </section>}
   <div className="personal-calendar-grid">
@@ -227,7 +265,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
     {!data&&!failure&&<p role="status" className="muted">Загружаем календарь…</p>}
     {!!data?.fixed?.some(task=>businessDay(task.start)===day)&&<><h4>Фиксированное время</h4>
      <ul className="calendar-task-list">{data.fixed.filter(task=>businessDay(task.start)===day).map(task=><li key={task.id}>
-      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
+      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{checkbox(task)} {taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
      </li>)}</ul></>}
     {data&&<h4>Личный план</h4>}
     {data&&!(scheduledByDay.get(day)?.length)&&<p className="muted">На этот день задач в плане пока нет.</p>}
@@ -245,10 +283,23 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
     {data&&<h4>Крайние сроки</h4>}
     {data&&!(deadlinesByDay.get(day)?.length)&&<p className="muted">На этот день крайних сроков нет.</p>}
     <ul className="calendar-task-list calendar-deadline-list">{deadlinesByDay.get(day)?.filter(task=>!scheduledByDay.get(day)?.some(plan=>plan.id===task.id)).map(task=><li key={task.id}>
-     <time>{moscowClock(task.deadline!).slice(11)}</time><div>{taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
+     <time>{moscowClock(task.deadline!).slice(11)}</time><div>{checkbox(task)} {taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
     </li>)}</ul>
     {showFact&&data&&day<=today&&<><h4>План–факт</h4>
      <DailyPlanFact day={day} refreshKey={refreshKey+':'+attempt} open={open}/>
+    </>}
+    {!!data?.reminders?.some(reminder=>businessDay(reminder.dueAt)===day)&&<>
+     <h4>Личные напоминания</h4>
+     <ul className="calendar-task-list">{data.reminders.filter(reminder=>businessDay(reminder.dueAt)===day).map(reminder=><li key={reminder.id}>
+      <time dateTime={reminder.dueAt}>{moscowClock(reminder.dueAt).slice(11)}</time><div>{reminder.title}
+       <div><button type="button" className="text-button" disabled={reminderBusy} onClick={async()=>{
+        setReminderBusy(true);setReminderError('');
+        try{await api('/personal-calendar/reminders/'+reminder.id,'DELETE');setAttempt(previous=>previous+1);}
+        catch(error){setReminderError((error as Error).message);}
+        finally{setReminderBusy(false);}
+       }}>Убрать напоминание</button></div>
+      </div>
+     </li>)}</ul>
     </>}
     {data?.canLogWork&&day<=today&&<WorkLog key={day} day={day} work={data.work.find(w=>w.date===day)} saved={entry=>{
      setLoaded(previous=>previous?.month===month?{month,data:{...previous.data,work:[...previous.data.work.filter(w=>w.date!==entry.date),entry]}}:previous);

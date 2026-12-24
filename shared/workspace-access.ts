@@ -10,8 +10,8 @@ export const mayManageStaffIdentity=(actor:Pick<User,'id'|'role'|'root_access'>,
 
 export const mayMonitorPilot=(user:User)=>user.role==='admin'||mayManageStaffAccounts(user);
 
-export type WorkspacePage='monitoring'|'org'|'delegations'|'processes'|'catalog'|'okb'|'actions'|'bot'|'overview'|'tasks'|'approvals'|'checks'|'reports'|'people'|'journal'|'settings'|'notifications'|'calendar'|'analytics'|'guide';
-const personal=new Set<WorkspacePage>(['overview','actions','tasks','approvals','reports','notifications','bot','settings','calendar','guide','okb','catalog']);
+export type WorkspacePage='monitoring'|'org'|'delegations'|'processes'|'catalog'|'okb'|'actions'|'bot'|'overview'|'tasks'|'approvals'|'checks'|'reports'|'people'|'journal'|'settings'|'notifications'|'calendar'|'analytics'|'guide'|'meetings';
+const personal=new Set<WorkspacePage>(['overview','actions','tasks','approvals','reports','notifications','bot','settings','calendar','guide','okb','catalog','meetings']);
 
 export function canOpenWorkspacePage(user:User,page:WorkspacePage,analytics?:AnalyticsAccess|null){
  if(page==='monitoring')return mayMonitorPilot(user);

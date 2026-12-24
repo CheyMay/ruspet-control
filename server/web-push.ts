@@ -99,7 +99,7 @@ const readyAcceptancePush=`(o.task_notice->>'acceptanceOnly' IS DISTINCT FROM 't
 type PushRow={body:string;weekend?:boolean;acceptance:boolean;approval:boolean;id:string;endpoint:string;p256dh:string;auth:string;staff_review:boolean;personal_plan:boolean;
  fixed_plan:boolean;management_notice:ManagementNotice|null;task_notice:{hasDeadlines:boolean;hasAssignments:boolean}|null};
 export async function deliverWebPush(now=new Date()){
- if(isMoscowWeekend(now))return;
+ const weekendDay=isMoscowWeekend(now);
  const config=vapidKeys();
  if(!config)return;
  const weekend=weekendNoticeWindow(now);
@@ -118,18 +118,19 @@ export async function deliverWebPush(now=new Date()){
     COALESCE((o.task_notice->>'hasAssignments')::boolean,false) AND ${topicOn('push','assignments')}
     OR COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')})
    OR (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND ${topicOn('push','digests')}
-   OR (o.management_notice IS NOT NULL AND o.management_notice->>'kind'<>'work-plan' OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
+   OR o.management_notice->>'kind'='calendar-reminder' AND ${topicOn('push','reminders')}
+   OR (o.management_notice IS NOT NULL AND o.management_notice->>'kind' NOT IN ('work-plan','calendar-reminder') OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
    AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}
-   AND NOT (${weekendNoticeSql('o.created_at')})
+   AND (o.management_notice->>'kind'='calendar-reminder' OR NOT $2 AND NOT (${weekendNoticeSql('o.created_at')}))
    AND o.created_at BETWEEN $1::timestamptz-interval '10 minutes' AND $1
    AND (o.dedupe_key NOT LIKE 'staff-review:%' OR EXISTS(SELECT 1 FROM telegram_registrations r
     WHERE r.id::text=split_part(o.dedupe_key,':',2) AND r.state='review' AND r.expires_at>$1))
    AND NOT EXISTS(SELECT 1 FROM web_push_deliveries d WHERE d.notification_id=o.id AND d.endpoint=s.endpoint)
    AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=s.user_id)
     OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=s.user_id AND a.enabled))
-  ORDER BY o.created_at LIMIT 20`,[now.toISOString()])).rows;
+  ORDER BY o.created_at LIMIT 20`,[now.toISOString(),weekendDay])).rows;
  if(weekend)rows.unshift(...await weekendPushRows(weekend,now));
  for(const row of rows){
   if(!pushHost(row.endpoint))continue;
@@ -142,13 +143,13 @@ export async function deliverWebPush(now=new Date()){
   if(!claim.rowCount)continue;
   try{
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
-   const body=row.weekend?row.body:row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
+   const body=row.weekend||row.management_notice?.kind==='calendar-reminder'?row.body.slice(0,220):row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
     row.fixed_plan?row.body.slice(0,200):row.personal_plan?'На сегодня запланирована задача.':
     (row.management_notice?.kind==='work-plan'||row.management_notice?.kind==='workday'&&row.management_notice.workPlanDay)?row.body.slice(0,220):row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
     row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':
     hasAssignments?'Вам поставили новые задачи.':'Проверьте крайние сроки задач.';
    await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},
-    JSON.stringify({body,tag:row.weekend?'ruspet-weekend':row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.fixed_plan?'ruspet-fixed-time':
+    JSON.stringify({body,tag:row.management_notice?.kind==='calendar-reminder'?'ruspet-reminder-'+row.id:row.weekend?'ruspet-weekend':row.acceptance?'ruspet-task-acceptance':row.approval?'ruspet-approvals':row.fixed_plan?'ruspet-fixed-time':
      row.personal_plan?'ruspet-personal-plan':row.management_notice?.kind==='plan-review'?'ruspet-plan-review':
      row.management_notice?'ruspet-management':row.staff_review?'ruspet-staff-review':hasAssignments?'ruspet-assignments':'ruspet-deadlines'}),
     {vapidDetails:config,TTL:600,urgency:row.fixed_plan?'high':'normal',timeout:6000});
@@ -198,9 +199,10 @@ export function startWebTaskNotices(){
    await refreshFixedTaskAlerts(now);
    await generateWebPlanNotices(now);
    if(weekend)await collectWeekendReminders(weekend);
-   if(isMoscowWeekend(now))return;
-   await generateWebTaskNotices(now);
-   if(vapidKeys())await generatePushInvitations(now);
+   if(!isMoscowWeekend(now)){
+    await generateWebTaskNotices(now);
+    if(vapidKeys())await generatePushInvitations(now);
+   }
    await deliverWebPush(now);
   }
   catch{console.error('Web task notifications tick failed');}

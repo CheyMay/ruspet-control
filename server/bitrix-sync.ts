@@ -123,7 +123,7 @@ export async function syncLinkedTask(request:BitrixRequest,taskId:string,allowWr
   return plan;
  });
 }
-export async function syncActivity(request:BitrixRequest,taskId:string,olderThan?:string,options:{task?:Remote;commentsOnly?:boolean;legacyFallback?:boolean}={}){
+export async function syncActivity(request:BitrixRequest,taskId:string,olderThan?:string,options:{task?:Remote;commentsOnly?:boolean;legacyFallback?:boolean;notifyNew?:boolean}={}){
  const link=(await pool.query('SELECT external_id FROM bitrix_task_links WHERE task_id=$1',[taskId])).rows[0];
  if(!link)throw new BitrixError('Задача не связана с Битрикс24.');
  const task=options.task??await getRemote(request,String(link.external_id));
@@ -133,7 +133,7 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
  const result:ActivityPage=task.chatId?
   await request<ActivityPage>('im.dialog.messages.get',{DIALOG_ID:'chat'+task.chatId,LIMIT:50,...(olderThan?{LAST_ID:olderThan}:{})}):
   {messages:(await request<Record<string,unknown>[]>('task.commentitem.getlist',{TASKID:task.id,ORDER:{POST_DATE:'desc'},FILTER:{}}))
-    .map(row=>({id:row.ID,date:row.POST_DATE,text:row.POST_MESSAGE,author:row.AUTHOR_NAME})),users:[]};
+    .map(row=>({id:row.ID,date:row.POST_DATE,text:row.POST_MESSAGE,author:row.AUTHOR_NAME,author_id:row.AUTHOR_ID})),users:[]};
  const history=options.commentsOnly?{list:[]}:await request<{list:Record<string,unknown>[]}>('tasks.task.history.list',{taskId:task.id});
  if(!Array.isArray(result.messages)||!Array.isArray(history.list))throw new BitrixError('Не удалось прочитать обсуждение или историю.');
  const files=new Map((Array.isArray(result.files)?result.files:[]).flatMap(file=>{
@@ -141,6 +141,7 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
   return id&&bitrixId(file.chatId)===task.chatId?[[id,normalizeFile(id,file)] as const]:[];
  }));
  await transaction(async db=>{
+  const noticeTask=options.notifyNew&&!olderThan?(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1',[taskId])).rows[0]:undefined;
   for(const [kind,records] of [['comment',result.messages],['history',history.list]] as const){
    for(const record of records){
     const id=bitrixId(record.id),when=date(kind==='comment'?record.date:record.createdDate);
@@ -159,10 +160,25 @@ export async function syncActivity(request:BitrixRequest,taskId:string,olderThan
      const file=files.get(bitrixId(ref)??'');
      return file?[file]:[];
     }):[];
+    const newMessage=noticeTask&&kind==='comment'&&Date.parse(when)>=Date.now()-3_600_000&&!(await db.query(
+     'SELECT 1 FROM bitrix_task_activity WHERE task_id=$1 AND kind=$2 AND external_id=$3',[taskId,kind,id])).rowCount;
     await db.query(`INSERT INTO bitrix_task_activity(task_id,kind,external_id,occurred_at,author,body,files,chat_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
      ON CONFLICT(task_id,kind,external_id) DO UPDATE SET occurred_at=excluded.occurred_at,author=excluded.author,body=excluded.body,files=excluded.files,chat_id=excluded.chat_id`,
     [taskId,kind,id,when,author||'Битрикс24',body,JSON.stringify(attachments),kind==='comment'?task.chatId:null]);
-    if(kind==='comment')await registerBitrixComment(db,taskId,task.chatId,id,body);
+    if(kind==='comment'){
+     const echo=await registerBitrixComment(db,taskId,task.chatId,id,body);
+     const authorExternal=bitrixId(record.author_id);
+     if(newMessage&&!echo&&authorExternal&&(body.trim()||attachments.length)){
+      const {bitrixUserIds}=await import('./bitrix-people.js');
+      const {notify}=await import('./service.js');
+      const recipients=[...new Set([noticeTask.assignee_id,noticeTask.creator_id])];
+      const externalIds=await bitrixUserIds(recipients,db);
+      for(const recipient of recipients)if(externalIds.get(recipient)!==authorExternal)
+       await notify(db,taskId,recipient,(author||'Битрикс24')+' · Комментарий к задаче #'+task.id+'\n'+
+        noticeTask.title.slice(0,120)+'\n'+(body.trim().slice(0,240)||'Добавлен файл'),
+        'bitrix-comment:'+taskId+':'+(task.chatId??'legacy')+':'+id+':'+recipient);
+     }
+    }
    }
   }
   const ids=result.messages.map(message=>bitrixId(message.id));

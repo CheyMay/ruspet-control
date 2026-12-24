@@ -34,7 +34,7 @@ export async function registerBitrixComment(db:Db,taskId:string,chatId:string|nu
    ON CONFLICT DO NOTHING RETURNING comment_id,origin_event_id,external_id::text,chat_id::text`,[...args,origin,splitMessage(body,origin).text]);
   link=created;
  }
- if(!link)return;
+ if(!link)return false;
  const value=deleted?null:splitMessage(body,link.origin_event_id).text;
  await db.query(`UPDATE comments c SET body=coalesce($2,c.body),edited_at=now(),revision=revision+1,
   withdrawn_at=CASE WHEN $2 IS NULL THEN now() END
@@ -42,6 +42,7 @@ export async function registerBitrixComment(db:Db,taskId:string,chatId:string|nu
    AND NOT EXISTS(SELECT 1 FROM bitrix_operations o WHERE o.task_id=c.task_id
     AND o.payload#>>'{data,commentId}'=c.id::text AND o.payload->>'kind' IN ('comment_edited','comment_deleted')
     AND o.state NOT IN ('sent','canceled'))`,[link.comment_id,value]);
+ return true;
 }
 
 type Write=(method:BitrixMethod,body:object)=>Promise<unknown>;

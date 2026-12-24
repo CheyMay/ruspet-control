@@ -73,7 +73,9 @@ export async function taskNotifications(userId:string,tasks:string[],db:Db,{unre
   WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visiblePlanNotice}
    AND (${visibleAssignmentNotice} OR ${weekendNoticeSql('o.created_at')} AND o.task_assignment AND ${visibleWeekendAssignmentNotice})
    AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
-   AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
+   AND o.dedupe_key NOT LIKE 'weekend-digest:%'
+   AND (o.dedupe_key NOT LIKE 'calendar-reminder:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
+    OR o.dedupe_key LIKE 'calendar-reminder:%' AND o.created_at<=$5::timestamptz)
    AND (o.task_id IS NULL OR o.task_id=ANY($2)) AND (NOT $3 OR o.read_at IS NULL)
    AND ($4 OR o.personal_plan_alert_id IS NULL)
   ORDER BY o.created_at DESC,o.id DESC LIMIT 150`,[userId,tasks,unread,includePersonal,now.toISOString()])).rows;
@@ -91,14 +93,14 @@ const topics=z.partialRecord(z.enum(Object.keys(notificationTopics) as [keyof ty
 export const notificationPreferenceInput=z.object({
  telegramDigest:z.boolean(),pushEnabled:z.boolean().optional(),fixedLeadMinutes:z.union([z.literal(5),z.literal(10),z.literal(15),z.literal(30),z.literal(60),z.literal(120)]).optional(),telegramTopics:topics.optional(),pushTopics:topics.optional()
 });
-export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','bitrix-review','approval-route','approval-route-closed','task-fields','role-transfer','role-transfer-confirmed','branch-review','delegation-clarification')";
+export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','bitrix-review','approval-route','approval-route-closed','task-fields','role-transfer','role-transfer-confirmed','assignee-change','assignee-change-decision','branch-review','delegation-clarification')";
 export const noticeDeliveryTopic=(channel:'telegram'|'push')=>`CASE
  WHEN split_part(o.dedupe_key,':',1) IN ('review','review-return','review-accepted','bitrix-review') OR
   (split_part(o.dedupe_key,':',1) IN ('approval','defer') AND EXISTS(
    SELECT 1 FROM approvals a WHERE a.id::text=split_part(o.dedupe_key,':',2) AND a.type='completion' AND NOT a.cancel_task
   )) THEN ${topicOn(channel,'acceptance')}
  WHEN split_part(o.dedupe_key,':',1) IN ('task-fields','clarify','clarification','clarification-answer','rejected','branch-review','delegation-clarification') THEN ${topicOn(channel,'changes')}
- WHEN split_part(o.dedupe_key,':',1) IN ('role-transfer','role-transfer-confirmed') THEN ${topicOn(channel,'assignments')}
+ WHEN split_part(o.dedupe_key,':',1) IN ('role-transfer','role-transfer-confirmed','assignee-change','assignee-change-decision') THEN ${topicOn(channel,'assignments')}
  ELSE ${topicOn(channel,'approvals')} END`;
 export const topicOn=(channel:'telegram'|'push',topic:keyof typeof notificationTopics)=>`COALESCE((p.${channel}_topics->>'${topic}')::boolean,${topic==='acceptance'||topic==='changes'?
   `(p.${channel}_topics->>'approvals')::boolean`:topic==='fixed'||topic==='digests'?`(p.${channel}_topics->>'reminders')::boolean`:'NULL'},true)`;

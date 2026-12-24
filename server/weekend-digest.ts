@@ -39,7 +39,7 @@ export async function weekendDigestRows(db:Db,user:User,window:Window,channel:Ch
   WHERE o.recipient_id=$1 AND o.created_at>=greatest($2::timestamptz,$4::timestamptz) AND o.created_at<$3
    AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleWeekendAssignmentNotice} AND ${visiblePlanNotice}
    AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
-   AND o.dedupe_key NOT LIKE 'enable-push:%' AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND o.task_notice IS NULL
+   AND o.dedupe_key NOT LIKE 'enable-push:%' AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND o.dedupe_key NOT LIKE 'calendar-reminder:%' AND o.task_notice IS NULL
    AND (${channel==='telegram'?`NOT EXISTS(SELECT 1 FROM telegram_delivery d WHERE d.outbox_ids ? o.id::text)
     AND NOT EXISTS(SELECT 1 FROM task_alert_deliveries d WHERE d.alert_id=o.personal_plan_alert_id)`:
     `NOT EXISTS(SELECT 1 FROM web_push_deliveries d

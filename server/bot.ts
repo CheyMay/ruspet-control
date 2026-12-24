@@ -562,8 +562,9 @@ export async function botClick(u:User,ch:string,token:string):Promise<BotScreen>
   else if(p.kind==='reminder_cancel_once'){await cancelOneTimeReminder(u,p.target!);result='Разовое напоминание отменено.';}
   else if(p.kind==='reminder_cancel'){await disableTaskReminder(u,p.target!);result='Расписание выключено.'}
   else if(p.kind==='alert_ack'){await acknowledgeAlert(u,p.target!);result='ОК, получение напоминания подтверждено. Это не завершает задачу.'}
-  else if(p.kind==='accept_creator_handoff'){await acceptCreatorHandoff(u,p.id!);result='Ознакомление постановщика подтверждено.';}
-  else if(p.kind==='transfer_creator'){await transferTaskRole(u,p.id!,'creator',p.target!,p.version!);result='Роль постановщика передана. Новому постановщику нужно ознакомиться с задачей.';}
+  else if(p.kind==='accept_creator_handoff'){await acceptCreatorHandoff(u,p.id!);result='Роль постановщика принята.';}
+  else if(p.kind==='transfer_creator'){const handoff=await transferTaskRole(u,p.id!,'creator',p.target!,p.version!);
+   result=handoff.pending?'Запрос отправлен. Роль перейдёт после подтверждения сотрудником.':'Роль постановщика передана.';}
   else if(p.kind==='record'){await reviewTask(u,p.id!,'record',v.comment,p.version!);result='Результат добавлен. Задача остаётся в работе.';}
   else if(p.kind?.startsWith('edit_')){const d=await detail(u,p.id!,db),t=d.task;const input:TaskInput={title:t.title,description:t.description,assigneeId:t.assignee_id,deadline:t.deadline,plannedStart:t.planned_start||null,plannedEnd:t.planned_end,important:t.important,customerRisk:t.customer_risk,parentId:t.parent_id||null};if(p.kind==='edit_title'){assert(v.value.length<=500,400,'Название не длиннее 500 символов.');input.title=v.value;}else if(p.kind==='edit_description')input.description=v.value;else if(p.kind==='edit_price'){const price=parsePrice(v.price);assert(price!==null,400,'Укажите корректную цену в рублях.');input.price=price;}else input.assigneeId=v.assignee||p.target!;if(p.kind==='edit_price'&&canEditTaskPrice(u,t))await editTaskPrice(u,t.id,input.price!,p.version!,v.reason);
    else await editTask(u,t.id,input,p.version!,v.reason);

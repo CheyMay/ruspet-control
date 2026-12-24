@@ -1,5 +1,5 @@
 import {EmployeeFilter} from './SearchFilter.js';
-import type {User} from '../shared/types.js';
+import type {Task,User} from '../shared/types.js';
 import {Minus,Pause,Play} from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
@@ -21,6 +21,7 @@ type MeetingsIndex={items:MeetingListItem[];enabled:boolean};
 const path='/owner/meetings';
 const mimeTypes=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'];
 const date=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
+export type MeetingRequest={meetingId?:string;task?:Pick<Task,'id'|'title'>};
 
 function releaseMicrophone(capture:Capture){
  window.clearTimeout(capture.timer);
@@ -50,18 +51,19 @@ async function openServerMeeting(draft:MeetingDraft){
  try{return await api<Meeting>(path+'/'+draft.id,'GET',undefined,{timeout:12000});}
  catch(error){
   if(!(error instanceof ApiError)||error.status!==404)throw error;
-  return api<Meeting>(path,'POST',{id:draft.id,title:draft.title,ownerId:draft.ownerId,participants:draft.participants},{timeout:12000});
+  return api<Meeting>(path,'POST',{id:draft.id,title:draft.title,ownerId:draft.ownerId,participants:draft.participants,taskId:draft.taskId},{timeout:12000});
  }
 }
 const audioPart=(capture:Capture,part:number)=>capture.unsaved?.part===part?capture.unsaved.audio:readMeetingPart(capture.draft.id,part);
 const extension=(audio:Blob)=>audio.type.includes('mp4')?'m4a':audio.type.includes('ogg')?'ogg':'webm';
 
-export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:boolean}){
+export function MeetingsButton({ownerId,mobile=false,request,onChange}:{ownerId:string;mobile?:boolean;request?:MeetingRequest|null;onChange?:()=>void}){
  const [paused,setPaused]=useState(false),[people,setPeople]=useState<Pick<User,'id'|'name'|'position'|'branch_id'>[]>([]);
  const [participants,setParticipants]=useState<string[]>([]),[sharing,setSharing]=useState<string[]|null>(null);
  const [open,setOpen]=useState(false),[index,setIndex]=useState<MeetingsIndex|null>(null);
  const [drafts,setDrafts]=useState<MeetingDraft[]|null>(null);
  const [current,setCurrent]=useState<Meeting|null>(null),[title,setTitle]=useState('');
+ const [taskContext,setTaskContext]=useState<MeetingRequest['task']>();
  const [recording,setRecording]=useState(false),[stopping,setStopping]=useState(false);
  const [waiting,setWaiting]=useState(false),[uploading,setUploading]=useState(false),[summarizing,setSummarizing]=useState(false);
  const [elapsed,setElapsed]=useState(0),[stored,setStored]=useState(0),[received,setReceived]=useState(0),[error,setError]=useState('');
@@ -96,12 +98,19 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
 
  const load=()=>api<MeetingsIndex>(path,'GET',undefined,{timeout:12000}).then(setIndex);
  const loadDrafts=()=>listMeetingDrafts(ownerId).then(setDrafts);
- function show(){
+ function show(next?:MeetingRequest){
+  if(!session.current&&!waiting&&!uploading&&!summarizing){
+   setTaskContext(next?.task);
+   if(next?.task){setCurrent(null);setTitle(('Совещание · '+next.task.title).slice(0,200));setParticipants([]);}
+   else if(taskContext){setTitle('');setParticipants([]);}
+   if(next?.meetingId)void read(next.meetingId);
+  }
   setOpen(true);setError('');
   void loadDrafts().catch(()=>setError('Не удалось открыть хранилище записей в браузере.'));
   void load().catch(e=>setError(e.message));
   void api<typeof people>(path+'/people').then(setPeople).catch(e=>setError(e.message));
  }
+ useEffect(()=>{if(request)show(request);},[request]);
  function detach(active:Capture){
   session.current=null;
   if(!active.busy&&!active.recorder)active.unlock();
@@ -142,7 +151,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
    }
    const draftCleanupFailed=!!saved.transcript&&await removeMeetingDraft(active.draft.id).then(()=>false,()=>true);
    if(session.current!==active)return;
-   setUploading(false);detach(active);setCurrent(saved);
+   setUploading(false);detach(active);setCurrent(saved);onChange?.();
    if(saved.transcript)void summary(saved.id);
    if(draftCleanupFailed)setError('Расшифровка сохранена. Локальную копию можно удалить из списка черновиков.');
    void loadDrafts().catch(()=>{});void load().catch(()=>{});
@@ -229,7 +238,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
   try{
    if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia)throw new Error('Запись с микрофона недоступна в этом браузере.');
    stream=await navigator.mediaDevices.getUserMedia({audio:true});
-   const draft={id:crypto.randomUUID(),ownerId,title:title.trim()||'Совещание '+date.format(new Date()),createdAt:new Date().toISOString(),participants};
+   const draft={id:crypto.randomUUID(),ownerId,title:title.trim()||'Совещание '+date.format(new Date()),createdAt:new Date().toISOString(),participants,taskId:taskContext?.id};
    unlock=await lockMeetingDraft(draft.id);
    await saveMeetingDraft(draft).catch(()=>{throw new Error('Не удалось открыть хранилище аудио. Разрешите браузеру сохранять данные сайта.');});
    if(!mounted.current){stream.getTracks().forEach(track=>track.stop());unlock();return;}
@@ -294,13 +303,13 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
   setWaiting(true);setError('');
   try{
    const saved=await api<Meeting>(path+'/'+meeting.id+'/finish','POST',{parts:meeting.part_count});
-   setCurrent(saved);if(saved.transcript)void summary(saved.id);void load().catch(()=>{});
+   setCurrent(saved);onChange?.();if(saved.transcript)void summary(saved.id);void load().catch(()=>{});
   }catch(e){setError((e as Error).message);}
   finally{setWaiting(false);}
  }
  async function remove(meeting:Meeting){
   if(!window.confirm('Удалить расшифровку и тезисы этого совещания?'))return;
-  try{await api(path+'/'+meeting.id,'DELETE');setCurrent(null);await load();}
+  try{await api(path+'/'+meeting.id,'DELETE');setCurrent(null);await load();onChange?.();}
   catch(e){setError((e as Error).message);}
  }
  const active=session.current;
@@ -308,7 +317,7 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
  const visibleDrafts=drafts?.filter(draft=>draft.id!==active?.draft.id);
  return <>
   <button type="button" className={mobile?'icon-button meeting-trigger':'button secondary meeting-trigger'}
-   aria-label="Совещание" onClick={show}><Mic size={17}/>{!mobile&&<span>{paused?'Запись на паузе':recording?'Идёт запись':'Совещание'}</span>}</button>
+   aria-label="Совещание" onClick={()=>show()}><Mic size={17}/>{!mobile&&<span>{paused?'Запись на паузе':recording?'Идёт запись':'Совещание'}</span>}</button>
   {open&&createPortal(<div className="meeting-dock">
    <section role="dialog" aria-modal="false" aria-labelledby="meeting-title" className="voice-sheet meeting-sheet">
     <div className="voice-heading"><h2 id="meeting-title">Совещания</h2><div className="drawer-actions">
@@ -376,4 +385,34 @@ export function MeetingsButton({ownerId,mobile=false}:{ownerId:string;mobile?:bo
    </section>
   </div>,document.body)}
  </>;
+}
+
+export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;refresh:number;open:(request:MeetingRequest)=>void}){
+ const [index,setIndex]=useState<MeetingsIndex|null>(null);
+ const [error,setError]=useState('');
+ const [expanded,setExpanded]=useState(false);
+ const taskId=task?.id;
+ useEffect(()=>{
+  if(taskId&&!expanded)return;
+  let live=true;
+  const query=taskId?'?'+new URLSearchParams({task:taskId}):'';
+  api<MeetingsIndex>(path+query).then(value=>{if(live){setIndex(value);setError('');}})
+   .catch(error=>{if(live)setError(error.message);});
+  return()=>{live=false;};
+ },[taskId,refresh,expanded]);
+ const body=<>
+  <div className="panel-heading"><h2>{task?'Совещания по задаче':'Записи совещаний'}</h2>
+   {index?.enabled&&<button type="button" className="button secondary" onClick={()=>open({task})}><Mic size={16}/> Начать совещание</button>}
+  </div>
+  {error&&<p role="alert" className="alert error">{error}</p>}
+  {!error&&!index&&<p role="status">Загружаем совещания…</p>}
+  {index&&!index.items.length&&<p className="muted">Записей пока нет.</p>}
+  {!!index?.items.length&&<ul className="meeting-list">{index.items.map(meeting=><li key={meeting.id}>
+   <button type="button" className="text-button" onClick={()=>open({meetingId:meeting.id})}>{meeting.title}</button>
+   <small>{date.format(new Date(meeting.created_at))}{meeting.has_summary?' · Есть тезисы':''}</small>
+  </li>)}</ul>}
+ </>;
+ return task?<details className="task-card-block report-more" onToggle={event=>setExpanded(event.currentTarget.open)}>
+  <summary>Совещания по задаче</summary>{expanded&&body}
+ </details>:<section className="panel bi-section">{body}</section>;
 }

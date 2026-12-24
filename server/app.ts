@@ -1,6 +1,9 @@
 import {bitrixStaffSettings,bitrixStaffSettingsInput,linkBitrixStaffProfile,requestBitrixStaffSync,saveBitrixStaffSettings} from './bitrix-staff-settings.js';
 import {canComplete} from '../shared/actions.js';
-import {acceptCreatorHandoff,transferTaskRole} from './workflow.js';
+import {acceptCreatorHandoff,decideAssigneeChange,requestAssigneeChange,transferTaskRole} from './workflow.js';
+import {createCalendarReminder,removeCalendarReminder} from './calendar-reminders.js';
+import {applyTaskBatch,taskBatchInput} from './task-batch.js';
+import {applyTaskImport,previewTaskImport,readTaskSpreadsheet,taskImportInput} from './task-import.js';
 import {changeClientDeal,clientDealChange,clientDealTasks,createClientDeal,newClientDeal,setClientDealTasks} from './client-deals.js';
 import {dailyPlanFact} from './daily-plan-fact.js';
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
@@ -144,7 +147,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.use(partnerPath,partnerTaskRouter());
  app.use('/api/integrations/v1/dialogues',dialogueSourceRouter());
- app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'})); app.use(express.json({limit:'32kb'}));
+ app.use(['/api/integrations/v1/companies/batch','/api/tasks/import'],express.json({limit:'512kb'}));
+ app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});
  const loginAttempts=new AuthAttempts(),credentialChanges=new AuthAttempts();
  app.use((req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'");next();});
@@ -461,7 +465,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.put('/api/owner/controls',async(req,res)=>res.json(await updateOwnerControls(req.actor,req.body)));
  app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
  // Use the authenticated account here, even when root and a staff login share a working profile.
- app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor)));
+ app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor,z.string().trim().min(1).max(100).optional().parse(req.query.task))));
  const meetingParticipants=z.array(z.string().trim().min(1).max(100)).max(50);
  app.get('/api/owner/meetings/people',async(_req,res)=>res.json(await meetingDirectory()));
  app.put('/api/owner/meetings/:id/participants',async(req,res)=>{
@@ -469,9 +473,10 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.json(await shareMeeting(req.actor,z.uuid().parse(req.params.id),participants));
  });
  app.post('/api/owner/meetings',async(req,res)=>{
-  const {id,title,ownerId,participants}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional(),participants:meetingParticipants.optional()}).strict().parse(req.body);
+  const {id,title,ownerId,participants,taskId}=z.object({id:z.uuid(),title:z.string().trim().min(1).max(200),ownerId:z.string().optional(),participants:meetingParticipants.optional(),
+   taskId:z.string().trim().min(1).max(100).optional()}).strict().parse(req.body);
   assert(ownerId===undefined||ownerId===req.actor.id,403,'Войдите в аккаунт, в котором началась запись.');
-  res.status(201).json(await createMeeting(req.actor,id,title,participants));
+  res.status(201).json(await createMeeting(req.actor,id,title,participants,taskId));
  });
  app.get('/api/owner/meetings/:id',async(req,res)=>res.json(await meetingDetail(req.actor,z.uuid().parse(req.params.id))));
  app.put('/api/owner/meetings/:id/parts/:part',express.raw({type:['audio/*','video/mp4'],limit:voiceMaxBytes,inflate:false}),async(req,res)=>{
@@ -661,6 +666,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const {branchId,expectedVersion}=z.object({branchId:z.string().trim().min(1).max(100),expectedVersion:z.number().int().positive()}).parse(req.body);
   await taskWrite(req,res,200,()=>classifyTaskBranch(req.actor,String(req.params.id),branchId,expectedVersion));
  });
+ app.post('/api/tasks/batch',async(req,res)=>taskWrite(req,res,200,()=>applyTaskBatch(req.actor,taskBatchInput.parse(req.body))));
+ app.post('/api/tasks/import/file',express.raw({type:'application/octet-stream',limit:'3mb',inflate:false}),async(req,res)=>{
+  assert(Buffer.isBuffer(req.body),400,'Выберите CSV или XLSX.');
+  res.json(await readTaskSpreadsheet(req.body,req.query.format==='xlsx'));
+ });
+ app.post('/api/tasks/import/preview',async(req,res)=>res.json(await previewTaskImport(req.actor,taskImportInput.parse(req.body).map(item=>item.row))));
+ app.post('/api/tasks/import/apply',async(req,res)=>taskWrite(req,res,200,()=>applyTaskImport(req.actor,taskImportInput.parse(req.body))));
  app.post('/api/tasks/bulk-accept-results',async(req,res)=>{
   const items=z.array(z.object({id:z.string().trim().min(1).max(100),version:z.number().int().positive(),
    approval:z.object({id:z.uuid(),step:z.number().int().nonnegative(),revision:z.number().int().nonnegative()}).nullable().optional()
@@ -682,6 +694,15 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   await taskWrite(req,res,200,()=>transferTaskRole(req.actor,String(req.params.id),role,userId,version));
  });
  app.post('/api/tasks/:id/accept-creator-role',async(req,res)=>res.json(await acceptCreatorHandoff(req.actor,String(req.params.id))));
+ app.post('/api/tasks/:id/assignee-change',async(req,res)=>{
+  const {userId,version,reason}=z.object({userId:z.string().trim().min(1).max(100),version:z.number().int().positive(),
+   reason:z.string().trim().min(5).max(2000)}).parse(req.body);
+  await taskWrite(req,res,200,()=>requestAssigneeChange(req.actor,String(req.params.id),userId,version,reason));
+ });
+ app.post('/api/tasks/:id/assignee-change/decision',async(req,res)=>{
+  const {revision,decision}=z.object({revision:z.uuid(),decision:z.enum(['approve','reject'])}).parse(req.body);
+  await taskWrite(req,res,200,()=>decideAssigneeChange(req.actor,String(req.params.id),revision,decision));
+ });
  app.post('/api/tasks/:id/lifecycle',async(req,res)=>{
   await taskWrite(req,res,200,()=>changeTaskLifecycle(req.actor,String(req.params.id),lifecycleInput.parse(req.body)));
  });
@@ -724,6 +745,11 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.json(await service.deferQuickReview(req.actor,String(req.params.id),key,version));
  });
  app.get('/api/personal-calendar/queues',compress,async(req,res)=>res.json(await personalPlanningQueues(req.actor)));
+ app.post('/api/personal-calendar/reminders',async(req,res)=>{
+  const {id,title,dueAt}=z.object({id:z.uuid(),title:z.string().trim().min(2).max(400),dueAt:z.iso.datetime({offset:true})}).parse(req.body);
+  res.status(201).json(await createCalendarReminder(req.actor,id,title,dueAt));
+ });
+ app.delete('/api/personal-calendar/reminders/:id',async(req,res)=>res.json(await removeCalendarReminder(req.actor,z.uuid().parse(req.params.id))));
  app.get('/api/personal-calendar/work.csv',async(req,res)=>{
   const month=calendarMonthInput.parse(req.query.month),calendar=await personalCalendar(req.actor,month);
   assert(calendar.canLogWork,403,'Учёт часов недоступен для вашей должности.');

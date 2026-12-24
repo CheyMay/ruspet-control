@@ -62,8 +62,12 @@ test('staff and the owner can record private meetings, with recording controlled
  assert.equal((await ownerRequest(scope+'/staff-permissions/admin','PUT',{version:admin.version,analytics:'role',undo:false})).status,409);
 
  const id=randomUUID(),meeting=meetings+'/'+id;
+ assert.equal((await request(meetings,'POST',{id:randomUUID(),title:'Чужая задача',taskId:foreign})).status,404);
  assert.equal((await ownerRequest(meetings,'POST',{id,title:'План работы',ownerId:'another-owner'})).status,403);
- assert.equal((await ownerRequest(meetings,'POST',{id,title:'План работы',ownerId:owner})).status,201);
+ assert.equal((await ownerRequest(meetings,'POST',{id,title:'План работы',ownerId:owner,taskId:foreign})).status,201);
+ assert.equal((await request(meetings+'?task='+encodeURIComponent(foreign))).status,404);
+ const taskMeetings=await (await ownerRequest(meetings+'?task='+encodeURIComponent(foreign))).json();
+ assert.deepEqual(taskMeetings.items.map((item:{id:string})=>item.id),[id]);
  assert.equal((await request(meetings,'POST',{id,title:'Чужая запись',ownerId:owner})).status,403);
  assert.equal((await request(meetings,'POST',{id,title:'Совпавший черновик',ownerId:'anna'})).status,404);
  const sent:string[]=[];

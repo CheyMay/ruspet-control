@@ -1,8 +1,8 @@
 import {pool,transaction,type Db} from './db.js';
-import {assert} from './domain.js';
+import {assert,canSee} from './domain.js';
 import {ownerControls} from './owner-controls.js';
 import {browserAudioFormat,groqConfigured,summarizeMeeting,transcribeAudio} from './transcription.js';
-import type {User} from '../shared/types.js';
+import type {Task,User} from '../shared/types.js';
 import type {Meeting,MeetingListItem} from '../shared/meetings.js';
 
 const fields=`m.id,m.title,m.created_at,m.finished_at,m.summary IS NOT NULL AS has_summary,
@@ -16,6 +16,10 @@ async function assertRecordingEnabled(){
 
 const readableMeeting=`(m.owner_id=$1 OR m.finished_at IS NOT NULL AND EXISTS(
  SELECT 1 FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id AND mp.user_id=$1))`;
+async function assertMeetingTask(actor:User,taskId:string,db:Db){
+ const {rows:[task]}=await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1',[taskId]);
+ assert(task&&canSee(actor,task),404,'Задача недоступна.');
+}
 
 export async function meetingDirectory(){
  return (await pool.query<Pick<User,'id'|'name'|'position'|'branch_id'>>(`SELECT u.id,u.name,u.position,u.branch_id FROM users u
@@ -42,9 +46,10 @@ export async function shareMeeting(actor:User,id:string,participants:string[]){
  });
 }
 
-export async function listMeetings(actor:User){
+export async function listMeetings(actor:User,taskId?:string){
+ if(taskId)await assertMeetingTask(actor,taskId,pool);
  const {rows}=await pool.query<MeetingListItem>(`SELECT `+fields+` FROM owner_meetings m WHERE ${readableMeeting}
-  ORDER BY m.created_at DESC,m.id DESC LIMIT 100`,[actor.id]);
+  AND ($2::text IS NULL OR m.task_id=$2) ORDER BY m.created_at DESC,m.id DESC LIMIT 100`,[actor.id,taskId??null]);
  return {items:rows,enabled:(await ownerControls()).meetings&&groqConfigured()};
 }
 
@@ -60,10 +65,11 @@ export async function meetingDetail(actor:User,id:string,db:Db=pool){
  return {...meeting,transcript,summary,has_summary:summary!==null};
 }
 
-export async function createMeeting(actor:User,id:string,title:string,participants:string[]=[]){
+export async function createMeeting(actor:User,id:string,title:string,participants:string[]=[],taskId?:string){
  await assertRecordingEnabled();
  return transaction(async db=>{
-  const created=await db.query('INSERT INTO owner_meetings(id,owner_id,title) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING',[id,actor.id,title]);
+  if(taskId)await assertMeetingTask(actor,taskId,db);
+  const created=await db.query('INSERT INTO owner_meetings(id,owner_id,title,task_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING',[id,actor.id,title,taskId??null]);
   if(created.rowCount)await replaceMeetingParticipants(db,id,actor.id,participants);
   const meeting=await meetingDetail(actor,id,db);
   assert(meeting.canManage,404,'Совещание не найдено.');

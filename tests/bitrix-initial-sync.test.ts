@@ -582,6 +582,12 @@ test('Bitrix task control follows incoming events and direct completion cannot a
   assert.equal(controlled.bitrix_task_control,true);
   assert.equal(canComplete(admin,controlled),false);
   assert((await botView(employee,'task-control-fixture',{op:'task',id})).buttons.flat().some(button=>button.text==='Сдать результат'));
+  remote.title=String(remote.title)+' · уточнение';
+  remote.changedBy='202';
+  await refreshFlag();
+  const fieldNotices=(await db.pool.query("SELECT recipient_id,body FROM outbox WHERE task_id=$1 AND dedupe_key LIKE 'task-fields:%'",[id])).rows;
+  assert(fieldNotices.some(row=>row.recipient_id===admin.id&&row.body.includes(employee.name)));
+  assert(!fieldNotices.some(row=>row.recipient_id===employee.id));
 
   delete remote.taskControl;
   assert.equal((await refreshFlag()).bitrix_task_control,true);
