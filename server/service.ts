@@ -161,7 +161,7 @@ export async function deferQuickReview(user:User,id:string,key:string,version:nu
  return transaction(async db=>{
   const task=await taskFor(db,id,user,true,true);
   assert(task.version===version&&['active','review'].includes(task.status),409,'Обновите задачу перед переносом разбора.');
-  const personal=['assignment','unplanned','replan','planned','deadlines','rework','review'].some(kind=>key===kind+':'+id);
+  const personal=['assignment','unplanned','replan','planned','deadlines','dueToday','rework','review'].some(kind=>key===kind+':'+id);
   const approval=personal?null:(await db.query<Approval>(`SELECT * FROM approvals
    WHERE task_id=$1 AND id::text=$2 AND state='pending' AND canceled_at IS NULL AND task_version=$3`,[id,key,version])).rows[0];
   assert(personal||approval,409,'Этот запрос уже изменился.');
@@ -231,6 +231,13 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
    ) latest ORDER BY submitted_at DESC`:
   'SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows;
  if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,submissions,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
+ const latestResults=Object.fromEntries((await db.query<{task_id:string;result:string}>(`SELECT DISTINCT ON (task_id) task_id,left(result,600) AS result FROM (
+  SELECT s.task_id,s.submitted_at AS at,coalesce(nullif(s.result,''),'Прикреплён файл') AS result,s.round AS priority
+  FROM task_submissions s WHERE s.task_id=ANY($1) AND s.withdrawn_at IS NULL AND s.state<>'withdrawn'
+   AND (s.result<>'' OR EXISTS(SELECT 1 FROM task_result_files f WHERE f.submission_id=s.id))
+  UNION ALL SELECT b.task_id,b.occurred_at,coalesce(nullif(b.body,''),'Прикреплён файл'),0
+  FROM bitrix_task_results b WHERE b.task_id=ANY($1) AND (b.body<>'' OR b.files<>'[]'::jsonb)
+ ) results ORDER BY task_id,at DESC NULLS LAST,priority DESC`,[ids])).rows.map(row=>[row.task_id,row.result]));
  const workDays=Object.fromEntries((await db.query<{id:string;day:string}>(`SELECT t.id,
   to_char(coalesce(t.fixed_start,p.planned_at) AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS day
   FROM tasks t LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
@@ -248,7 +255,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const now=new Date();
  const pet=includePrivate?await ownerPetProgress(db,user,tasks,now):undefined;
  return {quickReviewUntil:includePrivate?await quickReviewDates(db,user.id,ids):{},creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,workDays,pendingAssignments,pendingAssignmentIds,pet,
- deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,
+ deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,latestResults,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
  teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),

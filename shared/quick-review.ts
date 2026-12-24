@@ -7,7 +7,7 @@ import {isWorkingUser} from './work-user.js';
 import {workBuckets,type WorkQueue,type WorkTask} from './work-queue.js';
 
 export const quickReviewLabels={
- assignment:'Новые задачи',deadlines:'Сроки сегодня и просрочки',review:'Приёмка',
+ assignment:'Новые задачи',deadlines:'Просрочки',dueToday:'Сроки сегодня',review:'Приёмка',
  decision:'Переносы',cancel:'Отмена задачи',rework:'Доработка',unplanned:planningQueueLabels.unplanned,
  replan:planningQueueLabels.overdue,planned:planningQueueLabels.today,
 } as const;
@@ -52,17 +52,18 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
     const turn=approvalTurn(approval);
     if(isWorkingUser(data.user,turn.userId)&&!approval.task_change?.routeIssue&&
        (!approval.deferred_until||Date.parse(approval.deferred_until)<=Date.parse(data.serverTime))){
-     items.push({key:approval.id,kind:approval.type==='deadline'?'decision':approval.cancel_task?'cancel':'review',task,approvalId:approval.id,row});
+     items.push({key:approval.id,kind:turn.clarification?'rework':approval.type==='deadline'?'decision':approval.cancel_task?'cancel':'review',task,approvalId:approval.id,row});
     }
     continue;
    }
    if(recurringToday.has(task.id)&&(!task.deadline||businessDay(task.deadline)>=today))continue;
    const action=quickWorkActions(data,row);
    const kind:QuickReviewKind|null=row.needsAcceptance?'assignment':action.accept?'review':
-    row.action?.kind==='rework'&&action.finish?'rework':(bucket==='today'||bucket==='overdue')&&(action.finish||action.deadline)?'deadlines':null;
+    row.action?.kind==='rework'&&action.finish?'rework':(action.finish||action.deadline)?bucket==='today'?'dueToday':bucket==='overdue'?'deadlines':null:null;
    if(kind)items.push({key:kind+':'+task.id,kind,task,row});
   }
  }
+ const dueIds=new Set(items.filter(item=>item.kind==='dueToday').map(item=>item.task.id));
  addPlanning(['unplanned','overdue'],false);
- return items;
+ return items.filter(item=>!dueIds.has(item.task.id)||item.kind!=='unplanned'&&item.kind!=='replan');
 }

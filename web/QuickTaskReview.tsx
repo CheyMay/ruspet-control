@@ -56,7 +56,8 @@ export function QuickTaskReview({items,until,storageKey,refreshKey,busy,dedicate
  const viewingLater=showLater&&later>0;
  const remaining=available.filter(item=>viewingLater===deferred(item)).sort((a,b)=>
   (order.get(a.key)??0)-(order.get(b.key)??0)||Number(due(b))-Number(due(a)));
- const filtered=filter==='all'?remaining:remaining.filter(item=>item.kind===filter);
+ const mainQueue=remaining.filter(item=>item.kind!=='dueToday');
+ const filtered=filter==='all'?mainQueue:remaining.filter(item=>item.kind===filter);
  const current=filtered.find(item=>item.key===currentKey&&(!due(filtered[0])||due(item)))??filtered[0];
  async function defer(item:QuickReviewItem){
   clearError();setError('');setSaving(true);
@@ -88,15 +89,15 @@ export function QuickTaskReview({items,until,storageKey,refreshKey,busy,dedicate
  return <section className="quick-review" aria-label="Быстрый разбор задач">
   <div className="quick-review-bar">
    <button type="button" className="button secondary" onClick={close} disabled={disabled}><ArrowLeft size={17}/>К списку</button>
-   <p role="status">{viewingLater?'Отложено '+later:remaining.length?'Осталось '+remaining.length:'Очередь разобрана'}{!viewingLater&&later>0&&' · отложено '+later}</p>
+   <p role="status">{filtered.length?(viewingLater?'Отложено ':'Осталось ')+filtered.length:'Очередь разобрана'}{!viewingLater&&later>0&&' · отложено '+later}</p>
    {later>0&&<button type="button" className="text-button" disabled={disabled} onClick={()=>{clearError();setBatch(null);setShowLater(!viewingLater);setFilter('all');setCurrentKey(undefined);}}>
     <RotateCcw size={15}/>{viewingLater?'К текущим задачам':'Вернуться к отложенным'}
    </button>}
   </div>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  {!dedicated&&kinds.length>1&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
+  {!dedicated&&(kinds.length>1||kinds.includes('dueToday'))&&<div className="quick-review-tabs" role="group" aria-label="Тип задачи">
    <button type="button" className={'button '+(filter==='all'?'primary':'secondary')} aria-pressed={filter==='all'} disabled={disabled}
-    onClick={()=>{clearError();setBatch(null);setFilter('all');}}>Все · {remaining.length}</button>
+    onClick={()=>{clearError();setBatch(null);setFilter('all');}}>Основная очередь · {mainQueue.length}</button>
    {kinds.map(kind=><button type="button" key={kind} className={'button '+(filter===kind?'primary':'secondary')} aria-pressed={filter===kind}
     disabled={disabled} onClick={()=>{clearError();setBatch(null);setFilter(kind);setCurrentKey(undefined);}}>
     {quickReviewLabels[kind]} · {remaining.filter(item=>item.kind===kind).length}
