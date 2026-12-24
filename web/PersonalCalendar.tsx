@@ -138,15 +138,21 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
     'В плане · '+data.scheduled.filter(task=>task.status==='active').length,
     'Фиксированное время · '+(data.fixed?.length??0),'Крайние сроки · '+(data.deadlines?.length??0),
    ].join('   /   '):'Дни работы, фиксированное время и крайние сроки · МСК'}</p></div>
-   <button className="button secondary" type="button" onClick={()=>setDay(today)}>Сегодня</button>
+   <div className="calendar-header-actions">
+    <button className="button secondary" type="button" onClick={()=>setDay(today)}>Сегодня</button>
+    {data&&(bulk||data.awaiting.length>0||data.scheduled.length>0)&&<details className="calendar-menu task-card-more">
+     <summary className="button secondary" aria-label="Действия в календаре">≡</summary>
+     <div className="task-card-more-actions"><button type="button" disabled={bulkBusy} onClick={event=>{
+      event.currentTarget.closest('details')?.removeAttribute('open');
+      setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);
+     }}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
+    </details>}
+   </div>
   </div>
   {failure&&<div className="alert error" role="alert">{failure} <button className="text-button" onClick={()=>setAttempt(attempt+1)}>Повторить</button></div>}
   {data&&<section className="calendar-new">
-   {data.awaiting.length===0&&data.scheduled.length>0&&<button type="button" className="button secondary"
-    onClick={()=>{setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое перепланирование'}</button>}
    {data.awaiting.length>0&&<>
-    <div className="calendar-actions"><h3>Новые задачи · {data.awaiting.length}</h3>
-     <button type="button" className="button secondary" disabled={bulkBusy} onClick={()=>{setBulk(!bulk);setSelected([]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>{bulk?'Отменить выбор':'Массовое планирование'}</button></div>
+    <div className="calendar-actions"><h3>Новые задачи · {data.awaiting.length}</h3></div>
     <ul>{data.awaiting.map(task=><li key={task.id}>
      {bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)} disabled={bulkBusy}
       onChange={e=>setSelected(e.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>} {taskLink(task)}
