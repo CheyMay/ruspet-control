@@ -2,7 +2,7 @@ import {taskAcceptanceSetting} from '../shared/actions.js';
 import {taskApprovalPolicy} from '../shared/approval-policy.js';
 import type {Approval,Task} from '../shared/types.js';
 import type {Db} from './db.js';
-import {event,notify} from './service.js';
+import {event,noticeAuthor,notify} from './service.js';
 import {cancelTaskApproval,reconcileLetterApprovals} from './approval-updates.js';
 
 const pendingCompletion=(db:Db,id:string)=>db.query<Approval>(`SELECT * FROM approvals
@@ -19,7 +19,7 @@ export function acceptsBitrixReviewDecision(before:Task,after:Pick<Task,'status'
 }
 
 // Call under the task lock after applying a confirmed portal status.
-export async function recordBitrixReviewDecision(db:Db,before:Task,after:Task){
+export async function recordBitrixReviewDecision(db:Db,before:Task,after:Task,actorId:string|null=null){
  if(before.status===after.status)return;
  if(after.status==='review'){
   await reconcileLetterApprovals(db,{taskId:after.id});
@@ -46,8 +46,9 @@ export async function recordBitrixReviewDecision(db:Db,before:Task,after:Task){
  }
  await db.query(`UPDATE task_submissions SET state=$2,remark=$3,decided_at=now()
   WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL`,[before.id,accepted?'accepted':'returned',note]);
- await event(db,before.id,null,accepted?'task_completed':'review_returned',note,
+ await event(db,before.id,actorId,accepted?'task_completed':'review_returned',note,
   {before,after,source:'bitrix',approvalId:approval?.id});
- for(const recipient of new Set([after.assignee_id,...(approval?[approval.requester_id]:[])]))
-  await notify(db,before.id,recipient,note+' #'+before.id,`bitrix-review:${before.id}:${after.version}:${recipient}`);
+ const author=await noticeAuthor(db,actorId);
+ for(const recipient of new Set([after.assignee_id,...(approval?[approval.requester_id]:[])]))if(!author.ids.has(recipient))
+  await notify(db,before.id,recipient,(author.name?author.name+' · ':'')+note+' #'+before.id,`bitrix-review:${before.id}:${after.version}:${recipient}`);
 }

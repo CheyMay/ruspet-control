@@ -12,4 +12,5 @@ export type BitrixStaffSyncSettings={
  enabled:boolean;intervalMinutes:number;excludedIds:string[];profileCount:number;
  requestedAt:string|null;lastFinishedAt:string|null;lastSuccessAt:string|null;lastError:string|null;summary:BitrixStaffSyncSummary|null;
  review:BitrixStaffReviewItem[];
+ identityDifferences:{id:string;bitrixName:string;localName:string;directoryNames:string[]}[];
 };

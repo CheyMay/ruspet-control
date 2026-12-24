@@ -11,6 +11,7 @@ import {Fragment,useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
 import {activeTaskApproval} from '../shared/actions.js';
+import {onlyOwnCompanies} from '../shared/company-access.js';
 import {elapsedToday,taskQueue} from '../shared/queues.js';
 import {taskNumber} from '../shared/task-number.js';
 import type {Approval,Task,User} from '../shared/types.js';
@@ -18,13 +19,14 @@ import type {Approval,Task,User} from '../shared/types.js';
 export const companyStates={prospect:'Потенциальный клиент',active:'В работе',former:'Бывший клиент',unclassified:'Не указан'} as const;
 type CompanyState=keyof typeof companyStates;
 const okbSourceFields={name1c:'Название в 1С',manager:'Менеджер в выгрузке',address:'Адрес',region:'Регион',type:'Тип компании',branch:'Филиал отгрузки'} as const;
-type Company={manager_id:string|null;manager_source:'manual'|'bitrix'|null;bitrix_manager_id?:string|null;bitrix_synced_at?:string|null;xlsx_source?:Partial<Record<keyof typeof okbSourceFields,string>>|null;id:string;name:string;tax_id:string|null;status:CompanyState;contact:string;notes:string;version:number;updated_at:string;kpp?:string|null;ogrn?:string|null;legal_address?:string|null;registry_status?:string|null};
+type Company={work_allowed?:boolean;manager_id:string|null;manager_source:'manual'|'bitrix'|null;bitrix_manager_id?:string|null;bitrix_synced_at?:string|null;xlsx_source?:Partial<Record<keyof typeof okbSourceFields,string>>|null;id:string;name:string;tax_id:string|null;status:CompanyState;contact:string;notes:string;version:number;updated_at:string;kpp?:string|null;ogrn?:string|null;legal_address?:string|null;registry_status?:string|null};
 export const canUseOkb=(user:User)=>['admin','director','sales_head'].includes(user.role);
 const errorText=(error:unknown)=>error instanceof Error?error.message:'Не удалось выполнить запрос.';
 
 export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{initialId:string|null;initialDealId?:string|null;users:User[];user:User;openTask:(id:string)=>void;createTask:(companyId:string,deal?:ClientDealRef)=>void}){
  const [rows,setRows]=useState<Company[]|null>(null),[query,setQuery]=useState(''),[reload,setReload]=useState(0);
- const [scope,setScope]=useState<'mine'|'unassigned'|'accessible'>(user.role==='employee'?'mine':'accessible');
+ const ownOnly=onlyOwnCompanies(user);
+ const [scope,setScope]=useState<'mine'|'unassigned'|'accessible'>(ownOnly?'mine':'accessible');
  const own=scope==='mine';
  const elevated=canUseOkb(user);
  const [editor,setEditor]=useState<Company|'new'|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -58,7 +60,7 @@ export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{in
  const editable=!company||elevated||company.manager_id===user.id;
  return <>
   <section className="panel automation-settings"><div className="automation-heading"><div><h2>{own?'Мои клиенты':'Клиенты'}</h2><p className="muted">До 100 карточек в текущей выборке. Уточните поиск, чтобы найти компанию.</p></div>{user.root_access&&<button className="button primary" onClick={()=>{setError('');setRegistry(null);setEditor('new');}}>Добавить компанию</button>}</div>
-   {user.role!=='employee'&&<div className="tabs" aria-label="Клиенты по ответственному"><button type="button" aria-pressed={scope==='accessible'} className={scope==='accessible'?'selected':''} onClick={()=>setScope('accessible')}>Доступные клиенты</button><button type="button" aria-pressed={own} className={own?'selected':''} onClick={()=>setScope('mine')}>Мои клиенты</button>{elevated&&<button type="button" aria-pressed={scope==='unassigned'} className={scope==='unassigned'?'selected':''} onClick={()=>setScope('unassigned')}>Без ответственного</button>}</div>}
+   {!ownOnly&&<div className="tabs" aria-label="Клиенты по ответственному"><button type="button" aria-pressed={scope==='accessible'} className={scope==='accessible'?'selected':''} onClick={()=>setScope('accessible')}>Все клиенты</button><button type="button" aria-pressed={own} className={own?'selected':''} onClick={()=>setScope('mine')}>Мои клиенты</button>{elevated&&<button type="button" aria-pressed={scope==='unassigned'} className={scope==='unassigned'?'selected':''} onClick={()=>setScope('unassigned')}>Без ответственного</button>}</div>}
    <div className="filters"><input aria-label="Поиск по ОКБ" placeholder="Название, ИНН, регион или менеджер" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
    {!editor&&error&&<p className="alert error" role="alert">{error}</p>}
    {!rows&&!error&&<p role="status">Загружаем компании…</p>}
@@ -93,6 +95,7 @@ export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{in
    {editable&&<button className="button primary" disabled={busy}>Сохранить компанию</button>}
   </form>
   {company&&<CompanyWork key={company.id+':'+(company.id===initialId?initialDealId??'':'')} id={company.id} initialDealId={company.id===initialId?initialDealId:null} user={user} users={users}
+    canWork={company.work_allowed!==false}
     openTask={id=>{setEditor(null);openTask(id);}} createTask={deal=>{setEditor(null);createTask(company.id,deal);}}
     onContact={()=>{setReload(n=>n+1);void api<Company>('/okb/companies/'+company.id).then(row=>setEditor(current=>current&&current!=='new'&&current.id===row.id?row:current)).catch(()=>{});}}/>}
   </div></div>}

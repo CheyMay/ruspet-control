@@ -13,9 +13,9 @@ import type {User} from '../shared/types.js';
 export const companyWorkQuery=z.object({deal:z.union([z.literal('free'),z.uuid()]).optional(),
  q:z.string().trim().max(250).optional(),page:z.coerce.number().int().nonnegative().max(10000).default(0)});
 export async function companyWork(actor:User,id:string,filter:z.infer<typeof companyWorkQuery>={page:0}):Promise<ClientWork>{
- const company=await getCompany(actor,id);
+ const company=await getCompany(actor,id,'view');
  const [tasks,deals,canManageDeals]=await Promise.all([
-  visibleTasksForCompany(actor,id),listClientDeals(pool,id),mayManageClientDeals(actor,company)
+  visibleTasksForCompany(actor,id),company.work_allowed?listClientDeals(pool,id):[],mayManageClientDeals(actor,company)
  ]);
  const byDeal=new Map<string,ClientDeal>(deals.map(deal=>[deal.id,{...deal,active:0,review:0,completed:0,canceled:0}]));
  if(filter.deal&&filter.deal!=='free')assert(byDeal.has(filter.deal),404,'Сделка недоступна.');

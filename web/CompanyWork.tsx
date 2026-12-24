@@ -9,17 +9,18 @@ import {moscowTimestamp} from './SystemHealth.js';
 import type {User} from '../shared/types.js';
 
 type Contact={id:string;author_id:string;note:string;occurred_at:string};
-export function CompanyWork({id,initialDealId,user,users,openTask,createTask,onContact}:{id:string;initialDealId?:string|null;user:User;users:User[];openTask:(id:string)=>void;createTask:(deal?:ClientDealRef)=>void;onContact:()=>void}){
+export function CompanyWork({id,initialDealId,user,users,openTask,createTask,onContact,canWork=true}:{id:string;initialDealId?:string|null;user:User;users:User[];openTask:(id:string)=>void;createTask:(deal?:ClientDealRef)=>void;onContact:()=>void;canWork?:boolean}){
  const [contacts,setContacts]=useState<Contact[]|null>(null);
  const [error,setError]=useState(''),[note,setNote]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0);
  useEffect(()=>{
+  if(!canWork)return;
   let active=true;
   const path='/okb/companies/'+id;
   void api<Contact[]>(path+'/contacts').then(log=>{
    if(active){setContacts(log);setError('');}
   }).catch(e=>{if(active)setError(e.message);});
   return()=>{active=false;};
- },[id,reload]);
+ },[id,reload,canWork]);
  const person=(id:string|null)=>users.find(u=>u.id===id)?.name||(id?'Сотрудник':'Система');
  async function save(event:FormEvent<HTMLFormElement>){
   event.preventDefault();setBusy(true);setError('');
@@ -28,7 +29,7 @@ export function CompanyWork({id,initialDealId,user,users,openTask,createTask,onC
  }
  return <section className="okb-related">
   <CompanyDeals id={id} initialDealId={initialDealId} person={person} openTask={openTask} createTask={createTask}/>
-  <ClientDialogues id={id} user={user} users={users} openTask={openTask}/>
+  {canWork&&<><ClientDialogues id={id} user={user} users={users} openTask={openTask}/>
   {error&&<p role="alert" className="alert error">{error}</p>}
   <ClientNotes key={id} id={id}/>
   <CompanyPeople id={id}/>
@@ -37,6 +38,6 @@ export function CompanyWork({id,initialDealId,user,users,openTask,createTask,onC
     <button className="button secondary" disabled={busy}>Зафиксировать контакт</button></form>
    {contacts?.length===0&&<p>Контакты ещё не отмечали.</p>}
    {contacts?.map(contact=><div className="automation-run" key={contact.id}><div><strong>{person(contact.author_id)} · {moscowTimestamp(contact.occurred_at)}</strong><p>{contact.note}</p></div></div>)}
-  </details>
+  </details></>}
  </section>;
 }

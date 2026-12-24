@@ -873,6 +873,22 @@ test('compact workspace keeps the latest return while task detail retains every 
  assert.equal((await service.bootstrap(worker,true)).submissions.filter(s=>s.task_id===id).length,3);
 });
 
+test('closing with a saved result carries its text and attached files into the current submission',async()=>{
+ const {id}=await workflow.createTask(worker,{...input(worker.id),title:'РЗМ* Подготовить расчёт'});
+ const file=randomUUID();
+ await db.pool.query('INSERT INTO task_result_files(id,task_id,owner_id,name,content) VALUES($1,$2,$3,$4,$5)',
+  [file,id,worker.id,'Расчёт.txt',Buffer.from('Готово')]);
+ await workflow.reviewTask(worker,id,'record','Сохранил расчёт',1,[file]);
+ const previous=(await service.detail(worker,id)).submissions[0];
+ await workflow.reviewTask(worker,id,'complete','',1,[],[],undefined,previous.id);
+ const detail=await service.detail(worker,id);
+ assert.equal(detail.task.status,'completed');
+ assert.equal(detail.submissions[0].result,'Сохранил расчёт');
+ assert.equal(detail.submissions[0].files?.[0].name,'Расчёт.txt');
+ assert.notEqual(detail.submissions[0].files?.[0].id,file);
+ assert.equal(detail.submissions[1].files?.[0].id,file);
+});
+
 test('sales head joins a completion via settings, submit, open request or control without bypassing the creator',async()=>{
  const {setTaskReviewers,replaceCurrentReviewer}=await import('../server/task-reviewers.js');
  const {setApprovalWatch}=await import('../server/approval-hierarchy.js');

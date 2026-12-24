@@ -45,13 +45,16 @@ async function closures(db:Db,ids:string[],from:Date,now:Date){
 }
 
 type Drill={metric:AnalyticsMetric;person?:string;stage?:WaitingStage};
-export async function analyticsOverview(user:User,selection:string[],period:'day'|'week',now=new Date(),drill?:Drill):Promise<AnalyticsOverview&{selection?:AnalyticsSelection}>{
+export async function analyticsOverview(user:User,selection:string[],period:'day'|'week',now=new Date(),drill?:Drill,employees:string[]=[]):Promise<AnalyticsOverview&{selection?:AnalyticsSelection}>{
  return transaction(async db=>{
   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const scope=await loadAnalyticsScope(user,db);
-  const raw=(await db.query<Task&{pending:boolean}>(`SELECT
+  const raw=(await db.query<Task&{pending:boolean;plan_day:string|null;plan_review:string|null;needs_acceptance:boolean}>(`SELECT
    t.id,t.title,t.branch_id,t.assignee_id,t.creator_id,t.created_at,t.completed_at,t.status,t.deadline,t.company_id,t.source_fields,
-   (t.status<>'completed' AND ${hasPendingTaskApproval}) AS pending FROM ruspet_work_tasks t`)).rows;
+   t.fixed_start,to_char(p.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS plan_day,
+   p.review_on::text AS plan_review,coalesce(p.requires_acceptance AND p.accepted_at IS NULL,false) AS needs_acceptance,
+   (t.status<>'completed' AND ${hasPendingTaskApproval}) AS pending FROM ruspet_work_tasks t
+   LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id`)).rows;
   const clientBranches=await analyticsClientBranches(raw.filter(t=>scope.salesIds.has(t.assignee_id)),db);
   const candidates=raw.map(task=>({...task,branch_id:clientBranches.get(task.id)??task.branch_id})).filter(scope.visible);
   const date=businessDay(now),nextWorkday=nextBusinessDay(date);
@@ -59,11 +62,17 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   const history=await closures(db,candidates.filter(t=>t.status==='completed'&&(!t.completed_at||Date.parse(t.completed_at)>=+start)).map(t=>t.id),start,now);
   const paths=new Map<string,AnalyticsGroup[]>(),groups=new Map<string,AnalyticsRow>();
   const dayCounts=new Map<string,number>(),numbers=blank();
+  const planning={unplanned:0,overdue:0,today:0};
+  const staff=new Set(employees);
+  const include=(id:string)=>!staff.size||staff.has(id);
+  const selectedTasks=candidates.filter(task=>include(task.assignee_id)&&selection.every((key,i)=>scope.path(task)[i]?.key===key));
   const matches=(path:AnalyticsGroup[])=>selection.every((key,i)=>path[i]?.key===key);
   const selected=new Set<string>();
   function select(id:string,...metrics:AnalyticsMetric[]){if(drill&&metrics.includes(drill.metric))selected.add(id);}
   function countPath(path:AnalyticsGroup[],add:(numbers:AnalyticsNumbers)=>void){
    for(let depth=1;depth<=path.length;depth++)paths.set(JSON.stringify(path.slice(0,depth).map(p=>p.key)),path.slice(0,depth));
+   const person=path.at(-1)?.key;
+   if(person?.startsWith('person:')&&!include(person.slice(7)))return false;
    if(!matches(path))return false;
    add(numbers);
    const child=path[selection.length];
@@ -101,7 +110,13 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
    if(count(task,n=>{
     n.remaining[kind]++;n.remaining.total++;
     if(kind==='later'||kind==='withoutDeadline')n.outside=(n.outside??0)+1;
-   }))select(task.id,'remaining',`remaining:${kind}`);
+   })){
+    select(task.id,'remaining',`remaining:${kind}`);
+    if(!task.fixed_start&&(!task.plan_review||task.plan_review<=date||task.plan_day||task.needs_acceptance)){
+     const plan=task.plan_day?task.plan_day<date?'overdue':task.plan_day===date?'today':null:'unplanned';
+     if(plan){planning[plan]++;select(task.id,`plan:${plan}`);}
+    }
+   }
   }
 
   const path=selection.length?paths.get(JSON.stringify(selection)):[];
@@ -124,7 +139,7 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
     if(before.assignee_id===current.assignee_id)before.branch_id=clientBranches.get(current.id)??before.branch_id;
     const closedAt=Date.parse(before.completed_at??'');
     if(before.status==='completed'&&(!Number.isFinite(closedAt)||closedAt<=+morningAt))continue;
-    if(!scope.visible(before)||!matches(scope.path(before)))continue;
+    if(!scope.visible(before)||!include(before.assignee_id)||!matches(scope.path(before)))continue;
     const worked=!!record?.worked||current.status==='completed'&&closedAt>+morningAt;
     const deadline=deadlineBucket(before.deadline,date,nextWorkday,morningAt);
     const progress=!worked?'untouched':current.status==='completed'?'completed':current.status==='review'?'review':
@@ -134,7 +149,7 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
     select(current.id,'morning',worked?'worked':'untouched',`morning:${deadline}`,`morning-progress:${progress}`);
    }
   }
-  const waits=await analyticsWaits(db,candidates.filter(task=>matches(scope.path(task))),now);
+  const waits=await analyticsWaits(db,selectedTasks,now);
   const byTurn=new Map<string,AnalyticsWait>();
   for(const wait of waits.values()){
    const key=wait.stage+':'+wait.userId;
@@ -153,7 +168,8 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   }
   const rows=[...groups.values()].filter(({key,numbers:n})=>staffKeys.has(key)||n.remaining.total||n.completed.total||n.approvals||n.review||n.outside)
    .sort((a,b)=>b.numbers.remaining.overdue-a.numbers.remaining.overdue||b.numbers.remaining.total-a.numbers.remaining.total||a.label.localeCompare(b.label,'ru'));
-  return {access:scope.access,scope:scope.label,path,rows,numbers,days,morning,waiting,selection:selectionResult,
+  return {access:scope.access,scope:scope.label,path,rows,numbers,days,morning,waiting,planning,
+   directory:[...paths.values()],selection:selectionResult,
    generatedAt:now.toISOString(),date,nextWorkday,historyFrom:source.tracking,
    partialHistory:!!source.tracking&&Date.parse(source.tracking)>+start,bitrixDelay:source.delayed};
  });

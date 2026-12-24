@@ -30,8 +30,9 @@ export async function loadAnalyticsScope(user:User,db:Db){
  assert(access,403,'Аналитика доступна руководителям в пределах их зоны ответственности.');
  const people=(await db.query<Person>(`SELECT u.*,r.manager_id,
   ARRAY(SELECT DISTINCT s.department FROM staff_directory s WHERE s.user_id=u.id AND s.enabled) departments,
-  EXISTS(SELECT 1 FROM staff_directory s WHERE s.user_id=u.id) AND NOT EXISTS(
-   SELECT 1 FROM staff_directory s WHERE s.user_id=u.id AND s.enabled) AS staff_inactive
+  NOT EXISTS(SELECT 1 FROM ruspet_active_staff s WHERE s.id=u.id) OR
+  (EXISTS(SELECT 1 FROM staff_directory s WHERE s.user_id=u.id) AND NOT EXISTS(
+   SELECT 1 FROM staff_directory s WHERE s.user_id=u.id AND s.enabled)) AS staff_inactive
   FROM users u LEFT JOIN org_reporting r ON r.employee_id=u.id`)).rows;
  const byId=new Map(people.map(person=>[person.id,person]));
  const reports=new Map<string,Person[]>();
@@ -110,8 +111,10 @@ export async function loadAnalyticsScope(user:User,db:Db){
   const [department]=branch.split(' / ');
   return [{key:'department:'+department,label:department===unassignedBranch?'Подразделение на сверку':department},employee];
  }
- const emptyStaffPaths:AnalyticsGroup[][]=separateTeams?people.filter(p=>p.id!==user.id&&analyticsTeam.has(p.id)).map(p=>
-  [{key:'sales:my-team',label:teamScopeLabels.team},{key:'person:'+p.id,label:p.name,caption:p.position}]):[];
+ const emptyStaffPaths:AnalyticsGroup[][]=people.filter(p=>!p.staff_inactive).flatMap(p=>{
+  const task={assignee_id:p.id,branch_id:p.branch_id} as Task;
+  return visible(task)?[path(task)]:[];
+ });
  if(separateTeams)emptyStaffPaths.push([{key:'sales:my-team',label:teamScopeLabels.team}],
   [{key:'sales:branches',label:teamScopeLabels.sales}]);
  return {access,label:access==='company'?'Вся компания':access==='sales'?'Продажи':'Моя команда',visible,path,byId,salesIds:sales,emptyStaffPaths,teamFor};

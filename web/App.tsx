@@ -519,6 +519,7 @@ export function App(){
   setPriceFilter('all');setWorkDay(null);setFilter('all');setLinkedIds([]);setAnalysisLoading(true);
   const expected=location.search,params=new URLSearchParams({metric:analyticsMetric,period:q.get('analytics-period')??'day'});
   for(const group of (q.get('analytics-group')??'').split('|').filter(Boolean))params.append('group',group);
+  for(const person of readFilterSelection(q.get('analytics-people')??''))params.append('employee',person);
   for(const name of ['person','stage']){const value=q.get('analytics-'+name);if(value)params.set(name,value);}
   void api<AnalyticsSelection>('/analytics/drilldown?'+params).then(result=>{
    if(location.search===expected){setLinkedIds(result.ids);setAnalysisMissing(result.total-result.ids.length);}
@@ -590,6 +591,7 @@ export function App(){
   const deadline=taskQueue(t,now);
   switch(f){
    case 'all':return !!linkedIds||(t.status==='active'||t.status==='review');
+   case 'inactive-staff':return t.inactive_actor===true;
    case 'unaccepted':return t.assignment_pending===true;
    case 'risk':return t.customer_risk===true&&(t.status==='active'||t.status==='review');
    case 'planned_today':return !onApproval(t)&&(data?.workDays?.[t.id]===businessDay(now)||plannedToday(t,now));
@@ -850,8 +852,9 @@ export function App(){
  const renderQuickReview=(item:QuickReviewItem,taskDetail:TaskDetail,done:()=>void,lock:(value:boolean)=>void)=><QuickReviewCard
   key={item.key} item={item} detail={taskDetail} data={data} busy={busy} error={error} act={act} done={done} lock={lock}/>;
  const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&(!taskIndex.get(a.task_id)?.workspace_read_only||taskIndex.get(a.task_id)?.approval_access));
+ const inactiveTasks=data.tasks.filter(task=>task.inactive_actor);
  const scopedMetrics=summarize(matchingTasks,now,pendingTasks);
- const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||(t.status==='active'||t.status==='review')).length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'Новые',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'completed',label:'Завершены'},...(scopedMetrics.canceled?[{id:'canceled',label:'Отменены',count:scopedMetrics.canceled}]:[])];
+ const taskTabs=[{id:'all',label:'Все задачи',count:matchingTasks.filter(t=>linkedIds||(t.status==='active'||t.status==='review')).length},{id:'today',label:'Срок сегодня',count:scopedMetrics.today-scopedMetrics.elapsedToday},...(filter==='unaccepted'||matchingTasks.some(t=>t.assignment_pending)?[{id:'unaccepted',label:'Новые',count:matchingTasks.filter(t=>t.assignment_pending).length}]:[]),...(data.rules.showPlanning?[{id:'planned_today',label:'План на сегодня'}]:[]),{id:'overdue',label:'Просрочено',count:scopedMetrics.overdue+scopedMetrics.elapsedToday},{id:'review',label:'Ждёт приёмки',count:scopedMetrics.review},{id:'pending',label:'На согласовании',count:matchingTasks.filter(task=>pendingTasks.has(task.id)).length},{id:'upcoming',label:'Предстоящие'},{id:'no_deadline',label:'Без срока'},{id:'completed',label:'Завершены'},...(data.user.role==='admin'&&(filter==='inactive-staff'||matchingTasks.some(task=>task.inactive_actor))?[{id:'inactive-staff',label:'Нужно переназначить',count:matchingTasks.filter(task=>task.inactive_actor).length}]:[]),...(scopedMetrics.canceled?[{id:'canceled',label:'Отменены',count:scopedMetrics.canceled}]:[])];
  const cardReadOnly=viewingEmployee||!!detail?.task.workspace_read_only;
  const cardLifecycle=detail&&!cardReadOnly?lifecycleActions(detail,data.user):[];
  const cardApproval=detail?.approvals.find(a=>activeTaskApproval(detail.task,a));
@@ -1021,6 +1024,7 @@ export function App(){
    onTasks={params=>{go('tasks','all',defaultTaskView,'all',true,params);linkHandler.current();}}/></WorkspaceSection>}
 
 
+  {page==='tasks'&&!viewingEmployee&&data.user.role==='admin'&&inactiveTasks.length>0&&filter!=='inactive-staff'&&<div className="source-banner"><div><strong>Нужно переназначить задачи · {inactiveTasks.length}</strong><p>Исполнитель или постановщик отмечен неактивным в справочнике.</p></div><button type="button" className="button secondary" onClick={()=>go('tasks','inactive-staff','company')}>Открыть задачи</button></div>}
   {page==='tasks'&&<>
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи">
     <div className="panel-heading"><h2>Новые задачи · {unaccepted.length}</h2>
@@ -1466,9 +1470,9 @@ export function App(){
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
    withdrawsDeadline={completionMode!=='record'&&(detail?.task.id===completingTask.id?detail.approvals:data.approvals)
     .some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
-   close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds)=>completionMode==='accept'&&completionApproval?
+   close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds,reuseResultId)=>completionMode==='accept'&&completionApproval?
     act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
-    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,expectedVersion:completingTask.version},'POST',completionMode==='record'?'Результат добавлен':completionMode==='submit'||additionalReviewerIds.length?'Задача передана на приёмку':completionMode==='accept'?'Задача принята':'Задача завершена')}/>}
+    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:completingTask.version},'POST',completionMode==='record'?'Результат добавлен':completionMode==='submit'||additionalReviewerIds.length?'Задача передана на приёмку':completionMode==='accept'?'Задача принята':'Задача завершена')}/>}
   {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
@@ -1528,8 +1532,8 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
   if(saved&&(planning||!approval||path.startsWith('/approvals/')))done();
   return saved;
  };
- const review=(action:'complete'|'submit'|'accept'|'record'|'return',comment:string,fileIds:string[]=[],additionalReviewerIds:string[]=[])=>save(
-  '/tasks/'+encodeURIComponent(task.id)+'/review',{action,comment,fileIds,additionalReviewerIds,expectedVersion:task.version},'POST',
+ const review=(action:'complete'|'submit'|'accept'|'record'|'return',comment:string,fileIds:string[]=[],additionalReviewerIds:string[]=[],reuseResultId?:string)=>save(
+  '/tasks/'+encodeURIComponent(task.id)+'/review',{action,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:task.version},'POST',
   action==='submit'||additionalReviewerIds.length?'Результат передан на приёмку':action==='complete'?'Задача завершена':action==='accept'?'Результат принят':'Задача возвращена в работу');
  return <>
   <div className="quick-review-title">
@@ -1576,7 +1580,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
       </div>}
       {resultAction&&(!planning||plannedToday)&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
-       save={(comment,fileIds,reviewers)=>review(resultAction,comment,fileIds,reviewers)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
+       save={(comment,fileIds,reviewers,reuseResultId)=>review(resultAction,comment,fileIds,reviewers,reuseResultId)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
       {mayMove&&(transfer?<RequestModal inline type="deadline" task={task}
        plannedDay={transfer.plannedDay} initialDeadline={transfer.plannedDay?transfer.plannedDay+'T'+defaultDeadlineTime(data.rules):undefined}
        deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={disabled} error={error} close={()=>setTransfer(null)}

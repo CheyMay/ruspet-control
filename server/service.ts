@@ -57,14 +57,17 @@ export async function event(db:Db,taskId:string|null,actor:string|null,kind:stri
  if(taskId&&after?.version&&source!=='bitrix'&&['created','task_edited','review_submitted','review_returned','review_withdrawn','task_reopened','task_completed','deadline_changed','action_undone'].includes(kind))await db.query('INSERT INTO task_sync_queue(id,task_id,task_version,payload) VALUES($1,$2,$3,$4) ON CONFLICT(task_id,task_version) DO NOTHING',[randomUUID(),taskId,after.version,JSON.stringify({kind,after,context:Object.fromEntries(Object.entries(data).filter(([key])=>!['before','after'].includes(key)))})]);
  const id=randomUUID();
  await db.query('INSERT INTO task_events(id,task_id,actor_id,kind,message,data) VALUES ($1,$2,$3,$4,$5,$6)',[id,taskId,actor,kind,message,JSON.stringify(data)]);
- if(taskId&&after&&(kind==='task_edited'||kind==='bitrix_change')){
+ if(taskId&&after&&!(data as {silent?:boolean}).silent&&(kind==='task_edited'||kind==='bitrix_change')){
   const before=(data as {before?:Task}).before;
   if(before){
    const fields=[before.title!==after.title?'название':'',before.description!==after.description?'описание':'',
     (before.deadline?Date.parse(before.deadline):null)!==(after.deadline?Date.parse(after.deadline):null)?'крайний срок':''].filter(Boolean);
-   if(fields.length)for(const recipient of new Set([after.assignee_id,after.creator_id])){
-    if(recipient===actor)continue;
-    await notify(db,taskId,recipient,'Изменены: '+fields.join(', ')+'.'+(fields.includes('крайний срок')&&after.deadline?' Новый срок '+moscowDeadline(after.deadline)+' МСК.':''),'task-fields:'+id+':'+recipient);
+   if(fields.length){
+    const author=await noticeAuthor(db,actor);
+    for(const recipient of new Set([after.assignee_id,after.creator_id])){
+     if(author.ids.has(recipient))continue;
+     await notify(db,taskId,recipient,(author.name?author.name+' · ':kind==='bitrix_change'?'Битрикс24 · ':'')+'Изменены: '+fields.join(', ')+'.'+(fields.includes('крайний срок')&&after.deadline?' Новый срок '+moscowDeadline(after.deadline)+' МСК.':''),'task-fields:'+id+':'+recipient);
+    }
    }
   }
  }
@@ -75,8 +78,14 @@ export async function event(db:Db,taskId:string|null,actor:string|null,kind:stri
  if(taskId&&kind==='task_completed')await delegatedTaskAccepted(db,taskId);
  return id;
 }
+export async function noticeAuthor(db:Db,actor:string|null){
+ if(!actor)return {name:null,ids:new Set<string>()};
+ const {rows}=await db.query<{id:string;name:string;owner_work_profile_id:string|null}>(`SELECT id,name,owner_work_profile_id
+  FROM users WHERE id=$1 OR owner_work_profile_id=$1 ORDER BY (id=$1) DESC`,[actor]);
+ return {name:rows[0]?.name??null,ids:new Set([actor,...rows.map(row=>row.id),...rows.flatMap(row=>row.owner_work_profile_id?[row.owner_work_profile_id]:[])])};
+}
 export async function notify(db:Db,taskId:string|null,recipient:string,body:string,key:string,taskAssignment=false) {
- if(taskId&&/^(approval|clarify|clarification-answer|rejected|review|review-return|task-fields|branch-review|role-transfer):/.test(key)){
+ if(taskId&&/^(approval|clarify|clarification-answer|rejected|review|review-return|review-accepted|approved|approved-assignee|bitrix-review|task-fields|branch-review|role-transfer):/.test(key)){
   const title=(await db.query<{title:string}>('SELECT title FROM tasks WHERE id=$1',[taskId])).rows[0]?.title;
   if(title)body=compactTaskTitle(title,91)+'\n'+body;
  }
@@ -87,9 +96,11 @@ export async function notifyTaskAssignment(db:Db,task:Task,actorId:string|null,l
  const acceptance=await registerTaskAcceptance(db,task);
  const key=`task-assignment:${task.id}:${task.version}`;
  await db.query('UPDATE outbox SET withdrawn_at=now() WHERE task_assignment AND task_id=$1 AND dedupe_key<>$2 AND withdrawn_at IS NULL',[task.id,key]);
- if(task.assignee_id===actorId)return;
+ const author=await noticeAuthor(db,actorId);
+ if(author.ids.has(task.assignee_id))return;
  const number=await displayTaskNumber(task.id,db);
- const body=acceptance?'У вас новая задача #'+number+' · '+compactTaskTitle(task.title,120)+'\nОткройте задачу, чтобы запланировать работу.':label+' #'+number+' · '+compactTaskTitle(task.title,120);
+ const name=number+' · '+compactTaskTitle(task.title,120)+(author.name?'\nНазначил сотрудник · '+author.name:'');
+ const body=acceptance?'У вас новая задача #'+name+'\nОткройте задачу, чтобы запланировать работу.':label+' #'+name;
  await notify(db,task.id,task.assignee_id,body,key,true);
 }
 export async function config(db:Db=pool):Promise<{version:number;config:Rules}> { const row=(await db.query('SELECT * FROM rule_versions ORDER BY version DESC LIMIT 1')).rows[0];return {...row,config:{requiredPrice:true,showPlanning:false,writtenRules:[],...row.config}}; }
@@ -177,6 +188,13 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
  const {tasks:visible,salesTeams,rows:scopeRows}=await loadWorkspaceTasks(user,db);
  const tasks=await withTaskClients(await withTaskApprovalWatches(db,visible),db), ids=tasks.map(t=>t.id), cfg=await config(db);
+ if(user.role==='admin'&&includePrivate&&!light){
+  const participants=[...new Set(tasks.filter(t=>t.status==='active'||t.status==='review').flatMap(t=>[t.assignee_id,t.creator_id]))];
+  const inactive=new Set((await db.query<{user_id:string}>(`SELECT user_id FROM staff_directory
+   WHERE user_id=ANY($1) GROUP BY user_id HAVING NOT bool_or(enabled)`,[participants])).rows.map(row=>row.user_id));
+  for(const task of tasks)if(task.status==='active'||task.status==='review')
+   task.inactive_actor=inactive.has(task.assignee_id)||inactive.has(task.creator_id);
+ }
  const creatorTaskViews=includePrivate?await creatorViews(user,db):[];
  const hierarchy=await approvalHierarchy(db),scope=approvalScope(hierarchy);
  const approvals=(await db.query<Approval>('SELECT * FROM approvals WHERE task_id=ANY($1) ORDER BY created_at DESC',[ids])).rows;
@@ -357,7 +375,7 @@ async function addCommentCore(user:User,id:string,body:string,approvalId?:string
   await db.query('INSERT INTO comments(id,task_id,author_id,body,approval_id) VALUES($1,$2,$3,$4,$5)',[commentId,id,user.id,body,approvalId||null]);
   await event(db,id,user.id,'comment',approval?'Сообщение в обсуждении согласования':'Добавлен комментарий',{body,approvalId:approvalId||null,commentId});
   const recipients=approval?[approval.requester_id,approval.route[approval.current_step]?.userId]:[task.assignee_id,task.creator_id];
-  const key=commentId;for(const recipient of new Set(recipients.filter(Boolean)))if(recipient!==user.id)await notify(db,id,recipient,`${user.name} · #${id}${approval?' · обсуждение согласования':''}: ${body}`,`comment:${key}:${recipient}`);
+  const key=commentId;for(const recipient of new Set(recipients.filter(Boolean)))if(!isWorkingUser(user,recipient))await notify(db,id,recipient,`${user.name} · #${id}${approval?' · обсуждение согласования':''}: ${body}`,`comment:${key}:${recipient}`);
   return {commentId};
  });
 }
@@ -689,7 +707,7 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
      deadlineComment=prior?.comment.trim()??'';
     }
     const original=a.proposed_deadline?moscowDeadline(a.proposed_deadline):null;
-    const text=`Перенос задачи #${task.id} согласован. Итоговый крайний срок — ${moscowDeadline(approvedDeadline)} МСК.`
+    const text=`${user.name} · Перенос задачи #${task.id} согласован. ${deadlineAlreadySet?'Крайний срок уже установлен':'Крайний срок изменён'} на ${moscowDeadline(approvedDeadline)} МСК.`
      +(deadlineChangedByApprover&&original?` В запросе был указан ${original} МСК.`:'')
      +(deadlineComment?`\nКомментарий: ${deadlineComment}`:'');
     if(!isWorkingUser(user,a.requester_id))await notify(db,task.id,a.requester_id,text,`approved:${id}`);

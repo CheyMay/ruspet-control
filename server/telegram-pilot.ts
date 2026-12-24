@@ -387,9 +387,16 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
    const actions=notice.kind==='client-requests'?[[button('Новых просьб нет','client_requests',{target:notice.day,values:{answer:'no'}}),
     button('Есть просьбы','client_requests',{target:notice.day,values:{answer:'yes'}})]]:notice.kind==='director-approvals'?[[button('Открыть пакет','director_batch',{target:notice.batchId})]]:
     notice.kind==='weekly-deadline-watch'?[[button('Выбрать задачи','director_weekly',{target:notice.week})]]:workdayButtons;
+   const planDay=notice.kind==='workday'?notice.workPlanDay:notice.kind==='work-plan'?notice.day:null;
+   if(planDay)actions.push([button('Задачи в боте','tasks',{filter:'my_due'})]);
    const buttons=actions.length?(await screen(user,'telegram:'+chatId,'',actions)).buttons:[];
-   const links=notice.kind==='workday'||notice.kind==='client-requests'?undefined:[{text:'Открыть в РУСПЭТ',url:new URL(path,publicOrigin()).href}];
-   const sent=await send(chatId,{text:row.body,buttons,links});
+   const links=planDay?[
+    {text:'Календарь в РУСПЭТ',url:new URL('/?view=calendar&date='+planDay,publicOrigin()).href},
+    {text:'Сроки сегодня и просрочки в РУСПЭТ',url:new URL('/?view=tasks&scope=mine&filter=my_due',publicOrigin()).href},
+    ...('needsApproval' in notice&&notice.needsApproval?[{text:'Согласования в РУСПЭТ',url:new URL('/?view=approvals',publicOrigin()).href}]:[])
+   ]:notice.kind==='workday'||notice.kind==='client-requests'?undefined:[{text:'Открыть в РУСПЭТ',url:new URL(path,publicOrigin()).href}];
+   const voiceHint=planDay&&await voiceEnabled('telegram',user.id)?'\n\nМожно открыть список или прислать голосовое с задачей и нужным действием.':'';
+   const sent=await send(chatId,{text:row.body+voiceHint,buttons,links});
    await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
   }catch(error){
    await pool.query('UPDATE telegram_delivery SET state=$2,error=$3 WHERE id=$1',[id,error instanceof TelegramRejected?'failed':'uncertain',

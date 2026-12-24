@@ -143,6 +143,7 @@ test('director sees company, authorized deputy sees sales, org leader keeps empl
 });
 
 test('analytics API enforces scopes and returns aggregate figures without task details',async t=>{
+ t.mock.timers.enable({apis:['Date'],now});
  process.env.DEMO_AUTH='true';
  const {createApp}=await import('../server/app.js');
  const server=createApp().listen(0,'127.0.0.1');
@@ -176,6 +177,11 @@ test('analytics API enforces scopes and returns aggregate figures without task d
  assert(selection.ids.includes('cross-k'));
  assert(!selection.ids.includes('cross-r'));
  assert(!selection.ids.includes('buyer'));
+ path.append('employee','rep-crimea');
+ const employeeSelection=await (await fetch(base+'/analytics/drilldown?'+path,{headers:{Cookie:deputy}})).json();
+ assert(employeeSelection.ids.includes('old'));
+ assert(!employeeSelection.ids.includes('cross-k'));
+ path.delete('employee');
  path.set('metric','morning-progress:untouched');
  const morningList=await fetch(base+'/analytics/drilldown?'+path,{headers:{Cookie:deputy}});
  assert.equal(morningList.status,200);

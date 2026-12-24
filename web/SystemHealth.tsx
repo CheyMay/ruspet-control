@@ -153,6 +153,12 @@ function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:Acce
      </div>
     </div>}
    </details>}
+   {!!value.identityDifferences?.length&&<details className="report-more"><summary>Расхождения в профилях · {value.identityDifferences.length}</summary>
+    <ul className="bitrix-staff-review">{value.identityDifferences.map(item=><li key={item.id}><div>
+     <strong>Битрикс24 · #{item.id} · {item.bitrixName}</strong>
+     <small>РУСПЭТ · {item.localName}{item.directoryNames.length>0&&' · Справочник: '+item.directoryNames.join(', ')}</small>
+    </div></li>)}</ul>
+   </details>}
    {feedback&&<p role="status">{feedback}</p>}
   </>}
  </details>;

@@ -380,8 +380,10 @@ test('Friday evening sends one private digest with the Monday plan and creator r
  try{
   await Promise.all([telegram.deliver(now),telegram.deliver(now)]);
   assert.equal(sent.length,1);assert.equal(sent[0].chat_id,chat);
-  const buttons=sent[0].reply_markup.inline_keyboard.flat();
-  assert.equal(buttons.length,2);
+  const buttons:{callback_data:string;url?:string}[]=sent[0].reply_markup.inline_keyboard.flat();
+  assert.equal(buttons.filter(button=>button.callback_data).length,3);
+  assert(buttons.some(button=>button.url?.endsWith('/?view=calendar&date='+monday)));
+  assert(buttons.some(button=>button.url?.endsWith('/?view=tasks&scope=mine&filter=my_due')));
   const bot=await import('../server/bot.js');
   const view=await bot.botClick(worker,'telegram:'+chat,buttons[0].callback_data);
   const tasks=await bot.botClick(worker,'telegram:'+chat,view.buttons.flat().find(b=>b.text==='Задачи из плана')!.token);

@@ -2,9 +2,12 @@ import {pool} from './db.js';
 import {managementNotice} from './management-notices.js';
 import {makeReport} from './service.js';
 import {businessDay} from '../shared/queues.js';
-import {localDayStart} from '../shared/report-parameters.js';
+import {localDayStart,nextBusinessDay} from '../shared/report-parameters.js';
 import {compactTaskTitle} from '../shared/task-title.js';
-import type {User} from '../shared/types.js';
+import type {Task,User} from '../shared/types.js';
+import {analyticsWaits} from './analytics-workflow.js';
+import {hasPendingTaskApproval} from './pending-task-work.js';
+const weekday=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Moscow'});
 
 export async function prepareWorkdayDigests(now:Date){
  const day=businessDay(now);
@@ -31,7 +34,7 @@ export async function prepareWorkdayDigests(now:Date){
   const placed=person.creator?await makeReport(person,'daily','scheduled-workday-created',now,{view:'created'},true):null;
   const lines=['РУСПЭТ · Итоги рабочего дня'];
   const body=evening.bodies.get(person.id);
-  if(body)lines.push(body);
+  if(body)lines.push('',body);
   if(plan?.summary?.stateAvailable&&(!body||plan.summary.tomorrow.day!==evening.day)){
    const next=plan.summary.tomorrow;
    const date=new Intl.DateTimeFormat('ru-RU',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Moscow'}).format(new Date(next.day+'T12:00:00+03:00'));
@@ -47,7 +50,7 @@ export async function prepareWorkdayDigests(now:Date){
   if(plan||placed){
    if(lines.length===1)lines.push('Сводка доступна в отчётах.');
    await managementNotice(pool,person.id,lines.join('\n'),'workday:'+day+':'+person.id,
-    {kind:'workday',...(body?{workPlanDay:evening.day}:{}),...(plan?{planReportId:plan.id}:{}),...(placed?{creatorReportId:placed.id}:{})},now);
+    {kind:'workday',...(body?{workPlanDay:evening.day,needsApproval:evening.approvalCounts.has(person.id)}:{}),...(plan?{planReportId:plan.id}:{}),...(placed?{creatorReportId:placed.id}:{})},now);
    evening.bodies.delete(person.id);
    if(plan)ids.push(plan.id);
    if(placed)ids.push(placed.id);
@@ -59,47 +62,62 @@ export async function prepareWorkdayDigests(now:Date){
 
 async function workPlanBodies(now:Date,slot:'morning'|'evening'){
  const today=businessDay(now);
- const tomorrow=businessDay(new Date(+now+86400000));
+ const tomorrow=nextBusinessDay(today);
  const day=slot==='morning'?today:tomorrow;
- const tasks=(await pool.query<{id:string;number:string;user_id:string;title:string;deadline:string|null;plan_day:string|null;fixed_start:string|null}>(
+ const tasks=(await pool.query<{id:string;number:string;user_id:string;title:string;deadline:string|null;plan_day:string|null;fixed_start:string|null;plan_due:boolean}>(
   `SELECT t.id,coalesce(l.external_id::text,'R'||t.local_number,t.id) AS number,t.assignee_id AS user_id,t.title,t.deadline,t.fixed_start,
-   to_char(p.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS plan_day
-   FROM tasks t JOIN ruspet_active_staff u ON u.id=t.assignee_id
+   to_char(p.planned_at AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS plan_day,
+   (p.review_on IS NULL OR p.review_on<=$3::date OR p.requires_acceptance AND p.accepted_at IS NULL) AS plan_due
+   FROM ruspet_work_tasks t JOIN ruspet_active_staff u ON u.id=t.assignee_id
    LEFT JOIN personal_task_plans p ON p.task_id=t.id AND p.assignment_epoch=t.assignment_epoch AND p.user_id=t.assignee_id
    LEFT JOIN bitrix_task_links l ON l.task_id=t.id
-   WHERE t.status='active' AND (
+   WHERE t.status='active' AND NOT ${hasPendingTaskApproval} AND (
     t.deadline < ($1::date+1)::timestamp AT TIME ZONE 'Europe/Moscow' OR
     (p.planned_at AT TIME ZONE 'Europe/Moscow')::date=ANY($2::date[]) OR
-    (t.fixed_start AT TIME ZONE 'Europe/Moscow')::date=ANY($2::date[])
-   ) ORDER BY t.deadline NULLS LAST,t.id`,[day,slot==='morning'?[today]:[today,tomorrow]])).rows;
+    (t.fixed_start AT TIME ZONE 'Europe/Moscow')::date=ANY($2::date[]) OR
+    (t.fixed_start IS NULL AND (p.planned_at < $3::date::timestamp AT TIME ZONE 'Europe/Moscow'
+     OR (p.planned_at IS NULL AND (p.review_on IS NULL OR p.review_on<=$3::date OR p.requires_acceptance AND p.accepted_at IS NULL))))
+   ) ORDER BY t.deadline NULLS LAST,t.id`,[day,slot==='morning'?[today]:[today,tomorrow],today])).rows;
+ const pending=(await pool.query<Task>(`SELECT t.id,t.status,t.creator_id FROM ruspet_work_tasks t
+  WHERE t.status='review' OR (t.status='active' AND ${hasPendingTaskApproval})`)).rows;
+ const waits=await analyticsWaits(pool,pending,now);
+ const approvalCounts=new Map<string,number>();
+ for(const wait of waits.values()){
+  if(wait.stage==='approval'||wait.stage==='review')approvalCounts.set(wait.userId,(approvalCounts.get(wait.userId)??0)+1);
+ }
  const users=new Map<string,typeof tasks>();
  for(const task of tasks){
   const list=users.get(task.user_id)??[];
   list.push(task);users.set(task.user_id,list);
  }
+ for(const id of approvalCounts.keys())if(!users.has(id))users.set(id,[]);
  const bodies=new Map<string,string>();
  for(const [userId,list] of users){
-  const lines=[slot==='morning'?'На сегодня':'На завтра'];
+  const lines=[slot==='morning'?'На сегодня':'На следующий рабочий день · '+weekday.format(new Date(day+'T12:00:00+03:00'))];
   const append=(heading:string,rows:typeof list)=>{
    if(!rows.length)return;
-   lines.push(heading+' · '+rows.length,...rows.slice(0,5).map(task=>'#'+task.number+' · '+compactTaskTitle(task.title,78)));
+   lines.push('',heading+' · '+rows.length,...rows.slice(0,5).map(task=>'#'+task.number+' · '+compactTaskTitle(task.title,78)));
    if(rows.length>5)lines.push('Ещё '+(rows.length-5)+' в календаре');
   };
   append('Крайний срок',list.filter(task=>task.deadline&&businessDay(task.deadline)===day));
   append('Просрочено',list.filter(task=>task.deadline&&businessDay(task.deadline)<today));
+  append('Пропущен день работы',list.filter(task=>!task.fixed_start&&task.plan_day&&task.plan_day<today));
+  if(slot==='morning')append('Без дня работы',list.filter(task=>!task.fixed_start&&!task.plan_day&&task.plan_due));
   append('День работы',list.filter(task=>!task.fixed_start&&task.plan_day===day));
   append('Фиксированное время',list.filter(task=>task.fixed_start&&businessDay(task.fixed_start)===day)
    .map(task=>({...task,title:new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(new Date(task.fixed_start!))+' · '+task.title})));
   if(slot==='evening')append('Осталось по плану сегодня',list.filter(task=>task.plan_day===today||task.fixed_start&&businessDay(task.fixed_start)===today));
+  const approvals=approvalCounts.get(userId)??0;
+  if(approvals)lines.push('','Ждут вашего решения · '+approvals);
   if(lines.length>1)bodies.set(userId,lines.join('\n'));
  }
- return {day,bodies};
+ return {day,bodies,approvalCounts};
 }
 
-async function publishWorkPlans(now:Date,slot:'morning'|'evening',{day,bodies}:{day:string;bodies:Map<string,string>}){
+async function publishWorkPlans(now:Date,slot:'morning'|'evening',{day,bodies,approvalCounts}:Awaited<ReturnType<typeof workPlanBodies>>){
  const today=businessDay(now);
  for(const [userId,body] of bodies)await managementNotice(pool,userId,body,
-  'work-plan:'+slot+':'+today+':'+userId,{kind:'work-plan',day},now);
+  'work-plan:'+slot+':'+today+':'+userId,{kind:'work-plan',day,needsApproval:approvalCounts.has(userId)},now);
 }
 
 export async function notifyWorkPlans(now:Date,slot:'morning'|'evening'){

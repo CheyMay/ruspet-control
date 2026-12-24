@@ -1,5 +1,6 @@
 import {OrderedItems,orderedItems} from './OrderedItems.js';
-import {useRememberedFilter} from './remembered-filter.js';
+import {readFilterSelection,useRememberedFilter,writeFilterSelection} from './remembered-filter.js';
+import {AnalyticsPeople} from './AnalyticsPeople.js';
 import {ClientPortfolio} from './Crm.js';
 import {HelpHint} from './Management.js';
 import {useEffect,useRef,useState,type PointerEvent} from 'react';
@@ -171,7 +172,7 @@ function Teams({rows,period,nextLabel,onGroup,open,widths,resize,title}:{
  </section>;
 }
 
-const waitingLabels={approval:'Согласование',clarification:'Ответ на уточнение',review:'Приёмка результата',assignment:'Ознакомление с задачей'};
+const waitingLabels={approval:'Согласование',clarification:'Ответ на уточнение',review:'Приёмка результата',assignment:'Планирование'};
 function age(since:string|null,now:string){
  if(!since)return 'Время ожидания неизвестно';
  const minutes=Math.max(0,Math.floor((Date.parse(now)-Date.parse(since))/60000));
@@ -180,7 +181,7 @@ function age(since:string|null,now:string){
   minutes?`Ждёт ${minutes} мин`:'Меньше минуты';
 }
 
-const blockLabels={remaining:'Осталось к выполнению',completed:'Выполнено',review:'Согласование и приёмка',
+const blockLabels={remaining:'Осталось к выполнению',completed:'Выполнено',review:'Согласование и приёмка',planning:'Планирование',
  morning:'Срез на 09:00',waiting:'Где ждут следующего шага',week:'Динамика за неделю',teams:'Подразделения и сотрудники',clients:'Клиенты'} as const;
 const analyticsBlocks=Object.keys(blockLabels) as (keyof typeof blockLabels)[];
 export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editButton}:{
@@ -190,6 +191,8 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
  const [blockOrder,setBlockOrder]=useRememberedFilter(userId,'analytics-block-order','',true);
  const order=orderedItems(analyticsBlocks,blockOrder);
  const [periodParam,changePeriod]=useSectionParam('period'),[group,changeGroup]=useSectionParam('analytics-group');
+ const [people,changePeople]=useSectionParam('analytics-people');
+ const selectedPeople=readFilterSelection(people);
  const period:Period=periodParam==='week'?'week':'day';
  const selection=group.split('|').filter(Boolean);
  const setPeriod=(value:Period)=>changePeriod(value==='day'?'':value);
@@ -199,9 +202,11 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
  const [widths,setWidths]=useState<AnalyticsLayout>({}),[layoutError,setLayoutError]=useState('');
  const [showAllWaiting,setShowAllWaiting]=useState(false);
  const query=new URLSearchParams({period});selection.forEach(part=>query.append('group',part));
+ selectedPeople.forEach(person=>query.append('employee',person));
  const key=query.toString();
  const open:OpenMetric=(metric,part,wait)=>onTasks({
   'analytics-metric':metric,'analytics-period':period,'analytics-group':(part?[...selection,part]:selection).join('|'),
+  ...(people?{'analytics-people':people}:{}),
   ...(wait?{'analytics-person':wait.userId,'analytics-stage':wait.stage}:{})
  });
  useEffect(()=>{
@@ -267,6 +272,8 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
   {error&&<p className="alert error" role="alert">{error}{selection.length>0&&<button type="button" className="text-button" onClick={()=>setSelection([])}>К общей сводке</button>}</p>}
   {!data&&!error&&<p className="panel bi-section" role="status">Загружаем аналитику…</p>}
   {data&&<>
+   <AnalyticsPeople userId={userId} directory={data.directory} selected={selectedPeople}
+    change={ids=>changePeople(ids.length?writeFilterSelection(ids):'')} open={setSelection}/>
    <details className="work-filters"><summary className="button secondary">Порядок блоков</summary>
     <div className="panel work-filter-panel"><OrderedItems items={order.filter(id=>id!== (period==='day'?'week':'morning'))} labels={blockLabels}
      move={active=>{const left=new Set(active);const next=[...active];setBlockOrder(order.map(id=>left.has(id)?next.shift()!:id).join(','));}}/>
@@ -288,6 +295,14 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
     <Measure label="Ждёт приёмки" value={data.numbers.review} open={()=>open('review')}/>
     <HelpHint text="В «Осталось к выполнению» входят будущие задачи и задачи без срока. Задачи на согласовании и приёмке показаны отдельно."/>
    </dl>}
+   {id==='planning'&&<section className="panel bi-section">
+    <h2>Планирование</h2>
+    <dl className="bi-waiting" aria-label="Дни работы">
+     <Measure label="Без дня работы" value={data.planning.unplanned} open={()=>open('plan:unplanned')}/>
+     <Measure label="День работы прошёл" value={data.planning.overdue} urgent open={()=>open('plan:overdue')}/>
+     <Measure label="Запланировано на сегодня" value={data.planning.today} open={()=>open('plan:today')}/>
+    </dl>
+   </section>}
    {id==='morning'&&period==='day'&&<section className="panel bi-section">
     <div className="bi-section-heading"><h2>{renderTitle('analytics.morning','Срез на 09:00 МСК')}</h2>
      <HelpHint text="Состав и крайние сроки зафиксированы на 09:00 по истории незавершённых задач. Полоска справа показывает текущее состояние проработанных утренних задач. Новые задачи после 09:00 в срез не входят; отменённые действия не засчитываются."/>

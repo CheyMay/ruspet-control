@@ -13,7 +13,16 @@ export async function bitrixStaffSettings(actor:User){
  const {rows:[settings]}=await pool.query<BitrixStaffSyncSettings>(`SELECT enabled,interval_minutes AS "intervalMinutes",
   requested_at AS "requestedAt",last_finished_at AS "lastFinishedAt",last_success_at AS "lastSuccessAt",last_error AS "lastError",summary,review,
   ARRAY(SELECT external_id::text FROM bitrix_staff_exclusions ORDER BY external_id) AS "excludedIds",
-  (SELECT count(*)::int FROM bitrix_work_profiles p JOIN ruspet_active_staff s ON s.id=p.user_id) AS "profileCount"
+  (SELECT count(*)::int FROM bitrix_work_profiles p JOIN ruspet_active_staff s ON s.id=p.user_id) AS "profileCount",
+  ARRAY(SELECT jsonb_build_object('id',p.external_id::text,'bitrixName',p.profile->>'name','localName',u.name,
+    'directoryNames',ARRAY(SELECT DISTINCT d.name FROM staff_directory d WHERE d.user_id=u.id AND d.enabled
+      AND (d.bitrix_id IS DISTINCT FROM p.external_id::text OR lower(trim(d.name))<>lower(trim(p.profile->>'name'))) ORDER BY d.name))
+   FROM bitrix_work_profiles p JOIN bitrix_user_links l ON l.external_id=p.external_id AND l.user_id=p.user_id
+   JOIN users u ON u.id=p.user_id JOIN ruspet_active_staff s ON s.id=u.id
+   WHERE p.profile->>'name' IS NOT NULL AND (lower(trim(u.name))<>lower(trim(p.profile->>'name')) OR EXISTS(
+    SELECT 1 FROM staff_directory d WHERE d.user_id=u.id AND d.enabled AND
+    (d.bitrix_id IS NOT NULL AND d.bitrix_id<>p.external_id::text OR lower(trim(d.name))<>lower(trim(p.profile->>'name')))))
+   ORDER BY u.name LIMIT 100) AS "identityDifferences"
   FROM bitrix_staff_sync_settings WHERE id=1`);
  return settings;
 }

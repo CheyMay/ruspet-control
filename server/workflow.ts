@@ -413,11 +413,12 @@ export async function queueResultApproval(db:Db,task:Task,requesterId:string,res
  if(route[0].userId!==requesterId)await notify(db,task.id,route[0].userId,'Проверьте результат по задаче #'+task.id,`approval:${approvalId}:0`);
 }
 async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'|'complete'|'record',comment:string,version:number,fileIds:string[]=[],selected:string[]=[],
- expectedApproval?:{id:string;step:number;revision:number}|null){return transaction(async db=>{
+ expectedApproval?:{id:string;step:number;revision:number}|null,reuseResultId?:string){return transaction(async db=>{
  const [before]=await withTaskApprovalWatches(db,(await db.query<Task>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows);
  const deciding=action==='accept'||action==='return';
  assert(before&&(canSee(u,before)||deciding&&await hasTaskApprovalAccess(db,before,u)),404,'Задача недоступна.');
  assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
+ if(reuseResultId)assert(!deciding&&action!=='record'&&!comment.trim()&&!fileIds.length,400,'Выберите сохранённый результат либо введите новый.');
  if(action==='record'){
   assert(before.status==='active'&&canRequest(u,before),403,'Добавить результат можно к задаче в работе.');
   assert(!selected.length&&(comment.trim().length>=5||fileIds.length),400,'Опишите результат или приложите файл.');
@@ -459,9 +460,15 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  }
  if(action==='return')assert(comment.trim().length>=5,400,'Укажите причину возврата, минимум 5 символов.');
  assert(!fileIds.length||action==='submit'||action==='complete',400,'Добавляйте файлы при сдаче результата или закрытии задачи.');
+ const saved=(action==='submit'||action==='complete')&&!comment.trim()&&!fileIds.length?
+  (await db.query<{id:string;result:string}>(`SELECT id,result FROM task_submissions
+   WHERE task_id=$1 AND withdrawn_at IS NULL AND (state='recorded' AND $2::uuid IS NULL OR id=$2 AND state IN ('recorded','returned','accepted'))
+   ORDER BY round DESC LIMIT 1`,[id,reuseResultId??null])).rows[0]:undefined;
+ if(reuseResultId)assert(saved,409,'Сохранённый результат недоступен. Откройте актуальную карточку.');
+ if(saved)comment=saved.result;
  if((action==='submit'||action==='complete')&&taskRequiresResult(before))
-  assert(comment.trim().length>=5||fileIds.length||
-   (await db.query("SELECT 1 FROM task_submissions WHERE task_id=$1 AND state='recorded' LIMIT 1",[id])).rowCount,
+  assert(comment.trim().length>=5||fileIds.length||saved&&
+   (await db.query('SELECT 1 FROM task_result_files WHERE submission_id=$1 LIMIT 1',[saved.id])).rowCount,
    400,'Укажите результат (минимум 5 символов) или приложите файл.');
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' AND canceled_at IS NULL FOR UPDATE",[id])).rows[0];
  if(expectedApproval!==undefined)assert(expectedApproval?
@@ -481,23 +488,25 @@ async function reviewTaskCore(u:User,id:string,action:'submit'|'accept'|'return'
  const after=(await db.query("UPDATE tasks SET status=$2,completed_at=CASE WHEN $2='completed' THEN now() ELSE NULL END,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[id,status])).rows[0];
  await provider.applyApprovedChange(db,after,before.version);
  let files:{id:string;name:string}[]=[];
- if(action==='submit'||action==='complete'&&(comment.trim()||fileIds.length)){
+ if(action==='submit'||action==='complete'&&(comment.trim()||fileIds.length||saved)){
   const submissionId=randomUUID();
   await db.query(`INSERT INTO task_submissions(id,task_id,round,result,author_id,state,decided_at)
    SELECT $1,$2,coalesce(max(round),0)+1,$3,$4,$5,CASE WHEN $5='accepted' THEN clock_timestamp() END FROM task_submissions WHERE task_id=$2`,
    [submissionId,id,comment,u.id,completing?'accepted':'review']);
   files=await attachResultFiles(db,u,id,submissionId,fileIds);
+  if(saved)files=(await db.query<{id:string;name:string}>(`INSERT INTO task_result_files(id,task_id,owner_id,submission_id,name,content)
+   SELECT gen_random_uuid(),task_id,owner_id,$2,name,content FROM task_result_files WHERE submission_id=$1 RETURNING id,name`,[saved.id,submissionId])).rows;
  }
  else await db.query("UPDATE task_submissions SET state=$2,reviewer_id=$3,remark=$4,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[id,completing?'accepted':'returned',u.id,comment||null]);
  const labels={submit:'Работа передана на приёмку',accept:'Результат принят, задача завершена',return:'Задача возвращена в работу',complete:isWorkingUser(u,before.creator_id)?'Задача завершена постановщиком':'Задача завершена исполнителем'};
  if(comment.trim())await db.query("INSERT INTO comments(id,task_id,author_id,body,kind) VALUES($1,$2,$3,$4,'review')",[randomUUID(),id,u.id,comment]);
  await event(db,id,u.id,completing?'task_completed':action==='submit'?'review_submitted':'review_returned',labels[action],
-  {before,after,comment,files,...(route.length?{waitingForApproval:true,
+  {before,after,comment,files,...(saved?{reusedResultId:saved.id}:{}),...(route.length?{waitingForApproval:true,
    localReview:route.length>1||route[0].userId!==after.creator_id||additional.length>0||before.approval_watch_required===true}:{})});
  await refreshTaskFindings(db,after,u);
  if(completing)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
  if(route.length)await queueResultApproval(db,after,u.id,comment,route,additional);
- else if(!isWorkingUser(u,action==='submit'?before.creator_id:before.assignee_id))await notify(db,id,action==='submit'?before.creator_id:before.assignee_id,`${labels[action]} · #${id}${comment.trim()?': '+comment:''}`,`review:${id}:${after.version}`);
+ else if(!isWorkingUser(u,action==='submit'?before.creator_id:before.assignee_id))await notify(db,id,action==='submit'?before.creator_id:before.assignee_id,`${labels[action]} · #${id} · ${u.name}${comment.trim()?': '+comment:''}`,`review:${id}:${after.version}`);
  return {state:status};
 });}
 

@@ -11,7 +11,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
-import {excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
+import {bitrixChangeAuthor,excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
@@ -32,7 +32,7 @@ const taskResource='task_inbound',newTaskResource='task_inbound_new',commentsRes
 const missingDiscussionLink='Сначала нужно подтвердить связь задачи с Битрикс24.';
 const outsideRoster='Исполнитель вне подтверждённого состава обмена.';
 const readFields=['ID','TITLE','DESCRIPTION','STATUS','RESPONSIBLE_ID','CREATED_BY','DEADLINE','START_DATE_PLAN',
- 'END_DATE_PLAN','CLOSED_DATE','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK','TASK_CONTROL',
+ 'END_DATE_PLAN','CLOSED_DATE','CLOSED_BY','STATUS_CHANGED_BY','CHANGED_BY','CHAT_ID','CREATED_DATE','CHANGED_DATE','UF_CRM_TASK','TASK_CONTROL',
  'AUDITORS','ACCOMPLICES','TAGS','GROUP_ID','STAGE_ID','FLOW_ID','PARENT_ID','RELATED_TASKS','UF_TASK_WEBDAV_FILES',
  'PRIORITY','ALLOW_CHANGE_DEADLINE','MATCH_WORK_TIME','ALLOW_TIME_TRACKING','TIME_ESTIMATE','TIME_SPENT_IN_LOGS','REPLICATE'];
 const selection=()=>[...readFields,...(process.env.BITRIX_INBOUND_PRICE_FIELD?[process.env.BITRIX_INBOUND_PRICE_FIELD]:[])];
@@ -213,12 +213,14 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     task.branch_id,changed.includes('status')?remote.status:task.source_status,
     changed.includes('price')&&merged.price===null,!!link,merged.bitrix_task_control])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
-   if(updated.status!=='review')await recordBitrixReviewDecision(db,task,updated);
+   const actorId=await bitrixChangeAuthor(db,raw);
+   const reviewActor=changed.includes('status')?await bitrixChangeAuthor(db,raw,true,updated.status==='completed'):null;
+   if(updated.status!=='review')await recordBitrixReviewDecision(db,task,updated,reviewActor);
    await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
    if(updated.status==='review')await recordBitrixReviewDecision(db,task,updated);
    if(updated.status==='completed'||changed.includes('assignee_id'))await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[id]);
-   await event(db,id,null,'bitrix_change','Обновлено из Битрикс24',{before:task,after:updated,fields:changed});
-   if(updated.status==='active'&&changed.includes('assignee_id'))await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');
+   await event(db,id,actorId,'bitrix_change','Обновлено из Битрикс24',{before:task,after:updated,fields:changed,source:'bitrix'});
+   if(updated.status==='active'&&changed.includes('assignee_id'))await notifyTaskAssignment(db,updated,actorId,'Вам назначили задачу');
    await refreshTaskFindings(db,updated,owner);
   }
   const carriedBase={...base,...Object.fromEntries(properties.filter(key=>equal(local[key],next[key])||changed.includes(key)).map(key=>[key,next[key]]))};

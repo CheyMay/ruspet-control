@@ -4,6 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {assert,globalAccess} from './domain.js';
 import type {User} from '../shared/types.js';
+import {onlyOwnCompanies} from '../shared/company-access.js';
+import {accountUserId} from '../shared/work-user.js';
 import {loadAnalyticsScope} from './analytics-scope.js';
 import {pool as mainPool} from './db.js';
 
@@ -49,15 +51,17 @@ export async function clientScope(actor:User,own=false):Promise<string[]|null>{
 }
 export async function listCompanies(actor:User,query:string,scopeFilter:'mine'|'unassigned'|'accessible'='accessible'){
  if(scopeFilter==='unassigned')requireOkbAccess(actor);
- const scope=await clientScope(actor,scopeFilter==='mine');
+ const scope=scopeFilter==='mine'||onlyOwnCompanies(actor)?[actor.id,accountUserId(actor)]:null;
  const needle=query.slice(0,250).toLocaleLowerCase('ru-RU').replaceAll('ё','е');
  const russianLower=(column:'name'|'field.value')=>`translate(lower(${column}),'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё','абвгдеежзийклмнопрстуфхцчшщъыьэюяе')`;
  const matchingManagers=needle?(await mainPool.query<{id:string}>(`SELECT id FROM users WHERE strpos(${russianLower('name')},$1)>0`,[needle])).rows.map(row=>row.id):[];
  const fields=globalAccess(actor)?'*':'id,name,tax_id,status,manager_id,contact,notes,version,updated_at,kpp,ogrn,legal_address,registry_status,last_contact_at';
- return (await okbPool().query(`SELECT ${fields} FROM companies
+ const rows=(await okbPool().query(`SELECT ${fields} FROM companies
   WHERE ($2::text[] IS NULL OR manager_id=ANY($2)) AND (NOT $4 OR manager_id IS NULL) AND bitrix_deleted_at IS NULL AND ($1='' OR strpos(${russianLower('name')},$5)>0 OR strpos(coalesce(tax_id,''),$1)>0
    OR manager_id=ANY($3) OR EXISTS (SELECT 1 FROM jsonb_each_text(xlsx_source) AS field WHERE strpos(${russianLower('field.value')},$5)>0))
   ORDER BY lower(name),id LIMIT 100`,[query.slice(0,250),scope,matchingManagers,scopeFilter==='unassigned',needle])).rows;
+ const workScope=await clientScope(actor);
+ return rows.map(company=>({...company,work_allowed:!workScope||workScope.includes(company.manager_id)}));
 }
 export async function companiesByTaxId(actor:User,taxIds:string[]){
  if(!taxIds.length)return [];
@@ -98,11 +102,14 @@ export async function saveCompany(actor:User,input:unknown,id?:string){
  }finally{db.release();}
 }
 
-export async function getCompany(actor:User,id:string){
+export async function getCompany(actor:User,id:string,mode:'view'|'work'='work'){
  const fields=globalAccess(actor)?'*':'id,name,tax_id,status,manager_id,contact,notes,version,updated_at,kpp,ogrn,legal_address,registry_status,last_contact_at';
- const company=(await okbPool().query(`SELECT ${fields} FROM companies WHERE id=$1 AND bitrix_deleted_at IS NULL AND ($2::text[] IS NULL OR manager_id=ANY($2))`,[id,await clientScope(actor)])).rows[0];
+ const scope=mode==='view'?(onlyOwnCompanies(actor)?[actor.id,accountUserId(actor)]:null):await clientScope(actor);
+ const company=(await okbPool().query(`SELECT ${fields} FROM companies WHERE id=$1 AND bitrix_deleted_at IS NULL AND ($2::text[] IS NULL OR manager_id=ANY($2))`,[id,scope])).rows[0];
  assert(company,404,'Компания не найдена в ОКБ.');
- return company;
+ if(mode==='work')return company;
+ const workScope=await clientScope(actor);
+ return {...company,work_allowed:!workScope||workScope.includes(company.manager_id)};
 }
 export async function companyContacts(actor:User,id:string){
  await getCompany(actor,id);

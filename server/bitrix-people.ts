@@ -1,7 +1,16 @@
 import {pool,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
+import {fieldValue} from './bitrix-fields.js';
 
 type Parties={creator_id:string;assignee_id:string};
+
+export async function bitrixChangeAuthor(db:Db,raw:Record<string,unknown>,statusChange=false,closed=false){
+ const rawId=closed?fieldValue(raw,'CLOSED_BY')??fieldValue(raw,'STATUS_CHANGED_BY'):
+  fieldValue(raw,statusChange?'STATUS_CHANGED_BY':'CHANGED_BY');
+ const externalId=String(rawId??'');
+ if(!/^[1-9]\d{0,17}$/.test(externalId))return null;
+ return (await db.query<{user_id:string}>('SELECT user_id FROM bitrix_user_links WHERE external_id=$1',[externalId])).rows[0]?.user_id??null;
+}
 
 export const missingBitrixStaff=(id:string)=>`Сопоставьте сотрудника Битрикс24 #${id} со справочником РУСПЭТ.`;
 export const excludedBitrixStaff='Участник задачи относится к подразделению, исключённому из обмена.';

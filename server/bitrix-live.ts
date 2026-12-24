@@ -1,6 +1,6 @@
 import {acceptsBitrixReviewDecision,canSendReviewToBitrix,recordBitrixReviewDecision} from './bitrix-acceptance.js';
 import {tickBitrixCreations,verifyBitrixCreation} from './bitrix-create-task.js';
-import {bitrixUserIds,excludedBitrixIds,excludedBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
+import {bitrixChangeAuthor,bitrixUserIds,excludedBitrixIds,excludedBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {withRuspetTaskReference} from './bitrix-task-reference.js';
 import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updates.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
@@ -116,13 +116,15 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
  completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12,bitrix_task_control=$14 WHERE id=$1 RETURNING *`,
  [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
- if(!initial&&updated.status!=='review')await recordBitrixReviewDecision(db,task,updated);
+ const actorId=initial?null:await bitrixChangeAuthor(db,raw);
+ const reviewActor=!initial&&changed.includes('status')?await bitrixChangeAuthor(db,raw,true,updated.status==='completed'):null;
+ if(!initial&&updated.status!=='review')await recordBitrixReviewDecision(db,task,updated,reviewActor);
  await keepTaskApprovals(db,task,updated,changed,'bitrix',null);
  if(!initial&&updated.status==='review')await recordBitrixReviewDecision(db,task,updated);
  if(next.status==='completed'||task.assignee_id!==next.assignee_id)await db.query("UPDATE control_requests SET state='resolved' WHERE task_id=$1 AND state<>'resolved'",[task.id]);
- await db.query("INSERT INTO task_events(id,task_id,kind,message,data) VALUES($1,$2,'bitrix_change','Обновлены поля из Битрикс24',$3)",[randomUUID(),task.id,JSON.stringify({before:task,after:updated,fields:changed})]);
- const {refreshTaskFindings,notifyTaskAssignment}=await import('./service.js');
- if(!initial&&updated.status==='active'&&task.assignee_id!==updated.assignee_id)await notifyTaskAssignment(db,updated,null,'Вам назначили задачу');
+ const {event,refreshTaskFindings,notifyTaskAssignment}=await import('./service.js');
+ await event(db,task.id,actorId,'bitrix_change','Обновлены поля из Битрикс24',{before:task,after:updated,fields:changed,source:'bitrix',silent:initial});
+ if(!initial&&updated.status==='active'&&task.assignee_id!==updated.assignee_id)await notifyTaskAssignment(db,updated,actorId,'Вам назначили задачу');
  const actor=(await db.query('SELECT * FROM users WHERE id=$1',[next.creator_id])).rows[0];await refreshTaskFindings(db,updated,actor);
 }
 export async function activateLiveTask(request:BitrixRequest,id:string,acceptBitrix=false){

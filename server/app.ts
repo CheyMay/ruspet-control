@@ -246,16 +246,17 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.get('/api/management/progress',async(req,res)=>res.json(await managementProgress(req.actor,z.object({from:z.iso.date().optional(),to:z.iso.date().optional(),owner:z.string().max(100).optional(),team:z.enum(['team','sales']).optional()}).parse(req.query))));
  const analyticsQuery=z.object({period:z.enum(['day','week']).default('day'),
+  employee:z.preprocess(v=>typeof v==='string'?[v]:v,z.array(z.string().min(1).max(150)).max(100).default([])),
   group:z.preprocess(v=>typeof v==='string'?[v]:v,z.array(z.string().min(1).max(200)).max(3).default([]))});
  app.get('/api/analytics/overview',compress,async(req,res)=>{
   const query=analyticsQuery.parse(req.query);
-  res.json(await analyticsOverview(req.actor,query.group,query.period));
+  res.json(await analyticsOverview(req.actor,query.group,query.period,new Date(),undefined,query.employee));
  });
  app.get('/api/analytics/drilldown',compress,async(req,res)=>{
   const query=analyticsQuery.extend({metric:z.enum(analyticsMetrics),person:z.string().max(150).optional(),
    stage:z.enum(waitingStages).optional()}).parse(req.query);
   assert(query.metric!=='waiting'||query.person&&query.stage,400,'Выберите сотрудника и действие.');
-  res.json((await analyticsOverview(req.actor,query.group,query.period,new Date(),query)).selection);
+  res.json((await analyticsOverview(req.actor,query.group,query.period,new Date(),query,query.employee)).selection);
  });
  app.get('/api/analytics/layout',async(req,res)=>{
   assert(await analyticsAccess(req.actor,pool),403,'Аналитика недоступна.');
@@ -543,7 +544,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.post('/api/catalog',async(req,res)=>res.status(201).json(await saveProduct(req.actor,req.body)));
  app.put('/api/catalog/:id',async(req,res)=>res.json(await saveProduct(req.actor,req.body,z.uuid().parse(req.params.id))));
  app.get('/api/analytics/clients',async(req,res)=>res.json(await portfolioOverview(req.actor)));
- app.get('/api/okb/companies/:id',async(req,res)=>res.json(await getCompany(req.actor,z.uuid().parse(req.params.id))));
+ app.get('/api/okb/companies/:id',async(req,res)=>res.json(await getCompany(req.actor,z.uuid().parse(req.params.id),'view')));
  app.get('/api/okb/companies/:id/work',async(req,res)=>res.json(await companyWork(req.actor,z.uuid().parse(req.params.id),companyWorkQuery.parse(req.query))));
  app.post('/api/okb/companies/:id/deals',async(req,res)=>taskWrite(req,res,201,()=>
   createClientDeal(req.actor,z.uuid().parse(req.params.id),newClientDeal.parse(req.body))));
@@ -686,8 +687,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/review',async(req,res)=>{
   const input=z.object({action:z.enum(['submit','accept','return','complete','record']),comment:z.string().trim().max(4000),
-   expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional(),additionalReviewerIds:reviewers.optional()}).parse(req.body);
-  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds,input.additionalReviewerIds));
+   expectedVersion:z.number().int().positive(),fileIds:resultFileIds.optional(),additionalReviewerIds:reviewers.optional(),reuseResultId:z.uuid().optional()}).parse(req.body);
+  await taskWrite(req,res,200,()=>reviewTask(req.actor,String(req.params.id),input.action,input.comment,input.expectedVersion,input.fileIds,input.additionalReviewerIds,undefined,input.reuseResultId));
  });
  app.put('/api/tasks/:id/result-files/:file',express.raw({type:'application/octet-stream',limit:'5mb',inflate:false}),async(req,res)=>{
   assert(Buffer.isBuffer(req.body),400,'Выберите файл.');

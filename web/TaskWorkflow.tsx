@@ -75,7 +75,7 @@ export function ResultFileLinks({taskId,files}:{taskId:string;files?:{id:string;
 }
 
 export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDeadline=false,action='complete',result,resultFiles,inline=false,returnResult,onUploading}:{
- task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[],reviewers:string[])=>Promise<boolean>;close?:()=>void;
+ task:Task;users:User[];busy:boolean;error:string;save:(comment:string,fileIds:string[],reviewers:string[],reuseResultId?:string)=>Promise<boolean>;close?:()=>void;
  withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept'|'record';result?:string;resultFiles?:{id:string;name:string}[];
  inline?:boolean;returnResult?:(comment:string)=>Promise<boolean>;onUploading?:(value:boolean)=>void;
 }){
@@ -86,7 +86,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  const [reviewers,setReviewers]=useState<string[]>([]);
  const [reviewerOptions,setReviewerOptions]=useState<{route:{name:string}[];candidates:{id:string;name:string}[];remaining:number}>();
  const [latest,setLatest]=useState<import('../shared/types.js').Submission>();
- const [recorded,setRecorded]=useState(false);
+ const [savedResult,setSavedResult]=useState<import('../shared/types.js').Submission>();
+ const [reuse,setReuse]=useState(false);
  useEffect(()=>{
   let live=true;
   if(action==='accept'){
@@ -95,7 +96,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
   }else{
    void api<{enabled:boolean}>('/bot/voice').then(value=>{if(live)setVoice(value.enabled);}).catch(()=>{});
    if(action!=='record')void api<import('../shared/types.js').TaskDetail>('/tasks/'+encodeURIComponent(task.id))
-    .then(detail=>{if(live)setRecorded(detail.submissions.some(item=>item.state==='recorded'));}).catch(()=>{});
+    .then(detail=>{if(live)setSavedResult(detail.submissions.find(item=>
+     ['recorded','returned','accepted'].includes(item.state)&&(item.result.trim()||item.files?.length)));}).catch(()=>{});
 
   }
   return()=>{live=false;};
@@ -110,7 +112,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    .then(value=>{if(live){setReviewerOptions(value);setRouteReady(true);}}).catch(()=>{});
   return()=>{live=false;};
  },[task.id,task.status,task.version,task.reviewer_revision,task.approval_watch_required,action,reviewers]);
- const requiresResult=action==='record'||action!=='accept'&&!recorded&&taskRequiresResult(task);
+ const useSaved=reuse&&!!savedResult;
+ const requiresResult=action==='record'||action!=='accept'&&!useSaved&&taskRequiresResult(task);
  const submits=action==='submit'||reviewers.length>0;
  const title=action==='record'?'Добавить результат':action==='accept'?'Принять задачу':submits?'Передать на приёмку':'Завершить задачу';
  const headingId=useId();
@@ -119,12 +122,12 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
   if(busy||uploading)return;
   setUploading(true);onUploading?.(true);setFileError('');
   try{
-   for(const {id,file} of files){
+   for(const {id,file} of useSaved?[]:files){
     const response=await fetch('/api'+filePath+id+'?'+new URLSearchParams({name:file.name}),{
      method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)});
     if(!response.ok)throw new Error((await response.json().catch(()=>null))?.error??'Не удалось загрузить файл.');
    }
-   if(await save(comment.trim(),files.map(file=>file.id),reviewers))close?.();
+   if(await save(useSaved?'':comment.trim(),useSaved?[]:files.map(file=>file.id),reviewers,useSaved?savedResult.id:undefined))close?.();
   }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
   finally{setUploading(false);onUploading?.(false);}
  }
@@ -140,9 +143,16 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
   {submits&&<p className="muted" aria-live="polite">{routeReady&&reviewerOptions?.route?.length?
    'Приёмка · '+reviewerOptions.route.map(step=>step.name).join(' → '):'Задача будет передана на проверку.'}</p>}
   {withdrawsDeadline&&<p className="muted">{deadlineWithdrawalNote}</p>}
-  <label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
-   action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>
-  {action!=='accept'&&<>
+  {savedResult&&<div className="calendar-actions" aria-label="Какой результат использовать">
+   <button type="button" className={'button '+(useSaved?'primary':'secondary')} aria-pressed={useSaved} onClick={()=>setReuse(true)}>Последний результат</button>
+   <button type="button" className={'button '+(!useSaved?'primary':'secondary')} aria-pressed={!useSaved} onClick={()=>setReuse(false)}>Написать новый</button>
+  </div>}
+  {useSaved?<div className="task-action-result">
+   {savedResult.result&&<blockquote>{savedResult.result}</blockquote>}
+   <ResultFileLinks taskId={task.id} files={savedResult.files}/>
+  </div>:<label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
+   action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>}
+  {action!=='accept'&&!useSaved&&<>
    {voice&&<VoiceRecorder label="Записать результат голосом" hint="Проверьте текст перед отправкой." disabled={busy||uploading}
     onSend={async audio=>{const {transcript}=await transcribeVoice(audio);setComment(previous=>[previous,transcript].filter(Boolean).join('\n').slice(0,4000));}}/>}
    <label>Файлы · до 5 файлов по 5 МБ<input type="file" multiple disabled={busy||uploading||files.length>=5} onChange={event=>{

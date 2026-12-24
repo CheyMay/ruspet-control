@@ -91,9 +91,12 @@ const topics=z.partialRecord(z.enum(Object.keys(notificationTopics) as [keyof ty
 export const notificationPreferenceInput=z.object({
  telegramDigest:z.boolean(),pushEnabled:z.boolean().optional(),fixedLeadMinutes:z.union([z.literal(5),z.literal(10),z.literal(15),z.literal(30),z.literal(60),z.literal(120)]).optional(),telegramTopics:topics.optional(),pushTopics:topics.optional()
 });
-export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','approval-route','approval-route-closed','task-fields','role-transfer','role-transfer-confirmed','branch-review','delegation-clarification')";
+export const approvalNoticeKind="split_part(o.dedupe_key,':',1) IN ('approval','clarify','clarification','clarification-answer','approved','approved-assignee','rejected','defer','review','review-return','review-accepted','bitrix-review','approval-route','approval-route-closed','task-fields','role-transfer','role-transfer-confirmed','branch-review','delegation-clarification')";
 export const noticeDeliveryTopic=(channel:'telegram'|'push')=>`CASE
- WHEN split_part(o.dedupe_key,':',1) IN ('review','review-return','review-accepted') THEN ${topicOn(channel,'acceptance')}
+ WHEN split_part(o.dedupe_key,':',1) IN ('review','review-return','review-accepted','bitrix-review') OR
+  (split_part(o.dedupe_key,':',1) IN ('approval','defer') AND EXISTS(
+   SELECT 1 FROM approvals a WHERE a.id::text=split_part(o.dedupe_key,':',2) AND a.type='completion' AND NOT a.cancel_task
+  )) THEN ${topicOn(channel,'acceptance')}
  WHEN split_part(o.dedupe_key,':',1) IN ('task-fields','clarify','clarification','clarification-answer','rejected','branch-review','delegation-clarification') THEN ${topicOn(channel,'changes')}
  WHEN split_part(o.dedupe_key,':',1) IN ('role-transfer','role-transfer-confirmed') THEN ${topicOn(channel,'assignments')}
  ELSE ${topicOn(channel,'approvals')} END`;
