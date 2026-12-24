@@ -13,6 +13,24 @@ let director:User,admin:User,head:User,lead:User,worker:User,other:User;
 const input=(assigneeId:string)=>({title:'ТЕСТ* Подготовить результат',description:'Исходное описание',assigneeId,price:1200,
  deadline:null,plannedStart:null,plannedEnd:null,important:false,customerRisk:false,parentId:null});
 const task=async(id:string)=>(await db.pool.query<Task>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+test('one approval shifts all linked deadlines from the approved date',async()=>{
+ const day=(offset:number)=>new Date(Date.now()+offset*86400000).toISOString();
+ const main=await workflow.createTask(director,{...input(worker.id),deadline:day(6)});
+ const child=await workflow.createTask(director,{...input(worker.id),parentId:main.id,deadline:day(4)});
+ const sibling=await workflow.createTask(director,{...input(worker.id),parentId:main.id,deadline:day(5)});
+ const before=await Promise.all([main.id,child.id,sibling.id].map(task));
+ const proposed=new Date(Date.parse(before[1].deadline!)+86400000).toISOString();
+ const result=await service.requestApproval(worker,child.id,{type:'deadline',reason:'Клиент перенёс дату встречи',proposedDeadline:proposed,moveLinked:true,expectedVersion:before[1].version});
+ assert(!result.applied);
+ const approval=(await service.detail(worker,child.id)).approvals.find(a=>a.id===result.id)!;
+ assert.equal(approval.linked_deadlines?.tasks.length,2);
+ for(const [index,step] of approval.route.entries()){
+  const {rows:[actor]}=await db.pool.query<User>('SELECT * FROM users WHERE id=$1',[step.userId]);
+  await service.decide(actor,result.id,{decision:'approve',comment:'',expectedStep:index});
+ }
+ const after=await Promise.all([main.id,child.id,sibling.id].map(task));
+ for(const [i,row] of after.entries())assert.equal(Date.parse(row.deadline!)-Date.parse(before[i].deadline!),86400000);
+});
 const plan=async(user:User,id:string)=>{
  const calendar=await import('../server/personal-calendar.js'),row=await task(id);
  const current=await calendar.taskPersonalPlan(user,row);

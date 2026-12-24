@@ -18,7 +18,7 @@ export function sameState(a:ActionState,b:ActionState){
  // changed controls, routes or submissions still prevent an unsafe undo.
  const stable=({outbox,task:{local_number,...task},approvals,...rest}:ActionState)=>({...rest,
   approvals:approvals.map(a=>({...a,task_change:a.task_change??null,approved_deadline:a.approved_deadline??null,
-   branch_review_user_id:a.branch_review_user_id??null,planning_intent:a.planning_intent??null})),
+   branch_review_user_id:a.branch_review_user_id??null,planning_intent:a.planning_intent??null,linked_deadlines:a.linked_deadlines??null})),
   task:{...task,result_required:task.result_required??true,bitrix_task_control:task.bitrix_task_control??null,
    bitrix_result_required:(task as Task&{bitrix_result_required?:boolean|null}).bitrix_result_required??null,
    result_requirement_override:task.result_requirement_override??null,completion_reviewer_id:task.completion_reviewer_id??null,
@@ -37,7 +37,11 @@ export async function recordTaskAction<T>(u:User,id:string,label:string,run:()=>
   const before=await actionState(db,id),result=await run(),after=await actionState(db,id);
   const known=new Set(before.events.map(e=>e.id)),added=after.events.filter(e=>!known.has(e.id));
   assert(added.every(e=>e.actor_id===u.id),409,'Параллельно произошло другое действие. Обновите задачу.');
-  if(added.length)await db.query('INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),id,accountUserId(u),label,JSON.stringify(before),JSON.stringify(after)]);
+  if(added.length){
+   const group=(await db.query("SELECT 1 FROM task_events WHERE id=ANY($1::uuid[]) AND kind='linked_deadlines_changed' LIMIT 1",[added.map(e=>e.id)])).rowCount;
+   if(group)await recordTaskBarrier(db,u,id,'Совместный перенос сроков');
+   else await db.query('INSERT INTO undo_actions(id,task_id,actor_id,label,before_state,after_state) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),id,accountUserId(u),label,JSON.stringify(before),JSON.stringify(after)]);
+  }
   return result;
  });
 }

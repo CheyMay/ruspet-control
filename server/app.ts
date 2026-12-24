@@ -802,7 +802,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   reviewers.parse(req.query.reviewer===undefined?[]:Array.isArray(req.query.reviewer)?req.query.reviewer:[req.query.reviewer]))));
  app.post('/api/tasks/:id/approvals',async(req,res)=>taskWrite(req,res,201,()=>service.requestApproval(req.actor,String(req.params.id),z.object({
   type:z.enum(['deadline','completion']),reason:z.string().trim().max(4000).default(''),plan:z.string().trim().max(4000).optional(),plannedDay:z.iso.date().optional(),
-  proposedDeadline:date.optional(),expectedVersion:z.number().int().positive(),additionalReviewerId:z.string().min(1).max(100).optional(),
+  proposedDeadline:date.optional(),moveLinked:z.boolean().optional(),expectedVersion:z.number().int().positive(),additionalReviewerId:z.string().min(1).max(100).optional(),
   additionalReviewerIds:reviewers.optional(),expectedRoute:z.array(z.string().min(1).max(100)).max(32).optional(),
  }).parse(req.body))));
  app.post('/api/approvals/history-refresh',async(req,res)=>res.json(await service.queueApprovalHistories(req.actor)));

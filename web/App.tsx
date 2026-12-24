@@ -1753,6 +1753,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,inTaskCard=false,
  const requestContext=<div className={`approval-context ${isDeadline?'single':''}`}>
   {(!inTaskCard||a.reason.trim()&&(isDeadline||a.reason.trim()!=='Результат передан на приёмку'))&&
    <div><span>Причина</span><p>{a.reason}</p></div>}
+  {a.type==='deadline'&&a.linked_deadlines&&<p>Совместный перенос · основной срок и сроки связанных подзадач ({a.linked_deadlines.tasks.length}) сдвинутся на тот же интервал.</p>}
   {result??(!isDeadline&&(!inTaskCard||a.plan.trim())&&<div><span>Результат работы</span><p>{a.plan}</p></div>)}
  </div>;
  const routeReasons=active?<ol className="task-record-history" aria-label="Маршрут согласования">{a.route.map((step,index)=>{
@@ -1883,7 +1884,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};
   const route=type==='deadline'&&preview?{expectedRoute:preview.route.map(step=>step.userId),additionalReviewerIds:reviewers}:{};
-  void submit({type,reason:fields.get('reason'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})});
+  void submit({type,reason:fields.get('reason'),moveLinked:fields.has('moveLinked'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})});
  }}>
   <div className="panel-heading"><h2>{type==='deadline'?'Запросить перенос срока':'Запросить закрытие'}</h2>
    {!inline&&<button type="button" className="icon-button" aria-label="Закрыть запрос" onClick={close} disabled={busy}><X size={20}/></button>}
@@ -1893,6 +1894,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
   {type==='deadline'&&<>
    {!inline&&<p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>}
    {plannedDay&&<p>Запрошенный день работы · {plannedDay.split('-').reverse().join('.')}</p>}
+   {task.parent_id&&task.deadline&&<label className="calendar-actions"><input type="checkbox" name="moveLinked"/>Сдвинуть также основной срок и сроки остальных подзадач</label>}
    <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||deadlineTime} required/></label></div>
    <section className="deadline-route-preview" aria-label="Маршрут согласования">
     <strong>Маршрут согласования</strong>

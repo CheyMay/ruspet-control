@@ -539,7 +539,38 @@ export async function previewCompletionApproval(user:User,id:string,selected:str
  });
 }
 
-async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number;additionalReviewerId?:string;additionalReviewerIds?:string[];expectedRoute?:string[]}) {
+type LinkedDeadlines={source:string;tasks:{id:string;version:number}[]};
+async function linkedDeadlineTasks(db:Db,task:Task){
+ assert(task.parent_id&&task.deadline,409,'Для совместного переноса у подзадачи должны быть основной крайний срок и родительская задача.');
+ const {rows}=await db.query<Task>(`SELECT * FROM ruspet_work_tasks WHERE id<>$1 AND
+  (id=$2 OR parent_id=$2 AND status IN ('active','review')) ORDER BY id FOR UPDATE`,[task.id,task.parent_id]);
+ assert(rows.some(row=>row.id===task.parent_id),409,'Основная задача недоступна.');
+ return rows;
+}
+async function shiftedDeadlines(db:Db,tasks:Task[],source:string,deadline:string,reason:string){
+ const shift=Date.parse(deadline)-Date.parse(source);
+ const pending=(await db.query('SELECT 1 FROM approvals WHERE task_id=ANY($1) AND state=\'pending\' AND canceled_at IS NULL LIMIT 1',[tasks.map(task=>task.id)])).rowCount;
+ assert(!pending,409,'У одной из связанных задач уже есть согласование.');
+ return tasks.map(task=>{
+  assert(task.status==='active'&&task.deadline&&!task.fixed_start,409,'Для совместного переноса связанные задачи должны быть в работе и иметь крайний срок без фиксации времени.');
+  const next=new Date(Date.parse(task.deadline)+shift);
+  assert(+next>Date.now(),409,'После сдвига один из связанных сроков окажется в прошлом.');
+  validateDeadlinePolicy(next.toISOString(),reason);
+  return {task,deadline:next.toISOString()};
+ });
+}
+async function applyLinkedDeadlines(db:Db,user:User,source:Task,updates:Awaited<ReturnType<typeof shiftedDeadlines>>,reason:string){
+ for(const {task,deadline} of updates){
+  const {rows:[after]}=await db.query<Task>('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[task.id,deadline]);
+  await adapters.tasks.applyApprovedChange(db,after,task.version);
+  await event(db,task.id,user.id,'deadline_changed','Срок сдвинут вместе с задачей #'+source.id,{before:task,after,reason,linkedTaskId:source.id});
+  await refreshTaskFindings(db,after,user);
+ }
+ for(const {task,deadline} of updates)await assertDelegationDeadline(db,task,deadline);
+ await assertDelegationDeadline(db,source,source.deadline);
+ await event(db,source.id,user.id,'linked_deadlines_changed','Сдвинуты сроки связанных задач',{taskIds:updates.map(item=>item.task.id)});
+}
+async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'completion';reason:string;plan?:string;proposedDeadline?:string;plannedDay?:string;expectedVersion:number;additionalReviewerId?:string;additionalReviewerIds?:string[];expectedRoute?:string[];moveLinked?:boolean}) {
  return transaction(async db=>{
   const task=await taskFor(db,id,user,true); assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   if(input.type==='completion'){
@@ -556,7 +587,10 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   assert(!reasonRequired||input.reason.trim().length>=min,400,`Причина запроса: минимум ${min} символов.`);
   if(input.type==='completion'&&taskRequiresResult(task))assert(plan.length>=min,400,`Результат: минимум ${min} символов.`);
   if(input.type==='deadline') { assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.'); validateDeadlinePolicy(input.proposedDeadline,input.reason,reasonRequired); assert(input.proposedDeadline&&new Date(input.proposedDeadline)>new Date(),400,'Новый срок должен быть в будущем.'); assert(new Date(input.proposedDeadline).getTime()!==new Date(task.deadline||0).getTime(),400,'Новый срок совпадает с текущим.'); }
-  if(input.type==='deadline')await assertDelegationDeadline(db,task,input.proposedDeadline!);
+  const linked=input.type==='deadline'&&input.moveLinked?await linkedDeadlineTasks(db,task):[];
+  assert(linked.every(item=>canSee(user,item)&&canRequest(user,item)),403,'Для совместного переноса нужен доступ к каждой связанной задаче.');
+  const linkedChanges=linked.length?await shiftedDeadlines(db,linked,task.deadline!,input.proposedDeadline!,input.reason):[];
+  if(input.type==='deadline'&&!linked.length)await assertDelegationDeadline(db,task,input.proposedDeadline!);
   const planningIntent=input.type==='deadline'&&input.plannedDay?
    await capturePlanningIntent(db,user,task,input.plannedDay,input.proposedDeadline!):null;
   const selected=input.additionalReviewerIds??(input.additionalReviewerId?[input.additionalReviewerId]:[]);
@@ -567,12 +601,14 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
   if(input.expectedRoute)assert(input.expectedRoute.length===route.length&&route.every((step,i)=>step.userId===input.expectedRoute![i]),
    409,'Маршрут согласования изменился. Проверьте согласующих и отправьте запрос заново.');
   if(deadlineRoute&&!route.length){
+   assert(linked.every(item=>isWorkingUser(user,item.creator_id)&&isWorkingUser(user,item.assignee_id)),409,'Для совместного переноса выберите согласующего.');
    await event(db,id,user.id,'approval_requested','Запрошен перенос срока',{
     oldDeadline:task.deadline,newDeadline:input.proposedDeadline,reason:input.reason,direct:true});
    const next=(await db.query<Task>('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.proposedDeadline])).rows[0];
    await adapters.tasks.applyApprovedChange(db,next,task.version);
    await event(db,id,user.id,'deadline_changed','Изменён крайний срок',{before:task,after:next,reason:input.reason});
    await applyPlanningIntent(db,next,planningIntent,user.id);
+   if(linkedChanges.length)await applyLinkedDeadlines(db,user,next,linkedChanges,input.reason);
    await refreshTaskFindings(db,next,user);
    return {id,applied:true};
   }
@@ -595,6 +631,8 @@ async function requestApprovalCore(user:User,id:string,input:{type:'deadline'|'c
    WHERE l.task_id=$1 AND s.snapshot ? 'deadline'`,[id])).rows[0]:undefined;
   await db.query("INSERT INTO approvals(id,task_id,requester_id,type,reason,plan,proposed_deadline,task_version,state,route,route_version,additional_reviewers) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10,$11)",[approvalId,id,user.id,input.type,input.reason,plan,input.proposedDeadline||null,after.version,JSON.stringify(route),cfg.version,additional]);
   if(planningIntent)await db.query('UPDATE approvals SET planning_intent=$2 WHERE id=$1',[approvalId,JSON.stringify(planningIntent)]);
+  if(linked.length)await db.query('UPDATE approvals SET linked_deadlines=$2 WHERE id=$1',[approvalId,
+   JSON.stringify({source:task.deadline,tasks:linked.map(({id,version})=>({id,version}))} satisfies {source:string|null;tasks:LinkedDeadlines['tasks']})]);
   await db.query("UPDATE outbox SET withdrawn_at=now() WHERE task_id=$1 AND read_at IS NULL AND withdrawn_at IS NULL AND (dedupe_key LIKE 'control:%' OR dedupe_key LIKE 'remind:%')",[id]);
   await event(db,id,user.id,'approval_requested',input.type==='deadline'?'Запрошен перенос срока':'Запрошено закрытие задачи',{approvalId,oldDeadline:task.deadline,newDeadline:input.proposedDeadline,
    ...(portalDeadline?{portalDeadlineAtRequest:portalDeadline.deadline}:{}),version:after.version,reason:input.reason,...(plan?{plan}:{}),route});
@@ -696,12 +734,20 @@ export async function decideCore(user:User,id:string,input:{decision:'approve'|'
    const approvedDeadline=a.type==='deadline'?(input.approvedDeadline??a.approved_deadline??a.proposed_deadline):null;
    const deadlineAlreadySet=!!approvedDeadline&&Date.parse(approvedDeadline)===Date.parse(task.deadline??'');
    if(a.type==='deadline'&&!deadlineAlreadySet)assert(approvedDeadline&&Date.parse(approvedDeadline)>Date.now(),409,'Предложенный срок уже прошёл. Выберите актуальный срок или отклоните запрос.');
-   if(a.type==='deadline'&&!deadlineAlreadySet)await assertDelegationDeadline(db,task,approvedDeadline);
+   const linked=a.type==='deadline'?a.linked_deadlines:null;
+   let linkedChanges:Awaited<ReturnType<typeof shiftedDeadlines>>=[];
+   if(linked&&approvedDeadline){
+    const tasks=await linkedDeadlineTasks(db,task);
+    assert(linked.source===task.deadline&&tasks.length===linked.tasks.length&&tasks.every((item,i)=>item.id===linked.tasks[i].id&&item.version===linked.tasks[i].version),
+     409,'Связанные задачи изменились. Нужен новый запрос на совместный перенос.');
+    linkedChanges=await shiftedDeadlines(db,tasks,linked.source,approvedDeadline,input.comment||a.reason);
+   }else if(a.type==='deadline'&&!deadlineAlreadySet)await assertDelegationDeadline(db,task,approvedDeadline);
    const deadlineChangedByApprover=!!approvedDeadline&&Date.parse(approvedDeadline)!==Date.parse(a.proposed_deadline??'');
    const next=deadlineAlreadySet?task:a.type==='deadline'?
     (await db.query('UPDATE tasks SET deadline=$2,transfer_count=transfer_count+1,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[task.id,approvedDeadline])).rows[0]:
     (await db.query("UPDATE tasks SET status=$2,completed_at=CASE WHEN $2='completed' THEN now() END,version=version+1,updated_at=now() WHERE id=$1 RETURNING *",[task.id,a.cancel_task?'canceled':'completed'])).rows[0];
    if(!deadlineAlreadySet)await adapters.tasks.applyApprovedChange(db,next,task.version);
+   if(linkedChanges.length)await applyLinkedDeadlines(db,user,next,linkedChanges,input.comment||a.reason);
    if(a.type==='completion')await db.query("UPDATE task_submissions SET state=$4,reviewer_id=$2,remark=$3,decided_at=now() WHERE task_id=$1 AND state='review' AND withdrawn_at IS NULL",[task.id,user.id,input.comment||null,a.cancel_task?'withdrawn':'accepted']);
    if(a.cancel_task){
     await db.query('UPDATE task_reminders SET enabled=false WHERE task_id=$1',[task.id]);
