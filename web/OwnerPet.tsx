@@ -289,7 +289,7 @@ export function OwnerPet({userId,progress,notices,overdue,mobile,obstructed,open
    <button ref={trigger} type="button" className="pet-corner-button" title={'ПЭТя · '+statusText} aria-label="ПЭТя и достижения"
     aria-expanded={open} aria-controls={open?panelId:undefined} onClick={()=>setOpen(!open)}>
      {mascot}
-     <span>{total?`${completed}/${total}`:'Мой план'}</span>
+     <span>{total?`${completed}/${total}`:'Пэтя'}</span>
    </button>
   </aside>;
 }
