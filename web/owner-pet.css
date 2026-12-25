@@ -215,22 +215,22 @@
 .pet-winter-hat {
   position: absolute;
   z-index: 2;
-  left: 20%;
-  top: 4%;
-  width: 52%;
-  height: 18%;
-  transform: rotate(-17deg);
-  transform-origin: 50% 90%;
+  left: 32%;
+  top: -2%;
+  width: 36%;
+  height: 14%;
+  transform: rotate(-12deg);
+  transform-origin: 50% 100%;
   background: #b93340;
-  border-radius: 75% 36% 12% 12%;
+  border-radius: 75% 45% 10% 10%;
   border-bottom: 3px solid #fff4ea;
 }
 
 .pet-winter-hat::after {
   content: "";
   position: absolute;
-  right: -4%;
-  top: -9%;
+  right: -3%;
+  top: -8%;
   width: 25%;
   aspect-ratio: 1;
   border-radius: 50%;
