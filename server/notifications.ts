@@ -6,7 +6,7 @@ import {notificationTopics,type NotificationPreferences} from '../shared/notific
 import {pool,transaction,type Db} from './db.js';
 import {event,visibleTasks} from './service.js';
 import {visiblePlanNotice} from './personal-calendar.js';
-import {hasPendingTaskAcceptance,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleWeekendAssignmentNotice,visibleOutboxTask} from './pending-task-work.js';
+import {hasPendingTaskAcceptance,visibleAssignmentNotice,visibleControlNotice,visibleDeadlineNotice,visibleWeekendAssignmentNotice} from './pending-task-work.js';
 import {assert,canSee} from './domain.js';
 import {resolveBranchApprovalLead} from './branch-approvals.js';
 import type {Notification,Task,User} from '../shared/types.js';
@@ -61,24 +61,32 @@ export async function personalNotifications(user:User,unread=false,db:Db=pool){
  return taskNotifications(user.id,tasks,db,{unread});
 }
 export async function taskNotifications(userId:string,tasks:string[],db:Db,{unread=false,includePersonal=true,now=new Date()}={}){
- return (await db.query<Notification>(`SELECT o.id,o.task_id,o.recipient_id,
+ return (await db.query<Notification>(`WITH candidates AS MATERIALIZED (
+  SELECT o.* FROM outbox o
+  WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL
+   AND (o.task_id IS NULL OR o.task_id IN (SELECT task_id FROM unnest($2::text[]) AS scope(task_id)))
+   AND (NOT $3 OR o.read_at IS NULL) AND ($4 OR o.personal_plan_alert_id IS NULL)
+   AND o.dedupe_key NOT LIKE 'weekend-digest:%'
+   AND (o.dedupe_key NOT LIKE 'calendar-reminder:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
+    OR o.dedupe_key LIKE 'calendar-reminder:%' AND o.created_at<=$5::timestamptz)
+ ), recent AS MATERIALIZED (
+  SELECT o.* FROM candidates o
+  WHERE ${visiblePlanNotice}
+   AND (${visibleAssignmentNotice} OR ${weekendNoticeSql('o.created_at')} AND o.task_assignment AND ${visibleWeekendAssignmentNotice})
+   AND ${visibleControlNotice} AND ${visibleDeadlineNotice}
+   AND (o.task_id IS NULL OR o.task_id NOT IN (SELECT e.id FROM ruspet_excluded_tasks e WHERE e.id IS NOT NULL))
+  ORDER BY o.created_at DESC,o.id DESC LIMIT 150
+ )
+ SELECT o.id,o.task_id,o.recipient_id,
    CASE WHEN t.local_number IS NOT NULL THEN replace(o.body,'#'||o.task_id,'#'||number.display)
     WHEN o.task_assignment THEN replace(o.body,'#'||o.task_id||' ·','#'||number.display||' ·') ELSE o.body END AS body,
    o.state,o.created_at,o.read_at,o.task_notice,o.management_notice,
    (o.task_assignment AND ${hasPendingTaskAcceptance}) AS task_assignment,o.dedupe_key LIKE 'staff-review:%' AS staff_review,
    o.dedupe_key LIKE 'enable-push:%' AS push_invitation, ${importantNotice} AS important,
    number.display AS task_number
-  FROM outbox o LEFT JOIN tasks t ON t.id=o.task_id LEFT JOIN bitrix_task_links l ON l.task_id=o.task_id
+  FROM recent o LEFT JOIN tasks t ON t.id=o.task_id LEFT JOIN bitrix_task_links l ON l.task_id=o.task_id
   CROSS JOIN LATERAL (SELECT coalesce(l.external_id::text,'R'||t.local_number,o.task_id) AS display) number
-  WHERE o.recipient_id=$1 AND o.withdrawn_at IS NULL AND ${visiblePlanNotice}
-   AND (${visibleAssignmentNotice} OR ${weekendNoticeSql('o.created_at')} AND o.task_assignment AND ${visibleWeekendAssignmentNotice})
-   AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
-   AND o.dedupe_key NOT LIKE 'weekend-digest:%'
-   AND (o.dedupe_key NOT LIKE 'calendar-reminder:%' AND ${releasedNoticeSql('o.created_at','$5::timestamptz')}
-    OR o.dedupe_key LIKE 'calendar-reminder:%' AND o.created_at<=$5::timestamptz)
-   AND (o.task_id IS NULL OR o.task_id=ANY($2)) AND (NOT $3 OR o.read_at IS NULL)
-   AND ($4 OR o.personal_plan_alert_id IS NULL)
-  ORDER BY o.created_at DESC,o.id DESC LIMIT 150`,[userId,tasks,unread,includePersonal,now.toISOString()])).rows;
+  ORDER BY o.created_at DESC,o.id DESC`,[userId,tasks,unread,includePersonal,now.toISOString()])).rows;
 }
 
 export async function readNotifications(user:User,ids:string[]){

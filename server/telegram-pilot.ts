@@ -17,7 +17,7 @@ import {groupNotifications} from '../shared/notifications.js';
 import {tickTaskReminders,pendingAlerts} from './reminders.js';
 import {refreshFixedTaskAlerts} from './fixed-task-time.js';
 import {claimTelegramTaskNotice,taskNoticeScreen} from './task-notices.js';
-import {visibleTasks} from './service.js';
+import {visibleTasksByIds} from './service.js';
 import {readFile} from 'node:fs/promises';
 import {mayManageStaffIdentity} from '../shared/workspace-access.js';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
@@ -195,16 +195,19 @@ export async function handlePilotUpdate(update:any){
  await reply(chat,response,started);
 }
 export async function pendingOutbox(user:User,enabledAt:string|null,pairedAt:string,limit:number|null=null,now=new Date(),approvalOnly=false){
- const included=(await visibleTasks(user)).map(t=>t.id);
- return (await pool.query<{id:string;task_id:string|null;created_at:string;body:string}>(`SELECT o.* FROM outbox o LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
+ const {rows}=await pool.query<{id:string;task_id:string|null;created_at:string;body:string}>(`SELECT o.id,o.task_id,o.created_at,o.body FROM outbox o LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
   WHERE o.withdrawn_at IS NULL AND o.read_at IS NULL AND NOT o.task_assignment AND o.task_notice IS NULL AND o.management_notice IS NULL AND o.dedupe_key NOT LIKE 'staff-review:%' AND o.personal_plan_alert_id IS NULL
    AND o.dedupe_key NOT LIKE 'enable-push:%' AND o.dedupe_key NOT LIKE 'weekend-digest:%' AND NOT (${weekendNoticeSql('o.created_at')})
-   AND o.recipient_id=$1 AND (o.task_id IS NULL OR o.task_id=ANY($4::text[])) AND ${visibleControlNotice}
+   AND o.recipient_id=$1 AND ${visibleControlNotice}
    AND (o.dedupe_key NOT LIKE 'approval:%' OR NOT EXISTS(SELECT 1 FROM approval_hierarchy h WHERE h.creator_first AND h.sales_head_id=o.recipient_id))
-   AND CASE WHEN ${approvalNoticeKind} THEN ${noticeDeliveryTopic('telegram')} ELSE NOT $7 AND ${topicOn('telegram','updates')} END
-   AND o.created_at BETWEEN greatest($2::timestamptz,$3::timestamptz,$6::timestamptz-interval '2 days') AND $6
+   AND CASE WHEN ${approvalNoticeKind} THEN ${noticeDeliveryTopic('telegram')} ELSE NOT $5 AND ${topicOn('telegram','updates')} END
+   AND o.created_at BETWEEN greatest($2::timestamptz,$3::timestamptz,$4::timestamptz-interval '2 days') AND $4
    AND NOT EXISTS(SELECT 1 FROM telegram_delivery d WHERE d.outbox_ids ? o.id::text)
-  ORDER BY o.created_at LIMIT $5`,[user.id,enabledAt,pairedAt,included,limit,now.toISOString(),approvalOnly])).rows;
+  ORDER BY o.created_at,o.id`,[user.id,enabledAt,pairedAt,now.toISOString(),approvalOnly]);
+ const ids=[...new Set(rows.flatMap(row=>row.task_id?[row.task_id]:[]))];
+ const allowed=new Set((await visibleTasksByIds(user,ids)).map(task=>task.id));
+ const visible=rows.filter(row=>!row.task_id||allowed.has(row.task_id));
+ return limit===null?visible:visible.slice(0,limit);
 }
 export async function deliver(now=new Date()){
  const cfg=(await pool.query('SELECT * FROM telegram_settings WHERE id=1')).rows[0];if(!cfg.enabled)return;
@@ -458,7 +461,7 @@ async function deliverStaffReview(user:User,chatId:string,pairedAt:string,now:Da
    error instanceof TelegramRejected?error.message:'Нет подтверждения Telegram. Заявка доступна в панели.']);
  }
 }
-export function startPilot(){if(process.env.TELEGRAM_WORKER_DISABLED==='true')return ()=>{};let stopped=false,lastCleanup=0;const run=async()=>{while(!stopped){let lock;try{
+export function startPilot(){if(process.env.TELEGRAM_WORKER_DISABLED==='true')return ()=>{};let stopped=false,lastCleanup=0,nextDelivery=0;const run=async()=>{while(!stopped){let lock;try{
   if(Date.now()-lastCleanup>3600000){await pool.query('DELETE FROM bot_buttons WHERE expires_at<now()');await pool.query('DELETE FROM bot_sessions WHERE expires_at<now()');await pool.query("DELETE FROM bot_inputs WHERE created_at<now()-interval '7 days'");await pool.query("DELETE FROM telegram_response_times WHERE created_at<now()-interval '7 days'");lastCleanup=Date.now()}
   const cfg=(await pool.query('SELECT enabled FROM telegram_settings WHERE id=1')).rows[0];if(!cfg.enabled){await sleep(3000);continue}
   lock=await pool.connect();if(!(await lock.query('SELECT pg_try_advisory_lock(431009) ok')).rows[0].ok){lock.release();lock=undefined;await sleep(3000);continue}
@@ -470,7 +473,8 @@ export function startPilot(){if(process.env.TELEGRAM_WORKER_DISABLED==='true')re
    const message=await call('sendMessage',{chat_id:chat,text,reply_markup:{force_reply:true,input_field_placeholder:'7:30'}});
    return message.message_id;
   });
-  const delivery=deliver().then(()=>({ok:true as const}),error=>({ok:false as const,error}));
+  const delivery=Date.now()>=nextDelivery?deliver().then(()=>({ok:true as const}),error=>({ok:false as const,error})):null;
+  if(delivery)nextDelivery=Date.now()+20_000;
   try{
   const offset=Number((await pool.query('SELECT next_update FROM telegram_cursor WHERE id=1')).rows[0].next_update);
   const updates=await call('getUpdates',{offset,timeout:20,limit:10,allowed_updates:['message','callback_query']});
@@ -490,7 +494,7 @@ export function startPilot(){if(process.env.TELEGRAM_WORKER_DISABLED==='true')re
    }
    await pool.query('UPDATE telegram_cursor SET next_update=$1 WHERE id=1',[update.update_id+1]);
   }
-  }finally{const result=await delivery;if(!result.ok)throw result.error;}
+  }finally{const result=await delivery;if(result&&!result.ok)throw result.error;}
  }catch(e){transportChecked=false;if(!stopped){if(e instanceof TelegramRejected)console.error(e.message);try{await pool.query("INSERT INTO telegram_runtime(id,heartbeat_at,error) VALUES(1,now(),$1) ON CONFLICT(id) DO UPDATE SET heartbeat_at=now(),error=excluded.error",[e instanceof AppError?e.message:'Telegram недоступен. Повтор через 10 секунд.'])}catch{}await sleep(10000)}}finally{
   if(lock){
    let discard=false;

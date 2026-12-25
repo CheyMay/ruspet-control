@@ -109,23 +109,27 @@ export async function config(db:Db=pool):Promise<{version:number;config:Rules}> 
 export async function visibleTasksForCompany(user:User,id:string):Promise<Task[]>{
  return (await companyTaskRows(id)).filter(task=>canSee(user,task));
 }
-async function scopedTasks(user:User,db:Db,analytics?:AnalyticsScope):Promise<Task[]> {
+async function scopedTasks(user:User,db:Db,analytics?:AnalyticsScope,ids?:string[]):Promise<Task[]> {
  return (await db.query<Task>(`SELECT t.*, ${linkedTaskNumber}, ${hasPendingTaskAcceptance} AS assignment_pending,
   (EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2) OR ${invitedCreatorSql}) AS approval_observed,
   ${taskApprovalAccessSql('t','$2')} AS approval_access
-  FROM ruspet_work_tasks t WHERE $1 OR assignee_id=$2 OR creator_id=$2
+  FROM ruspet_work_tasks t WHERE ($6::text[] IS NULL OR t.id=ANY($6)) AND ($1 OR assignee_id=$2 OR creator_id=$2
   OR ($3 AND (branch_id=$4 OR starts_with(branch_id,$4 || ' / '))) OR assignee_id=ANY($5::text[])
   OR EXISTS(SELECT 1 FROM task_approval_observers o WHERE o.task_id=t.id AND o.user_id=$2)
   OR ${invitedCreatorSql}
-  OR ${taskApprovalAccessSql('t','$2')}
+  OR ${taskApprovalAccessSql('t','$2')})
   ORDER BY deadline ASC NULLS LAST,id`,[globalAccess(user)||user.role==='branch_manager'&&!!user.company_branch_access,user.id,
-   user.role==='branch_manager'&&!!user.branch_id&&user.branch_id!==unassignedBranch,user.branch_id,[...(analytics?.salesIds??[])]])).rows;
+   user.role==='branch_manager'&&!!user.branch_id&&user.branch_id!==unassignedBranch,user.branch_id,[...(analytics?.salesIds??[])],ids??null])).rows;
 }
 function filterVisible(rows:Task[],user:User,analytics?:AnalyticsScope):Task[]{
  return rows.flatMap(t=>canSee(user,t)?[t]:t.approval_access||t.approval_observed||analytics?.teamFor(t)?[{...t,workspace_read_only:true}]:[]);
 }
 export async function visibleTasks(user:User,db:Db=pool,analytics?:AnalyticsScope){
  return filterVisible(await scopedTasks(user,db,analytics),user,analytics);
+}
+export async function visibleTasksByIds(user:User,ids:string[],db:Db=pool){
+ if(!ids.length)return [];
+ return filterVisible(await scopedTasks(user,db,undefined,ids),user);
 }
 export async function workspaceTasks(user:User,db:Db=pool){
  const {tasks,salesTeams}=await loadWorkspaceTasks(user,db);

@@ -5,7 +5,9 @@ import pg from 'pg';
 pg.types.setTypeParser(1184, value => new Date(value).toISOString());
 pg.types.setTypeParser(1082, value => value);
 export const connectionString = process.env.DATABASE_URL || (existsSync('.local/connection.json') ? JSON.parse(readFileSync('.local/connection.json','utf8')).url : 'postgresql://localhost:5432/ruspet');
-export const pool = new pg.Pool({ connectionString, max: 4, connectionTimeoutMillis: 5000 });
+// Compiling workspace and notification queries can cost much more than running them.
+export const pool = new pg.Pool({connectionString,max:4,connectionTimeoutMillis:5000,
+ options:[process.env.PGOPTIONS,'-c jit=off'].filter(Boolean).join(' ')});
 pool.on('error',()=>console.error('Idle PostgreSQL connection lost'));
 export type Db = Pick<pg.PoolClient, 'query'>;
 const scope=new AsyncLocalStorage<Db>();

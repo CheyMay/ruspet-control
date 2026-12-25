@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {pool,transaction,reportTransaction,type Db} from './db.js';
 import {assert,canSee,canManageTaskReminders} from './domain.js';
-import {event,visibleTasks} from './service.js';
+import {event,visibleTasks,visibleTasksByIds} from './service.js';
 import {validPlanAlert} from './personal-calendar.js';
 import {controlsTask,staffWorkIds} from './staff-rollout.js';
 import {hasPendingTaskApproval,pendingTaskWorkIds} from './pending-task-work.js';
@@ -123,7 +123,11 @@ export async function tickTaskReminders(now=new Date()){
 }
 
 export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,allDelivery=true){
- const allowed=(await visibleTasks(u)).filter(t=>(t.status==='active'||t.status==='review')).map(t=>t.id);
+ const due=now.toISOString();
+ const {rows}=await pool.query<{task_id:string}>(`SELECT DISTINCT task_id FROM task_alerts
+  WHERE recipient_id=$1 AND task_id IS NOT NULL AND acknowledged_at IS NULL AND canceled_at IS NULL
+   AND due_at<=$2 AND expires_at>$2 AND NOT (${weekendNoticeSql('due_at')})`,[u.id,due]);
+ const allowed=(await visibleTasksByIds(u,rows.map(row=>row.task_id))).filter(t=>t.status==='active'||t.status==='review').map(t=>t.id);
  return (await pool.query(`SELECT a.* FROM task_alerts a CROSS JOIN (SELECT staff_work_ids() ids) scope
   WHERE recipient_id=$1 AND acknowledged_at IS NULL
   AND (a.kind NOT IN ('morning','noon') OR scope.ids IS NULL OR a.recipient_id=ANY(scope.ids))
@@ -144,5 +148,5 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
   AND (SELECT count(*) FROM task_alert_deliveries d WHERE d.alert_id=a.id) < CASE WHEN a.kind='task' AND a.personal_plan_epoch IS NULL AND a.dedupe_key NOT LIKE 'fixed-task:%' THEN 2 ELSE 1 END
   AND NOT EXISTS(SELECT 1 FROM task_alert_deliveries d WHERE d.alert_id=a.id
    AND (d.state IN ('sending','uncertain') OR d.created_at>$2::timestamptz-interval '30 minutes'))
-  ORDER BY due_at LIMIT $5`,[u.id,now.toISOString(),allowed,reportScopes(u),limit,allDelivery])).rows;
+  ORDER BY due_at LIMIT $5`,[u.id,due,allowed,reportScopes(u),limit,allDelivery])).rows;
 }
