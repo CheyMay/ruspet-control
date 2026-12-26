@@ -235,7 +235,7 @@ async function draftSummary(d:Dialog,db:Db){
   if(!value)continue;
   if(f.key==='deadline')result.push((d.payload.kind==='approve_with_deadline'?'Итоговый крайний срок: ':'Дата: ')+(value==='none'?'Без срока':date(value)+' МСК'));
   else if(f.key==='reviewOn')result.push('Повторная проверка · '+dayText(value));
-  else if(f.key==='plannedDay')result.push('День работы · '+dayText(value)+' МСК');
+  else if(f.key==='plannedDay')result.push('Планируемый день работы · '+dayText(value)+' МСК');
   else if(f.key==='comment'&&d.payload.kind==='approve_with_deadline')result.push('Комментарий\n'+value);
   else result.push(f.label+'\n'+(f.key==='price'&&value==='none'?'Без цены':value));
  }
@@ -653,7 +653,7 @@ async function handleBotText(db:Db,u:User,ch:string,text:string,inputId:string):
    if(task.deadline&&!task.fixed_start&&canRequest(u,task)&&day>=businessDay(now)&&
     (day>businessDay(task.deadline)||Date.parse(task.deadline)<=+now)){
     const pending=approvals.some(approval=>approval.type==='deadline'&&activeTaskApproval(task,approval));
-    const message='День работы '+dayText(day)+' требует переноса крайнего срока. ';
+    const message='Планируемый день работы '+dayText(day)+' требует переноса крайнего срока. ';
     const next=pending?button('Открыть согласование','task_approval',{id:task.id,list:d.payload.list}):
      button('Запросить перенос крайнего срока','form',{kind:'deadline',id:task.id,list:d.payload.list,version:task.version,values:{plannedDay:day,dueDay:day}});
     const response=await screen(u,ch,message+(pending?'Перенос уже согласуют. Можно ввести другую дату или открыть запрос.':'Можно ввести другую дату или запросить перенос.'),[

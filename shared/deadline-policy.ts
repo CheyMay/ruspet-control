@@ -16,3 +16,11 @@ export function deadlinePolicy(deadline:string|null|undefined,now=new Date()):'n
  if(time>afterMonths(now,6))return 'excessive';
  return time>afterMonths(now,3)?'explanation':'normal';
 }
+
+export function delegatedDeadlineLimit(base:string){
+ return new Date(afterMonths(new Date(base),1)).toISOString();
+}
+
+export function needsDelegationDeadlineReason(base:string,deadline:string){
+ return Date.parse(deadline)-Date.parse(base)>5*86_400_000;
+}

@@ -5,6 +5,8 @@ import {TeamPlanFact} from './DailyPlanFact.js';
 import type {TaskChecklistItem} from '../shared/types.js';
 import {assignmentPlanLabel,planningQueueLabels,type PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
+import {TaskColumnHeader} from './TaskColumnHeader.js';
+import {TaskFilterPresets} from './TaskFilterPresets.js';
 import {quickReviewItems,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {AdditionalReviewerPicker,FixedTaskTime,ReviewerReplacement,TaskLifecycle,TaskReviewers,lifecycleActions,lifecycleLabels,type LifecycleAction} from './TaskExecutionSettings.js';
@@ -132,7 +134,7 @@ const date=(v:string|null,full=false)=>v?new Date(v).toLocaleString('ru-RU',{tim
 const day=(v:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(v));
 const initials=(name:string)=>name.split(' ').slice(0,2).map(s=>s[0]).join('');
 const taskColumnLabels={people:'Исполнитель и постановщик',price:'Цена',deadline:'Крайний срок',state:'Состояние',
- transfers:'Переносы',plan:'День работы',client:'Клиент',acceptance:'Приёмка задачи',result:'Результат',latestResult:'Последний результат',reviewers:'Доп. согласующие'} as const;
+ transfers:'Переносы',plan:'Планируемый день работы',client:'Клиент',acceptance:'Приёмка задачи',result:'Результат',latestResult:'Последний результат',reviewers:'Доп. согласующие'} as const;
 type TaskColumn=keyof typeof taskColumnLabels;
 const taskColumns=Object.keys(taskColumnLabels) as TaskColumn[];
 const initialTaskColumns='people,client,price,deadline,state,transfers,latestResult';
@@ -182,6 +184,7 @@ export function App(){
  const [showBoardFilters,setShowBoardFilters]=useState(false);
  const [tour,setTour]=useState<{steps:TourStep[];index:number;taskId?:string}|null>(null);
  const [noticeTab,setNoticeTab]=useState('feed');
+ const [overviewReminders,setOverviewReminders]=useState(false);
  const [showTaskMetrics,setShowTaskMetrics]=useState(false);
  const [workEntry,setWorkEntry]=useState<{bucket:'all'|WorkBucket;visit:number}>({bucket:'all',visit:0});
  const [taskView,setTaskView]=useState<TaskView>(defaultTaskView),[reportView,setReportView]=useState<ReportView|null>(null);
@@ -661,14 +664,14 @@ export function App(){
   </div>}
   {bulkReviewSummary.length>0&&<ul aria-live="polite">{bulkReviewSummary.map((line,index)=><li key={index}>{line}</li>)}</ul>}
   <div className="table-scroll"><table className="task-list-table">
-   <thead><tr>{(['title',...displayedColumns] as SortColumn[]).map(id=><th key={id} scope="col"
-    style={taskWidths[id]?{width:taskWidths[id],minWidth:taskWidths[id]}:undefined}
-    aria-sort={headerSort?.column===id?(headerSort.direction==='asc'?'ascending':'descending'):undefined}>
+   <thead><tr>{(['title',...displayedColumns] as SortColumn[]).map(id=><TaskColumnHeader key={id}
+    label={sortColumnLabels[id]} width={taskWidths[id]} save={width=>setTaskWidths(JSON.stringify({...taskWidths,[id]:width}))}
+    sort={headerSort?.column===id?(headerSort.direction==='asc'?'ascending':'descending'):undefined}>
     <button type="button" className="task-column-sort" onClick={()=>{
      setSort('column:'+id+':'+(headerSort?.column===id&&headerSort.direction==='asc'?'desc':'asc'));
      setTablePage(0);
     }}>{sortColumnLabels[id]}{headerSort?.column===id&&<span aria-hidden="true">{headerSort.direction==='asc'?'↑':'↓'}</span>}</button>
-   </th>)}<th aria-label="Действия"/></tr></thead>
+   </TaskColumnHeader>)}<th aria-label="Действия"/></tr></thead>
    <tbody>{grouped.slice(tablePage*50,tablePage*50+50).map(({task:t,group,depth},rowIndex)=>{
     const approval=data!.approvals.find(a=>activeTaskApproval(t,a));
     const next=taskNextAction(t,approval,data!.approvalScope);
@@ -938,7 +941,7 @@ export function App(){
   else if(cardCanSubmit)cardAction={label:latestSubmission?.state==='returned'||resultFromApproval?.state==='returned'?'Сдать доработку':'Передать на приёмку',run:()=>beginCompletion(detail.task,'submit')};
  }
  const cardPlanAction=cardHasPlan&&!cardBlockedByAcceptance&&!cardApproval&&!detail?.task.fixed_start&&detail?{
-  label:detail.personalPlan?.plannedDay?'Перенести день работы':'Запланировать',
+  label:detail.personalPlan?.plannedDay?'Перенести планируемый день работы':'Запланировать',
   run:()=>{setError('');setPlanDialog(detail.task.id);}
  }:undefined;
  const cardDeadlineAction=cardCanMove?{
@@ -1001,7 +1004,7 @@ export function App(){
   </div>}
   {showingQuickReview&&!quickPlanning&&<p role="status">Загружаем очереди разбора…</p>}
   {showingQuickReview&&quickPlanning?.user===data.user.id&&<QuickTaskReview until={data.quickReviewUntil} key={'quick-review:'+data.user.id+':'+(reviewBucket??'all')} dedicated={!!reviewBucket} storageKey={'work:'+data.user.id} items={reviewItems} refreshKey={data.serverTime} busy={busy}
-   bulk={{actor:data.user,approvals:data.approvals,planning:true,refresh:()=>void refresh().catch(()=>{})}}
+   bulk={{actor:data.user,approvals:data.approvals,refresh:()=>void refresh().catch(()=>{})}}
    render={renderQuickReview} clearError={()=>setError('')} close={closeQuickReview}/>}
   {page==='actions'&&data.user.root_access&&!showingQuickReview&&<ActionWorkspace key={data.user.id+':'+workEntry.visit} data={data} initial={workEntry.bucket} queue={myWork} open={openTask}
    complete={viewingEmployee?undefined:task=>beginCompletion(task)} deadline={viewingEmployee?undefined:task=>{setError('');setBoardMove({id:task.id});}}
@@ -1015,6 +1018,11 @@ export function App(){
    openPage={area=>area==='overdue'?(data.user.root_access?go('actions',undefined,undefined,'overdue'):go('tasks','overdue','mine')):
     area==='plan'?go('calendar',undefined,undefined,'all',true,{plan:'today'}):go(area)}/>}
   {page==='overview'&&!viewingEmployee&&!showingQuickReview&&<ImportantNotices items={data.notifications} open={openTask}/>}
+  {page==='overview'&&!viewingEmployee&&!showingQuickReview&&<details className="panel report-more" open={overviewReminders}
+   onToggle={event=>setOverviewReminders(event.currentTarget.open)}>
+   <summary>Мои напоминания</summary>
+   {overviewReminders&&<ReminderInbox compact userId={data.user.id} open={openTask} onChange={refresh}/>}
+  </details>}
   {['overview','calendar','actions'].includes(page)&&!viewingEmployee&&!showingQuickReview&&<PlanningQueue key={data.user.id+':'+page}
    refreshKey={data.serverTime} compact={page==='overview'} initial={planBucket} review={showQuickReview}
    open={id=>void openTask(id)} changed={()=>void refresh()} deadline={(id,plannedDay)=>{
@@ -1077,6 +1085,15 @@ export function App(){
    <TaskGroupPicker value="" creationOnly onChange={async()=>{await refreshGroups();}}/>
    {data.user.role==='admin'&&<TaskGroupPicker value="" company creationOnly onChange={async()=>{await refreshGroups();}}/>}
   </div></details>}{!onlyCreatorTasks&&<TaskViewSwitch board={showKanban} change={setTaskPresentation}/>}
+  {!onlyCreatorTasks&&!linkedIds&&!viewingEmployee&&<TaskFilterPresets userId={accountUserId(data.user)}
+   current={{view:currentScope,filter,search,owner,creator,client,branch,price:priceFilter,statuses:taskStatuses,group:groupFilter,
+    from:fromDate,to:toDate,sort}}
+   apply={preset=>{
+    go('tasks',preset.filter,preset.view);
+    setSearch(preset.search);setOwner(preset.owner);setCreator(preset.creator);setClient(preset.client);setBranch(preset.branch);
+    setPriceFilter(preset.price);setTaskStatuses(preset.statuses);setGroupFilter(preset.group);setFromDate(preset.from);
+    setToDate(preset.to);setSort(preset.sort);
+   }}/>}
   {!onlyCreatorTasks&&!showKanban&&<label className="task-grouping">
    <span className="visually-hidden">Группировка списка задач</span>
    <select value={grouping} onChange={event=>{setTaskGrouping(event.target.value);setTablePage(0);setBulkReviewIds([]);}}>
@@ -1260,7 +1277,7 @@ export function App(){
       <dl className="task-card-summary task-card-dates">
        <div><dt>Крайний срок</dt><dd className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</dd></div>
        {detail.task.fixed_start?<div><dt>Фиксированное время</dt><dd>{date(detail.task.fixed_start,true)}{detail.task.fixed_end&&' — '+date(detail.task.fixed_end,true)} МСК</dd></div>:
-        <div><dt>День работы</dt><dd>{detail.workDay?.split('-').reverse().join('.')??'Не выбран'}</dd></div>}
+        <div><dt>Планируемый день работы</dt><dd>{detail.workDay?.split('-').reverse().join('.')??'Не выбран'}</dd></div>}
        <div><dt>Цена</dt><dd>{formatPrice(detail.task)}</dd></div>
        <div><dt>Клиент</dt><dd>{taskClients(detail.task).map(({id,name},index)=>
         <span key={id}>{index>0&&', '}{!id.startsWith('name:')&&!cardReadOnly&&canUseOkb(data.user)?
@@ -1611,7 +1628,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
     <div><dt>Крайний срок</dt><dd>{date(task.deadline,true)}</dd></div>
     <div><dt>Цена задачи</dt><dd>{formatPrice(task)}</dd></div>
     {task.fixed_start&&<div><dt>Фиксированное время</dt><dd>{date(task.fixed_start,true)}{task.fixed_end&&' — '+date(task.fixed_end,true)}</dd></div>}
-    {personalPlan?.plannedDay&&!task.fixed_start&&<div><dt>День работы</dt><dd>{personalPlan.plannedDay.split('-').reverse().join('.')}</dd></div>}
+    {personalPlan?.plannedDay&&!task.fixed_start&&<div><dt>Планируемый день работы</dt><dd>{personalPlan.plannedDay.split('-').reverse().join('.')}</dd></div>}
     {!!clientNames?.length&&<div><dt>Клиент</dt><dd>{clientNames.join(', ')}</dd></div>}
     <div><dt>Результат</dt><dd>{taskRequiresResult(task)?'Обязателен':'По желанию'}</dd></div>
     <div><dt>Приёмка задачи</dt><dd>{requiresTaskReview(task)?'Требуется':'Не требуется'}</dd></div>
@@ -1639,7 +1656,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
       {planning&&pendingApproval&&<p className="calendar-warning" role="status">
        {pendingApproval.type==='deadline'?'Запрос на перенос уже на согласовании.':'Закрытие задачи уже на согласовании.'}
        {pendingApproval.type==='deadline'&&pendingApproval.proposed_deadline&&<> Предложенный срок — {date(pendingApproval.proposed_deadline,true)} МСК.</>}
-       {deadlineExpired&&' Выбрать день работы можно после решения.'}
+       {deadlineExpired&&' Выбрать планируемый день работы можно после решения.'}
       </p>}
       {(mayAccept||mayPlan)&&personalPlan&&<div hidden={!!transfer}>
        <PersonalTaskPlan immediate={!!mayPlan&&!plannedToday} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
@@ -1895,7 +1912,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
   {error&&<div className="alert error" role="alert">{error}</div>}
   {type==='deadline'&&<>
    {!inline&&<p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>}
-   {plannedDay&&<p>Запрошенный день работы · {plannedDay.split('-').reverse().join('.')}</p>}
+   {plannedDay&&<p>Запрошенный планируемый день работы · {plannedDay.split('-').reverse().join('.')}</p>}
    {task.parent_id&&task.deadline&&<label className="calendar-actions"><input type="checkbox" name="moveLinked"/>Сдвинуть также основной срок и сроки остальных подзадач</label>}
    <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||deadlineTime} required/></label></div>
    <section className="deadline-route-preview" aria-label="Маршрут согласования">

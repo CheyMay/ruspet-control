@@ -47,7 +47,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
    setSelected(previous=>previous.filter(id=>!done.has(id)));
    setMessage(['Сохранено '+done.size+' из '+chosen.length+'.',...errors].join(' '));
    if(done.size)changed();
-  }catch(e){setMessage(e instanceof Error?e.message:'День работы не сохранён.');}
+  }catch(e){setMessage(e instanceof Error?e.message:'Планируемый день работы не сохранён.');}
   finally{setBusy(false);}
  }
  if(compact&&!Object.values(queue).some(tasks=>tasks.length)&&!message)return null;
@@ -76,7 +76,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
    <div><TaskId number={taskNumber(task)}/> · {link(task)}{task.plan.reviewOn&&task.plan.reviewOn<=today&&<strong className="red-text"> · Пора запланировать</strong>}</div>
   </li>)}</ul>}
   {multi&&rows.length>0&&<form className="calendar-actions" onSubmit={event=>{event.preventDefault();void save();}}>
-   <label>День работы<input type="date" min={today} value={day} onChange={event=>{setDay(event.target.value);setBlocked([]);}} required/></label>
+   <label>Планируемый день работы<input type="date" min={today} value={day} onChange={event=>{setDay(event.target.value);setBlocked([]);}} required/></label>
    <button type="submit" className="button primary" disabled={busy||!chosen.length}>
     {busy?'Сохраняем…':bucket==='unplanned'?'Запланировать':'Перепланировать'}</button>
   </form>}

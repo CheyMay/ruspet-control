@@ -98,6 +98,28 @@ test('a delegated task inherits its business fields and links with fresh executi
  assert.equal((await row(withoutPrice.id)).price,null);
 });
 
+test('the delegated assignee can choose a bounded deadline and extend the source with a notice',async()=>{
+ const inDays=(days:number)=>new Date(Date.now()+days*86400000).toISOString();
+ const original=(await workflow.createTask(director,{...input(lead.id),deadline:inDays(3)})).id;
+ const before=await row(original);
+ const child=await workflow.delegateTask(lead,original,{assigneeId:anna.id,chooseDeadline:true,expectedVersion:before.version});
+ const calendar=await import('../server/personal-calendar.js');
+ const plan=(await calendar.taskPersonalPlan(anna,await row(child.id)))!;
+ assert.equal(plan.needsAcceptance,true);
+ assert.equal(plan.delegatedDeadlineBase,before.deadline);
+ const chosen=inDays(11);
+ const choice={epoch:plan.epoch,revision:plan.revision,accept:true,plannedDay:businessDay(inDays(1)),delegatedDeadline:chosen};
+ await assert.rejects(calendar.saveTaskPlan(anna,child.id,choice),/Укажите причину/);
+ await assert.rejects(calendar.saveTaskPlan(anna,child.id,{...choice,delegatedDeadline:inDays(36),delegatedDeadlineReason:'Причина'}),/не больше чем на месяц/);
+ assert.equal((await row(original)).deadline,before.deadline);
+ const saved=await calendar.saveTaskPlan(anna,child.id,{...choice,delegatedDeadlineReason:'Клиент подтвердил дату'});
+ assert.equal(saved.needsAcceptance,false);
+ assert.equal((await row(original)).deadline,chosen);
+ assert.equal((await row(child.id)).deadline,chosen);
+ const {rowCount}=await db.pool.query("SELECT 1 FROM outbox WHERE task_id=$1 AND recipient_id=$2 AND body LIKE '%Клиент подтвердил дату%'",[original,director.id]);
+ assert.equal(rowCount,1);
+});
+
 test('imports and current client work supply a manager and allow explicit client selection',async()=>{
  const imported=await okb.saveCompany(director,{name:'Импорт Тест-ОКБ',taxId:null,status:'active',contact:'',notes:''});
  await okb.okbPool().query("UPDATE companies SET xlsx_source=$2 WHERE id=$1",[imported.id,JSON.stringify({manager:anna.name.split(' ').reverse().join(' ').toUpperCase()})]);

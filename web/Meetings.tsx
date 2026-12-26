@@ -1,4 +1,5 @@
-import {EmployeeFilter} from './SearchFilter.js';
+import {EmployeeFilter,matchesFilter} from './SearchFilter.js';
+import {businessDay} from '../shared/queues.js';
 import type {Task,User} from '../shared/types.js';
 import {Minus,Pause,Play} from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
@@ -391,6 +392,7 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
  const [index,setIndex]=useState<MeetingsIndex|null>(null);
  const [error,setError]=useState('');
  const [expanded,setExpanded]=useState(false);
+ const [query,setQuery]=useState(''),[day,setDay]=useState(''),[type,setType]=useState('all');
  const taskId=task?.id;
  useEffect(()=>{
   if(taskId&&!expanded)return;
@@ -400,6 +402,8 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
    .catch(error=>{if(live)setError(error.message);});
   return()=>{live=false;};
  },[taskId,refresh,expanded]);
+ const shown=index?.items.filter(meeting=>matchesFilter(meeting.title,query)&&
+  (!day||businessDay(meeting.created_at)===day)&&(type==='all'||(type==='summary')===meeting.has_summary))??[];
  const body=<>
   <div className="panel-heading"><h2>{task?'Совещания по задаче':'Записи совещаний'}</h2>
    {index?.enabled&&<button type="button" className="button secondary" onClick={()=>open({task})}><Mic size={16}/> Начать совещание</button>}
@@ -407,7 +411,16 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
   {error&&<p role="alert" className="alert error">{error}</p>}
   {!error&&!index&&<p role="status">Загружаем совещания…</p>}
   {index&&!index.items.length&&<p className="muted">Записей пока нет.</p>}
-  {!!index?.items.length&&<ul className="meeting-list">{index.items.map(meeting=><li key={meeting.id}>
+  {!!index?.items.length&&!task&&<div className="filters">
+   <label>Совещание<input type="search" value={query} placeholder="Поиск по названию" onChange={event=>setQuery(event.target.value)}/></label>
+   <label>Дата · МСК<input type="date" value={day} onChange={event=>setDay(event.target.value)}/></label>
+   <label>Тезисы<select value={type} onChange={event=>setType(event.target.value)}>
+    <option value="all">Все записи</option><option value="summary">Есть тезисы</option><option value="no-summary">Без тезисов</option>
+   </select></label>
+   {(query||day||type!=='all')&&<button type="button" className="text-button" onClick={()=>{setQuery('');setDay('');setType('all');}}>Сбросить</button>}
+  </div>}
+  {!!index?.items.length&&!shown.length&&<p className="muted">Подходящих совещаний нет.</p>}
+  {!!shown.length&&<ul className="meeting-list">{shown.map(meeting=><li key={meeting.id}>
    <button type="button" className="text-button" onClick={()=>open({meetingId:meeting.id})}>{meeting.title}</button>
    <small>{date.format(new Date(meeting.created_at))}{meeting.has_summary?' · Есть тезисы':''}</small>
   </li>)}</ul>}

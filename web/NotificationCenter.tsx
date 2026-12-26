@@ -134,7 +134,8 @@ export function NotificationSettings({userId}:{userId:string}){
  }
  return <section className="panel automation-settings"><h2>Мои уведомления</h2>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  <p className="muted">Выберите события для Telegram и push. Уведомления за субботу и воскресенье приходят одной сводкой в понедельник с 09:00 МСК.</p>
+  <p>Новые задачи, запросы на согласование, приёмка и фиксированное время остаются видны в РУСПЭТ.</p>
+  <p className="muted">Доставку в Telegram и push можно настроить отдельно. Уведомления за выходные приходят сводкой в понедельник с 09:00 МСК.</p>
   {preferences&&<div className="notification-channels">
    {([{label:'Telegram',master:'telegramDigest',topics:'telegramTopics'},{label:'Push на устройствах',master:'pushEnabled',topics:'pushTopics'}] as const).map(channel=><fieldset key={channel.master}>
     <legend>{channel.label}</legend>

@@ -8,5 +8,6 @@ export type DelegationClient={id:string;name:string};
 export const responsibilityLabels={okb:'ОКБ',bitrix:'Битрикс24',excel:'Выгрузка ОКБ',tasks:'Текущие задачи клиента'} as const;
 export type DelegationPart={
  assigneeId?:string;title?:string;instruction?:string;deadline?:string|null;deadlineReason?:string;proposedDay?:string;checklistItemId?:string;
+ chooseDeadline?:boolean;
 };
 export type DelegationInput={expectedVersion:number;companyId?:string;responsibilityToken?:string;parts:DelegationPart[]};

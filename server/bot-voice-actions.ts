@@ -42,7 +42,7 @@ export function taskActionFields(kind:string|undefined,min:number,withAssignee=t
   case 'defer_plan':return [field('reason','Почему пока нельзя выбрать день?',5,500),field('reviewOn','Когда вернуться к плану? В ближайшие два дня, в пределах крайнего срока.',1,40)];
   case 'edit_personal_plan':
   case 'accept_assignment':
-  case 'personal_step':return [field('plannedDay','Выберите день работы или введите дату, например «завтра» или «12.12».',1,40)];
+  case 'personal_step':return [field('plannedDay','Выберите планируемый день работы или введите дату, например «завтра» или «12.12».',1,40)];
   case 'reminder':return [field('days','Дни недели, например «понедельник и среда»',1),field('times','Время по Москве, например 09:00 или 09:00, 15:30',4),field('weeks','Число недель от 1 до 52',1)];
   case 'edit_price':return [priceField,reasonField];
   case 'edit_title':return [field('value','Новое название задачи',3,500),reasonField];

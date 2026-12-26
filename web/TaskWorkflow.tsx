@@ -450,9 +450,9 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   </div>}
   {!task&&assignedToCreator&&mode==='once'&&<div className="editor-grid compose-core">
    <label>Планирование<select value={extra.ownPlan??''} onChange={event=>setExtra({...extra,ownPlan:event.target.value})}>
-    <option value="">Выбрать позже</option><option value="day">День работы</option><option value="fixed">Фиксированное время</option>
+    <option value="">Выбрать позже</option><option value="day">Планируемый день работы</option><option value="fixed">Фиксированное время</option>
    </select></label>
-   {extra.ownPlan==='day'&&<label>День работы<input required type="date" max={deadline.slice(0,10)||undefined}
+   {extra.ownPlan==='day'&&<label>Планируемый день работы<input required type="date" max={deadline.slice(0,10)||undefined}
     value={extra.workDay??''} onChange={event=>setExtra({...extra,workDay:event.target.value})}/></label>}
    {extra.ownPlan==='fixed'&&<>
     <label>Начало · МСК<input required type="datetime-local" value={extra.fixedStart??''} onChange={event=>setExtra({...extra,fixedStart:event.target.value})}/></label>

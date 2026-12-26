@@ -15,7 +15,7 @@ const mondayOf=(day:string)=>offsetDay(day,-((new Date(day+'T12:00:00+03:00').ge
 const emptyWork=()=>({total:0,overdue:0,today:0,nextWorkday:0,later:0,withoutDeadline:0});
 const blank=():AnalyticsNumbers=>({
  remaining:emptyWork(),completed:emptyWork(),
- approvals:0,review:0,outside:0
+ approvals:0,review:0,outside:0,planning:{unplanned:0,overdue:0,today:0}
 });
 
 type DeadlineBucket=Exclude<keyof CompletedWork,'total'>;
@@ -62,7 +62,6 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   const history=await closures(db,candidates.filter(t=>t.status==='completed'&&(!t.completed_at||Date.parse(t.completed_at)>=+start)).map(t=>t.id),start,now);
   const paths=new Map<string,AnalyticsGroup[]>(),groups=new Map<string,AnalyticsRow>();
   const dayCounts=new Map<string,number>(),numbers=blank();
-  const planning={unplanned:0,overdue:0,today:0};
   const staff=new Set(employees);
   const include=(id:string)=>!staff.size||staff.has(id);
   const selectedTasks=candidates.filter(task=>include(task.assignee_id)&&selection.every((key,i)=>scope.path(task)[i]?.key===key));
@@ -75,11 +74,12 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
    if(person?.startsWith('person:')&&!include(person.slice(7)))return false;
    if(!matches(path))return false;
    add(numbers);
-   const child=path[selection.length];
-   if(child){
-    const row=groups.get(child.key)??{...child,numbers:blank()};
+   for(let depth=selection.length;depth<path.length;depth++){
+    const child=path[depth],rowPath=path.slice(0,depth+1).map(part=>part.key);
+    const key=JSON.stringify(rowPath);
+    const row=groups.get(key)??{...child,path:rowPath,numbers:blank()};
     add(row.numbers);
-    groups.set(child.key,row);
+    groups.set(key,row);
    }
    return true;
   }
@@ -107,15 +107,15 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
    if(task.pending){if(count(task,n=>{n.approvals++;}))select(task.id,'approvals');continue;}
    if(task.status==='review'){if(count(task,n=>{n.review++;}))select(task.id,'review');continue;}
    const kind=deadlineBucket(task.deadline,date,nextWorkday,now);
+   const showPlan=!task.fixed_start&&(!task.plan_review||task.plan_review<=date||task.plan_day||task.needs_acceptance);
+   const plan=showPlan?(task.plan_day?task.plan_day<date?'overdue':task.plan_day===date?'today':null:'unplanned'):null;
    if(count(task,n=>{
     n.remaining[kind]++;n.remaining.total++;
     if(kind==='later'||kind==='withoutDeadline')n.outside=(n.outside??0)+1;
+    if(plan)n.planning[plan]++;
    })){
     select(task.id,'remaining',`remaining:${kind}`);
-    if(!task.fixed_start&&(!task.plan_review||task.plan_review<=date||task.plan_day||task.needs_acceptance)){
-     const plan=task.plan_day?task.plan_day<date?'overdue':task.plan_day===date?'today':null:'unplanned';
-     if(plan){planning[plan]++;select(task.id,`plan:${plan}`);}
-    }
+    if(plan)select(task.id,`plan:${plan}`);
    }
   }
 
@@ -166,9 +166,10 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
    if(day===date||!source.tracking||Date.parse(source.tracking)<+localDayStart(day)+dayMs||dayCounts.has(day))
     days.push({date:day,completed:dayCounts.get(day)??0});
   }
-  const rows=[...groups.values()].filter(({key,numbers:n})=>staffKeys.has(key)||n.remaining.total||n.completed.total||n.approvals||n.review||n.outside)
+  const breakdown=[...groups.values()].filter(({key,numbers:n})=>staffKeys.has(key)||n.remaining.total||n.completed.total||n.approvals||n.review||n.outside)
    .sort((a,b)=>b.numbers.remaining.overdue-a.numbers.remaining.overdue||b.numbers.remaining.total-a.numbers.remaining.total||a.label.localeCompare(b.label,'ru'));
-  return {access:scope.access,scope:scope.label,path,rows,numbers,days,morning,waiting,planning,
+  const rows=breakdown.filter(row=>row.path.length===selection.length+1);
+  return {access:scope.access,scope:scope.label,path,rows,breakdown,numbers,days,morning,waiting,planning:numbers.planning,
    directory:[...paths.values()],selection:selectionResult,
    generatedAt:now.toISOString(),date,nextWorkday,historyFrom:source.tracking,
    partialHistory:!!source.tracking&&Date.parse(source.tracking)>+start,bitrixDelay:source.delayed};

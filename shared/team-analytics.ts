@@ -20,17 +20,17 @@ export type AnalyticsMorning={total:number;worked:number;untouched:number;deadli
  progress:Record<typeof analyticsMorningProgressParts[number],number>};
 export type AnalyticsSelection={ids:string[];total:number};
 export type AnalyticsPlanning=Record<'unplanned'|'overdue'|'today',number>;
-export const analyticsColumns=['person','remaining','overdue','today','next','later','withoutDeadline','completed','approvals','review'] as const;
+export const analyticsColumns=['person','remaining','overdue','today','next','later','withoutDeadline','completed','approvals','review','unplanned','planOverdue','planToday'] as const;
 export type AnalyticsColumn=typeof analyticsColumns[number];
 export type AnalyticsLayout=Partial<Record<AnalyticsColumn,number>>;
 export type AnalyticsNumbers={
- remaining:RemainingWork;completed:CompletedWork;approvals:number;review:number;outside?:number;
+ remaining:RemainingWork;completed:CompletedWork;approvals:number;review:number;outside?:number;planning:AnalyticsPlanning;
 };
 export type AnalyticsGroup={key:string;label:string;caption?:string};
-export type AnalyticsRow=AnalyticsGroup&{numbers:AnalyticsNumbers};
+export type AnalyticsRow=AnalyticsGroup&{numbers:AnalyticsNumbers;path:string[]};
 export type AnalyticsDay={date:string;completed:number};
 export type AnalyticsOverview={
- access:AnalyticsAccess;scope:string;path:AnalyticsGroup[];rows:AnalyticsRow[];numbers:AnalyticsNumbers;
+ access:AnalyticsAccess;scope:string;path:AnalyticsGroup[];rows:AnalyticsRow[];breakdown:AnalyticsRow[];numbers:AnalyticsNumbers;
  days:AnalyticsDay[];generatedAt:string;date:string;nextWorkday:string;morning:AnalyticsMorning|null;waiting:AnalyticsWait[];
  historyFrom:string|null;partialHistory:boolean;bitrixDelay:boolean;
  directory:AnalyticsGroup[][];planning:AnalyticsPlanning;

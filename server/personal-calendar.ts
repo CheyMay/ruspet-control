@@ -7,6 +7,8 @@ import {displayTaskNumber,linkedTaskNumber} from './task-numbers.js';
 import {hasPendingTaskApproval} from './pending-task-work.js';
 import {calendarReminders} from './calendar-reminders.js';
 import {event} from './service.js';
+import {lockDelegationChain} from './delegation-lock.js';
+import {changeDelegationDeadline,checkDelegationExtension} from './delegation-deadline.js';
 import {businessDay} from '../shared/queues.js';
 import {completionBlockedByAcceptance} from '../shared/actions.js';
 import {compactTaskTitle} from '../shared/task-title.js';
@@ -14,16 +16,19 @@ import {accountUserId,isWorkingUser} from '../shared/work-user.js';
 import {lastDeferralDay,canLogStaffWork,isSalesManager,type CalendarTask,type PersonalCalendarMonth,type PlanningIntent,type PlanningQueues,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import type {Task,User} from '../shared/types.js';
 
-type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;proposed_day?:string|null;plan_reason?:string|null;review_on?:string|null;deferred_from?:string|null;accepted_at:string|null;planned_at:string|null};
+type PlanRow={assignment_epoch:number;revision:number;requires_acceptance:boolean;proposed_day?:string|null;plan_reason?:string|null;review_on?:string|null;deferred_from?:string|null;accepted_at:string|null;planned_at:string|null;delegated_deadline_base?:string|null};
 const taskEpoch=(task:Task)=>task.assignment_epoch??1;
 const planReminderTime=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 const emptyPlan=(task:Task):TaskPersonalPlan=>({epoch:taskEpoch(task),revision:0,needsAcceptance:false,acceptedAt:null,plannedDay:null,plannedAt:null});
 const ownPlan=(p:PlanRow):TaskPersonalPlan=>({epoch:p.assignment_epoch,revision:p.revision,
  needsAcceptance:p.requires_acceptance&&!p.accepted_at,acceptedAt:p.accepted_at,plannedAt:p.planned_at,
- plannedDay:p.planned_at?businessDay(p.planned_at):null,planReason:p.plan_reason??null,reviewOn:p.review_on??null,deferredFrom:p.deferred_from??null});
+ plannedDay:p.planned_at?businessDay(p.planned_at):null,planReason:p.plan_reason??null,reviewOn:p.review_on??null,deferredFrom:p.deferred_from??null,
+ delegatedDeadlineBase:p.accepted_at?null:p.delegated_deadline_base??null});
 const planDayInput=z.iso.date().refine(day=>day.startsWith('20'),'Укажите день в пределах текущего века.');
 export const taskPlanInput=z.object({epoch:z.number().int().positive(),revision:z.number().int().nonnegative(),
- plannedDay:planDayInput.optional(),plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean(),deferral:z.object({reason:z.string().trim().min(5).max(500),reviewOn:z.iso.date()}).optional()});
+ plannedDay:planDayInput.optional(),plannedAt:z.iso.datetime({offset:true}).optional(),accept:z.boolean(),
+ delegatedDeadline:z.iso.datetime({offset:true}).optional(),delegatedDeadlineReason:z.string().trim().max(1000).optional(),
+ deferral:z.object({reason:z.string().trim().min(5).max(500),reviewOn:z.iso.date()}).optional()});
 export const bulkPlanInput=z.object({ids:z.array(z.string().trim().min(1).max(100)).min(1).max(30),plannedDay:planDayInput,reschedule:z.boolean().optional(),
  missedIds:z.array(z.string().trim().min(1).max(100)).max(30).optional()});
 export const staffWorkInput=z.object({minutes:z.number().int().min(0).max(1440).nullable(),
@@ -67,7 +72,7 @@ export function checkPersonalPlanDay(day:string,deadline:string|null,now=new Dat
  const maxDay=deadline?businessDay(deadline):null;
  assert(day>=businessDay(now),400,'Выберите сегодня или будущий день.');
  assert(!deadline||Date.parse(deadline)>+now,400,'Крайний срок уже прошёл. Сначала согласуйте новый срок.');
- if(maxDay)assert(day<=maxDay,400,'День работы должен быть не позже '+maxDay.split('-').reverse().join('.')+'.');
+ if(maxDay)assert(day<=maxDay,400,'Планируемый день работы должен быть не позже '+maxDay.split('-').reverse().join('.')+'.');
 }
 
 export async function assignmentWorkload(db:Db,users:string[],excludeId:string,deadline:string|null,now=new Date()){
@@ -131,7 +136,8 @@ export async function pendingAssignmentTasks(user:User,taskIds:string[],db:Db){
 
 export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof taskPlanInput>,connection?:Db,approvedBy?:string){
  async function save(db:Db){
-  const task=(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+  if(input.delegatedDeadline)await lockDelegationChain(db,id);
+  let task=(await db.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1 FOR UPDATE',[id])).rows[0];
   assert(task&&canSee(user,task),404,'Задача недоступна.');
   const current=await taskPersonalPlan(user,task,db);
   assert(current,403,'План задачи может заполнить только исполнитель.');
@@ -141,23 +147,39 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
   const now=new Date(),today=businessDay(now);
    const plannedDay=input.plannedDay??(input.plannedAt?businessDay(input.plannedAt):null);
   const reviewOn=input.deferral?.reviewOn??null,planReason=input.deferral?.reason??null;
-  assert(!input.deferral||!plannedDay&&!task.fixed_start&&reviewOn!>=today,400,'Укажите причину и актуальную дату проверки без дня работы.');
+  assert(!input.deferral||!plannedDay&&!task.fixed_start&&reviewOn!>=today,400,'Укажите причину и актуальную дату проверки без планируемого дня работы.');
   const samePlan=current.plannedDay===plannedDay&&(current.planReason??null)===planReason&&(current.reviewOn??null)===reviewOn;
-  if(current.revision===input.revision+1&&samePlan&&(!input.accept||current.acceptedAt))return current;
+  if(current.revision===input.revision+1&&samePlan&&(!input.accept||current.acceptedAt)&&
+   (!input.delegatedDeadline||Date.parse(input.delegatedDeadline)===Date.parse(task.deadline??'')))return current;
   assert(current.revision===input.revision,409,'План уже изменился. Обновите карточку.');
   assert(current.needsAcceptance===input.accept,409,current.needsAcceptance?'Откройте задачу и сохраните план.':'План уже изменился. Обновите карточку.');
+  if(input.delegatedDeadline){
+   const base=current.delegatedDeadlineBase;
+   assert(base&&input.accept&&task.delegated_from_id&&!task.fixed_start&&plannedDay,403,'Крайний срок можно выбрать при планировании делегированной задачи.');
+   assert(Date.parse(input.delegatedDeadline)>+now,400,'Выберите будущий крайний срок.');
+   checkDelegationExtension(base,input.delegatedDeadline,input.delegatedDeadlineReason);
+   const source=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[task.delegated_from_id])).rows[0];
+   assert(source?.status==='active',409,'Основная задача уже вышла из работы.');
+   const reason=input.delegatedDeadlineReason||'Крайний срок выбрал исполнитель поручения.';
+   if(source.deadline&&Date.parse(input.delegatedDeadline)>Date.parse(source.deadline)){
+    await changeDelegationDeadline(db,user,source,input.delegatedDeadline,reason,true);
+   }
+   if(Date.parse(input.delegatedDeadline)!==Date.parse(task.deadline??'')){
+    task=await changeDelegationDeadline(db,user,task,input.delegatedDeadline,reason,false);
+   }
+  }
   if(plannedDay){
-   if(task.fixed_start)assert(plannedDay===businessDay(task.fixed_start),400,'День работы задан фиксированным временем задачи.');
+   if(task.fixed_start)assert(plannedDay===businessDay(task.fixed_start),400,'Планируемый день работы задан фиксированным временем задачи.');
    checkPersonalPlanDay(plannedDay,task.deadline,now);
    if(samePlan&&!input.accept)return current;
   }else{
-   assert(input.deferral||input.accept&&(!!task.deadline&&Date.parse(task.deadline)<=+now||!!task.fixed_end&&Date.parse(task.fixed_end)<=+now),400,'Выберите день работы.');
+   assert(input.deferral||input.accept&&(!!task.deadline&&Date.parse(task.deadline)<=+now||!!task.fixed_end&&Date.parse(task.fixed_end)<=+now),400,'Выберите планируемый день работы.');
   }
 
   const deferredFrom=input.deferral?current.deferredFrom??today:null;
   if(deferredFrom){
    assert(!task.deadline||Date.parse(task.deadline)>+now,400,'Крайний срок прошёл. Запросите перенос или завершите задачу.');
-   assert(!current.deferredFrom||!current.reviewOn||current.reviewOn>today,400,'Пора выбрать день работы. Повторно отложить нельзя.');
+   assert(!current.deferredFrom||!current.reviewOn||current.reviewOn>today,400,'Пора выбрать планируемый день работы. Повторно отложить нельзя.');
    const limit=lastDeferralDay(deferredFrom,task.deadline);
    assert(reviewOn&&reviewOn<=limit,400,'Отложить можно на два дня и не позже крайнего срока. Последний день — '+limit.split('-').reverse().join('.')+'.');
   }
@@ -178,8 +200,8 @@ export async function saveTaskPlan(user:User,id:string,input:z.infer<typeof task
     AND withdrawn_at IS NULL`,[id,task.assignee_id]);
   }
   await event(db,id,approvedBy??user.id,input.accept?'assignment_accepted':'personal_plan_changed',
-   approvedBy?'Сохранён день работы из согласованного запроса':
-    input.accept?(plannedDay?'Исполнитель ознакомился с задачей и выбрал день работы':'Исполнитель ознакомился без плана'):'Исполнитель изменил день работы',
+   approvedBy?'Сохранён планируемый день работы из согласованного запроса':
+    input.accept?(plannedDay?'Исполнитель ознакомился с задачей и выбрал планируемый день работы':'Исполнитель ознакомился без плана'):'Исполнитель изменил планируемый день работы',
    {before:{plannedDay:current.plannedDay},after:{plannedDay,planReason,reviewOn},assigneeId:task.assignee_id,...(approvedBy?{origin:'approved_deadline'}:{})});
   return ownPlan(row);
  }

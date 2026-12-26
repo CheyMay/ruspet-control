@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {useRememberedFilter} from './remembered-filter.js';
+import {matchesFilter} from './SearchFilter.js';
 import type {AnalyticsGroup} from '../shared/team-analytics.js';
 
 type SavedGroup={name:string;ids:string[]};
@@ -15,12 +16,14 @@ export function AnalyticsPeople({userId,directory,selected,change,open}:{userId:
  selected:string[];change:(ids:string[])=>void;open:(path:string[])=>void;}){
  const [query,setQuery]=useState('');
  const [name,setName]=useState('');
+ const [memberSearch,setMemberSearch]=useState('');
  const [draft,setDraft]=useState<string[]>([]);
  const [saved,save]=useRememberedFilter(userId,'analytics-saved-people','[]',true);
  const groups=readGroups(saved);
  const employees=[...new Map(directory.flatMap(path=>path.at(-1)?.key.startsWith('person:')?[path.at(-1)!]:[])
   .map(person=>[person.key.slice(7),person])).entries()].sort((a,b)=>a[1].label.localeCompare(b[1].label,'ru'));
  const names=new Map(employees.map(([id,person])=>[id,person.label]));
+ const members=employees.filter(([,person])=>matchesFilter(person.label+' '+(person.caption??''),memberSearch));
  const needle=normalize(query);
  const matches=needle?directory.filter(path=>{
   const entry=path.at(-1)!;
@@ -37,15 +40,18 @@ export function AnalyticsPeople({userId,directory,selected,change,open}:{userId:
      const label=name.trim();
      if(!label||!draft.length)return;
      save(JSON.stringify([...groups.filter(group=>normalize(group.name)!==normalize(label)),{name:label,ids:draft}]));
-     change(draft);setName('');setDraft([]);
+     change(draft);setName('');setDraft([]);setMemberSearch('');
      event.currentTarget.closest('details')?.removeAttribute('open');
     }}>
      <label>Название группы<input value={name} onChange={event=>setName(event.target.value)} required maxLength={70}/></label>
+     <label>Найти сотрудника<input type="search" value={memberSearch} placeholder="Имя или должность"
+      onKeyDown={event=>{if(event.key==='Enter')event.preventDefault();}} onChange={event=>setMemberSearch(event.target.value)}/></label>
      <div className="bi-group-members">
-      {employees.map(([id,person])=><label key={id}><input type="checkbox" checked={draft.includes(id)}
+      {members.map(([id,person])=><label key={id}><input type="checkbox" checked={draft.includes(id)}
        disabled={draft.length>=100&&!draft.includes(id)} onChange={event=>setDraft(event.target.checked?[...draft,id]:draft.filter(item=>item!==id))}/>
        {person.label}</label>)}
      </div>
+     {!members.length&&<p className="muted">Сотрудники не найдены.</p>}
      <button className="button primary" disabled={!draft.length||!name.trim()}>Сохранить и показать</button>
     </form>
    </details>

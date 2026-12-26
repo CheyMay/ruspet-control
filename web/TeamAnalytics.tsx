@@ -18,7 +18,7 @@ const dateLong=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',weekday
 const dateShort=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short'});
 const clock=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
 const dayDate=(iso:string)=>new Date(iso+'T12:00:00+03:00');
-type OpenMetric=(metric:AnalyticsMetric,group?:string,wait?:AnalyticsWait)=>void;
+type OpenMetric=(metric:AnalyticsMetric,group?:string|string[],wait?:AnalyticsWait)=>void;
 const deadlineParts=analyticsDeadlineParts;
 type DeadlinePart=typeof deadlineParts[number];
 
@@ -108,19 +108,35 @@ function WeekChart({days,date}:{days:AnalyticsDay[];date:string}){
 }
 
 const defaultWidths:Record<AnalyticsColumn,number>={person:225,remaining:145,overdue:100,today:112,next:135,later:86,
- withoutDeadline:106,completed:140,approvals:132,review:121};
-function Teams({rows,period,nextLabel,onGroup,open,widths,resize,title}:{
- rows:AnalyticsRow[];period:Period;nextLabel:string;onGroup:(key:string)=>void;open:OpenMetric;
+ withoutDeadline:106,completed:140,approvals:132,review:121,unplanned:110,planOverdue:124,planToday:125};
+function Teams({rows,breakdown,period,nextLabel,onGroup,open,widths,resize,title}:{
+ rows:AnalyticsRow[];breakdown:AnalyticsRow[];period:Period;nextLabel:string;onGroup:(path:string[])=>void;open:OpenMetric;
  widths:AnalyticsLayout;resize:(column:AnalyticsColumn|null,width:number|null,commit?:boolean)=>void;title:React.ReactNode;
 }){
- const [expanded,setExpanded]=useState(false);
+ const [expanded,setExpanded]=useState(false),[byPerson,setByPerson]=useState(false);
+ const [opened,setOpened]=useState<string[]>([]);
  const drag=useRef<{column:AnalyticsColumn;x:number;initial:number;width:number}|null>(null);
- const shown=expanded?rows:rows.slice(0,8);
+ const children=new Map<string,AnalyticsRow[]>(),names=new Map<string,string>();
+ const rowId=(path:string[])=>path.join('|');
+ for(const row of breakdown){
+  const parent=rowId(row.path.slice(0,-1));
+  children.set(parent,[...(children.get(parent)??[]),row]);
+  names.set(rowId(row.path),row.label);
+ }
+ const available=byPerson?breakdown.filter(row=>row.key.startsWith('person:')):rows;
+ const roots=expanded?available:available.slice(0,8);
+ const childrenOf=(row:AnalyticsRow)=>children.get(rowId(row.path))??[];
+ const flatten=(items:AnalyticsRow[],depth=0):{row:AnalyticsRow;depth:number}[]=>items.flatMap(row=>[
+  {row,depth},...(opened.includes(rowId(row.path))?flatten(childrenOf(row),depth+1):[]),
+ ]);
+ const shown=byPerson?roots.map(row=>({row,depth:0})):flatten(roots);
  const labels=['Сотрудник или подразделение','Осталось к выполнению','Просрочено','Срок сегодня',nextLabel,
-  'Позднее','Без срока',period==='week'?'Выполнено за неделю':'Выполнено сегодня','На согласовании','Ждёт приёмки'];
+  'Позднее','Без срока',period==='week'?'Выполнено за неделю':'Выполнено сегодня','На согласовании','Ждёт приёмки',
+  'Без планируемого дня','Планируемый день прошёл','Запланировано на сегодня'];
  const columns=analyticsColumns.map((id,i)=>({id,label:labels[i],width:widths[id]??defaultWidths[id]}));
  const tones=[null,'overdue','today','nextWorkday',null,null,'completed'];
- const metrics:AnalyticsMetric[]=['remaining',...deadlineParts.map(part=>`remaining:${part}` as const),'completed','approvals','review'];
+ const metrics:AnalyticsMetric[]=['remaining',...deadlineParts.map(part=>`remaining:${part}` as const),'completed','approvals','review',
+  'plan:unplanned','plan:overdue','plan:today'];
  const clamp=(column:AnalyticsColumn,value:number)=>Math.max(column==='person'?115:64,Math.min(600,Math.round(value)));
  function startResize(event:PointerEvent<HTMLSpanElement>,column:AnalyticsColumn,width:number){
   if(event.button!==0)return;
@@ -135,6 +151,10 @@ function Teams({rows,period,nextLabel,onGroup,open,widths,resize,title}:{
  }
  return <section className="panel bi-section">
   <div className="bi-section-heading"><h2>{title}</h2>
+   <div className="bi-segmented" role="group" aria-label="Группировка аналитики">
+    <button type="button" aria-pressed={!byPerson} onClick={()=>{setByPerson(false);setExpanded(false);}}>По подразделениям</button>
+    <button type="button" aria-pressed={byPerson} onClick={()=>{setByPerson(true);setExpanded(false);}}>По сотрудникам</button>
+   </div>
    {Object.keys(widths).length>0&&<button type="button" className="text-button" onClick={()=>resize(null,null,true)}>Сбросить ширину</button>}
   </div>
   <div className="bi-table-wrap"><table className="bi-table" style={{width:columns.reduce((sum,column)=>sum+column.width,0)}}>
@@ -151,23 +171,31 @@ function Teams({rows,period,nextLabel,onGroup,open,widths,resize,title}:{
       resize(column.id,clamp(column.id,column.width+(e.key==='ArrowRight'?12:-12)),true);
      }}/>
    </th>)}</tr></thead>
-   <tbody>{shown.map(row=>{
-    const {remaining,completed,approvals,review}=row.numbers;
-    const values=[remaining.total,...deadlineParts.map(part=>remaining[part]),completed.total,approvals,review];
-    return <tr key={row.key}>
-     <th scope="row"><button type="button" className="bi-team-name" onClick={()=>onGroup(row.key)}>
-      <span>{row.label}{row.caption&&<small>{row.caption}</small>}</span><ChevronRight size={16} aria-hidden="true"/>
-     </button></th>
+   <tbody>{shown.map(({row,depth})=>{
+    const {remaining,completed,approvals,review,planning}=row.numbers;
+    const values=[remaining.total,...deadlineParts.map(part=>remaining[part]),completed.total,approvals,review,
+     planning?.unplanned??0,planning?.overdue??0,planning?.today??0];
+    const key=rowId(row.path),expandedRow=opened.includes(key);
+    const caption=[byPerson?names.get(rowId(row.path.slice(0,-1))):null,row.caption].filter(Boolean).join(' · ');
+    return <tr key={key}>
+     <th scope="row"><div className="bi-team-row" style={{paddingInlineStart:depth*14}}>
+      {!byPerson&&childrenOf(row).length>0&&<button type="button" className="text-button bi-team-expand" aria-expanded={expandedRow}
+       aria-label={(expandedRow?'Свернуть ':'Раскрыть ')+row.label} onClick={()=>setOpened(keys=>expandedRow?keys.filter(item=>item!==key):[...keys,key])}>
+       <ChevronRight size={15} aria-hidden="true"/></button>}
+      <button type="button" className="bi-team-name" onClick={()=>onGroup(row.path)}>
+       <span>{row.label}{caption&&<small>{caption}</small>}</span>
+      </button></div></th>
      {values.map((value,index)=><td key={metrics[index]} data-metric={value?tones[index]??undefined:undefined}>
       {value>0?<button className="bi-number-link" type="button" aria-label={row.label+' · '+labels[index+1]+' · '+value}
-       onClick={()=>open(metrics[index],row.key)}>{value}</button>:0}
+       onClick={()=>open(metrics[index],row.path)}>{value}</button>:0}
       {index===0&&<DeadlineBar work={remaining}/>}{index===6&&<CompletedBar work={completed}/>}
      </td>)}
     </tr>;
    })}</tbody>
   </table></div>
-  {rows.length>8&&<button type="button" className="text-button bi-expand" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
-   {expanded?'Свернуть':'Показать все · '+rows.length}
+  {!shown.length&&<p className="muted">Сотрудники в этой выборке не найдены.</p>}
+  {available.length>8&&<button type="button" className="text-button bi-expand" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+   {expanded?'Свернуть':'Показать все · '+available.length}
   </button>}
  </section>;
 }
@@ -205,7 +233,7 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
  selectedPeople.forEach(person=>query.append('employee',person));
  const key=query.toString();
  const open:OpenMetric=(metric,part,wait)=>onTasks({
-  'analytics-metric':metric,'analytics-period':period,'analytics-group':(part?[...selection,part]:selection).join('|'),
+  'analytics-metric':metric,'analytics-period':period,'analytics-group':(Array.isArray(part)?part:part?[...selection,part]:selection).join('|'),
   ...(people?{'analytics-people':people}:{}),
   ...(wait?{'analytics-person':wait.userId,'analytics-stage':wait.stage}:{})
  });
@@ -297,9 +325,9 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
    </dl>}
    {id==='planning'&&<section className="panel bi-section">
     <h2>Планирование</h2>
-    <dl className="bi-waiting" aria-label="Дни работы">
-     <Measure label="Без дня работы" value={data.planning.unplanned} open={()=>open('plan:unplanned')}/>
-     <Measure label="День работы прошёл" value={data.planning.overdue} urgent open={()=>open('plan:overdue')}/>
+    <dl className="bi-waiting" aria-label="Планируемые дни работы">
+     <Measure label="Без планируемого дня работы" value={data.planning.unplanned} open={()=>open('plan:unplanned')}/>
+     <Measure label="Планируемый день работы прошёл" value={data.planning.overdue} urgent open={()=>open('plan:overdue')}/>
      <Measure label="Запланировано на сегодня" value={data.planning.today} open={()=>open('plan:today')}/>
     </dl>
    </section>}
@@ -320,7 +348,7 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
      {showAllWaiting?'Свернуть':'Показать все · '+data.waiting.length}</button>}
    </section>}
    {id==='week'&&period==='week'&&<WeekChart days={data.days} date={data.date}/>}
-   {id==='teams'&&data.rows.length>0&&<Teams key={key} rows={data.rows} period={period} nextLabel={nextLabel} onGroup={part=>setSelection([...selection,part])}
+   {id==='teams'&&data.rows.length>0&&<Teams key={key} rows={data.rows} breakdown={data.breakdown??data.rows} period={period} nextLabel={nextLabel} onGroup={setSelection}
     widths={widths} resize={resize} title={renderTitle('analytics.teams','По подразделениям и сотрудникам')} open={open}/>}
    {id==='clients'&&data.path.length===0&&<ClientPortfolio/>}
    </div>;})}

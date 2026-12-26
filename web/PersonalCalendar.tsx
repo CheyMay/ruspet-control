@@ -7,6 +7,7 @@ import {CalendarDays,ChevronLeft,ChevronRight} from 'lucide-react';
 import {taskNumber} from '../shared/task-number.js';
 import {lastDeferralDay,moscowClock,type CalendarDeadline,type CalendarTask,type PersonalCalendarMonth,type StaffWorkDay,type TaskPersonalPlan} from '../shared/personal-calendar.js';
 import {businessDay} from '../shared/queues.js';
+import {delegatedDeadlineLimit,needsDelegationDeadlineReason} from '../shared/deadline-policy.js';
 import type {Task} from '../shared/types.js';
 import {api} from './api.js';
 import './personal-calendar.css';
@@ -21,9 +22,17 @@ type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boo
 
 export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immediate=false}:{task:Task;plan:TaskPersonalPlan;busy:boolean;error:string;act:Act;immediate?:boolean;deadlineAction?:{label:string;run:(plannedDay?:string)=>void}}){
  const today=businessDay(new Date());
- const lastDay=task.deadline?businessDay(task.deadline):undefined;
+ const [chooseDeadline,setChooseDeadline]=useState(false),[newDeadline,setNewDeadline]=useState('');
+ const [deadlineReason,setDeadlineReason]=useState('');
+ const base=plan.needsAcceptance?plan.delegatedDeadlineBase:null;
+ const maxDeadline=base?delegatedDeadlineLimit(base):null;
+ const moscowDeadline=(value:string)=>new Date(Date.parse(value)+10800000).toISOString().slice(0,16);
+ const customDeadline=base&&chooseDeadline&&newDeadline?newDeadline+':00+03:00':null;
+ const actualDeadline=customDeadline??task.deadline;
+ const lastDay=actualDeadline?businessDay(actualDeadline):undefined;
  const fixedDay=task.fixed_start?businessDay(task.fixed_start):undefined;
- const expired=!!task.deadline&&Date.parse(task.deadline)<=Date.now()||!!task.fixed_end&&Date.parse(task.fixed_end)<=Date.now();
+ const expired=!!actualDeadline&&Date.parse(actualDeadline)<=Date.now()||!!task.fixed_end&&Date.parse(task.fixed_end)<=Date.now();
+ const deadlineNeedsReason=!!base&&!!customDeadline&&needsDelegationDeadlineReason(base,customDeadline);
  const initialDay=fixedDay??(plan.plannedDay&&plan.plannedDay>=today&&(!lastDay||plan.plannedDay<=lastDay)?plan.plannedDay:plan.suggestedDay??today);
  const [editing,setEditing]=useState(false),[submitted,setSubmitted]=useState(false);
  const [value,setValue]=useState(initialDay),[defer,setDefer]=useState(false);
@@ -41,25 +50,40 @@ export function PersonalTaskPlan({task,plan,busy,error,act,deadlineAction,immedi
   {plan.plannedDay&&!fixedDay&&<p><strong>{dayTitle.format(dateOf(plan.plannedDay))}</strong></p>}
   {task.status==='active'&&!fixedDay&&plan.plannedDay&&lastDay&&plan.plannedDay>lastDay&&
    <p className="calendar-warning">Запланированный день позже крайнего срока. Выберите новый день.</p>}
-  {reviewDue&&task.status==='active'&&<p className="alert error" role="status">Пора вернуться к задаче. Выберите день работы или завершите её.</p>}
+  {reviewDue&&task.status==='active'&&<p className="alert error" role="status">Пора вернуться к задаче. Выберите планируемый день работы или завершите её.</p>}
   {plan.planReason&&<p className="calendar-warning">{plan.planReason}{plan.reviewOn&&' Проверка '+dayTitle.format(dateOf(plan.reviewOn))+'.'}</p>}
   {plan.suggestedDay&&(!plan.plannedDay||immediate)&&!expired&&!fixedDay&&
    <p className="muted">{plan.suggestedByManager?'Предложенный день':'Рекомендуемый день'} · {dayTitle.format(dateOf(plan.suggestedDay))}</p>}
   {showForm&&<form onSubmit={async e=>{
    e.preventDefault();setSubmitted(true);
-   if(!defer&&!fixedDay&&deadlineAction&&(lastDay&&value>lastDay||chooseAfterExpiry&&expired)){deadlineAction.run(value);return;}
-   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,...(defer?{deferral:{reason,reviewOn}}:!expired?{plannedDay:fixedDay??value}:{})};
-   const message=defer?'Причина и дата проверки сохранены.':fixedDay?(fixedTimePassed?'Задача взята в работу.':'Время подтверждено.'):'День работы сохранён.';
+   if(!customDeadline&&!defer&&!fixedDay&&deadlineAction&&(lastDay&&value>lastDay||chooseAfterExpiry&&expired)){deadlineAction.run(value);return;}
+   const body={epoch:plan.epoch,revision:plan.revision,accept:plan.needsAcceptance,
+    ...(customDeadline?{delegatedDeadline:customDeadline,delegatedDeadlineReason:deadlineReason}:{}),
+    ...(defer?{deferral:{reason,reviewOn}}:!expired?{plannedDay:fixedDay??value}:{})};
+   const message=defer?'Причина и дата проверки сохранены.':fixedDay?(fixedTimePassed?'Задача взята в работу.':'Время подтверждено.'):'Планируемый день работы сохранён.';
    if(await act(path,body,'PUT',message))setEditing(false);
   }}>
+   {!defer&&!fixedDay&&base&&maxDeadline&&Date.parse(maxDeadline)>Date.now()&&<>
+    <label><input type="checkbox" checked={chooseDeadline} onChange={e=>{
+     setChooseDeadline(e.target.checked);
+     if(e.target.checked&&!newDeadline)setNewDeadline(moscowDeadline(task.deadline&&!expired?task.deadline:maxDeadline));
+    }}/> Выбрать крайний срок поручения</label>
+    {chooseDeadline&&<>
+     <label>Крайний срок поручения · МСК<input type="datetime-local" value={newDeadline} required
+      min={moscowDeadline(new Date().toISOString())} max={moscowDeadline(maxDeadline)} onChange={e=>setNewDeadline(e.target.value)}/></label>
+     <small>При необходимости изменится срок основной задачи. Постановщику придёт уведомление.</small>
+     {deadlineNeedsReason&&<label>Причина переноса больше чем на пять дней<textarea maxLength={1000} value={deadlineReason}
+      required onChange={e=>setDeadlineReason(e.target.value)}/></label>}
+    </>}
+   </>}
    {defer?<><label>Почему пока нельзя выбрать день<textarea minLength={5} maxLength={500} required value={reason} onChange={e=>setReason(e.target.value)}/></label>
     <label>День повторной проверки · до {dayTitle.format(dateOf(limit))}<input type="date" max={limit} min={today} required value={reviewOn} onChange={e=>setReviewOn(e.target.value)}/></label></>:expired&&!chooseAfterExpiry?<p className="calendar-warning">{fixedDay?'Фиксированная дата уже прошла.':'Крайний срок прошёл. Новый день можно выбрать после согласования переноса.'}</p>:fixedDay?<p>{planTime.format(new Date(task.fixed_start!))}{task.fixed_end&&' — '+planTime.format(new Date(task.fixed_end))} МСК</p>:
-    <label>День работы · МСК<input type="date" required min={today} max={deadlineAction?undefined:lastDay} value={value}
+    <label>Планируемый день работы · МСК<input type="date" required min={today} max={deadlineAction&&!customDeadline?undefined:lastDay} value={value}
      onChange={e=>setValue(e.target.value)}/></label>}
    <div className="calendar-actions">
     {(defer||!expired||chooseAfterExpiry||fixedDay&&plan.needsAcceptance&&fixedTimePassed)&&<button type="submit" className="button primary" disabled={busy}>
      {saveLabel}</button>}
-    {!fixedDay&&!expired&&!immediate&&(!reviewDue||!plan.deferredFrom)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать день работы':'Пока без плана'}</button>}
+    {!customDeadline&&!fixedDay&&!expired&&!immediate&&(!reviewDue||!plan.deferredFrom)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setDefer(!defer)}>{defer?'Выбрать планируемый день работы':'Пока без плана'}</button>}
     {deadlineAction&&!chooseAfterExpiry&&(expired||submitted&&error)&&<button type="button" className="button secondary" disabled={busy} onClick={()=>deadlineAction.run()}>{deadlineAction.label}</button>}
     {!immediate&&!plan.needsAcceptance&&<button type="button" className="button secondary" disabled={busy} onClick={()=>setEditing(false)}>Отмена</button>}
    </div>
@@ -146,7 +170,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
    <div><h2>Мой календарь</h2><p>{data?[
     'В плане · '+data.scheduled.filter(task=>task.status==='active').length,
     'Фиксированное время · '+(data.fixed?.length??0),'Крайние сроки · '+(data.deadlines?.length??0),
-   ].join('   /   '):'Дни работы, фиксированное время и крайние сроки · МСК'}</p></div>
+   ].join('   /   '):'Планируемые дни работы, фиксированное время и крайние сроки · МСК'}</p></div>
    <div className="calendar-header-actions">
     <button className="button secondary" type="button" onClick={()=>setDay(today)}>Сегодня</button>
     {data&&<details className="calendar-menu task-card-more">
@@ -193,7 +217,9 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
      {task.deadline&&<small>Крайний срок {planTime.format(new Date(task.deadline))} МСК</small>}</li>)}</ul>
    </>}
     {bulk&&<form className="calendar-actions" onSubmit={async e=>{
-     e.preventDefault();setBulkBusy(true);setBulkFeedback([]);
+     e.preventDefault();
+     if(selected.length!==1)return;
+     setBulkBusy(true);setBulkFeedback([]);
      try {
       const row=selected.length===1?monthTasks.get(selected[0]):undefined;
       if(row?.deadline&&deadlineRequest&&(businessDay(row.deadline)<bulkDay||Date.parse(row.deadline)<=Date.now())){
@@ -209,8 +235,10 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
      }catch(error){setBulkFeedback([(error as Error).message]);}
      finally{setBulkBusy(false);}
     }}>
-     <label>День для выбранных задач · МСК<input type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
-     <button type="submit" className="button primary" disabled={bulkBusy||!selected.length||selected.length>30}>Сохранить день работы · {selected.length}</button>
+     {selected.length===1&&<>
+      <label>Планируемый день работы · МСК<input type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
+      <button type="submit" className="button primary" disabled={bulkBusy}>Сохранить день</button>
+     </>}
      <button type="button" className="button secondary" disabled={bulkBusy||!selected.length||selected.length>30} onClick={async()=>{
       setBulkBusy(true);setBulkFeedback([]);
       try{
@@ -252,7 +280,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
       const worked=data?.work.some(w=>w.date===date&&w.minutes!==null);
       return <button key={date} type="button" className={date===day?'selected':''} aria-pressed={date===day}
        aria-current={date===today?'date':undefined} aria-label={dayTitle.format(dateOf(date))+(count?', в плане '+count:'')+(due?', крайних сроков '+due:'')+(fixed?', фиксированных задач '+fixed:'')} onClick={()=>setDay(date)}>
-       <span>{i+1}</span>{(!!count||!!due||!!fixed)&&<span className="calendar-counts">{!!count&&<small className="calendar-plan-count" title="День работы">П {count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">С {due}</small>}{!!both&&<small className="calendar-both-count" title="День работы совпадает с крайним сроком">П+С {both}</small>}{!!fixed&&<small title="Фиксированные задачи">{fixed} ⏱</small>}</span>}{worked&&<i aria-hidden="true"/>}
+       <span>{i+1}</span>{(!!count||!!due||!!fixed)&&<span className="calendar-counts">{!!count&&<small className="calendar-plan-count" title="Планируемый день работы">П {count}</small>}{!!due&&<small className="calendar-deadline-count" title="Крайние сроки">С {due}</small>}{!!both&&<small className="calendar-both-count" title="Планируемый день работы совпадает с крайним сроком">П+С {both}</small>}{!!fixed&&<small title="Фиксированные задачи">{fixed} ⏱</small>}</span>}{worked&&<i aria-hidden="true"/>}
       </button>;
      })}
     </div>
@@ -275,7 +303,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
       onChange={event=>setSelected(event.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>}
      <div>{taskLink(task)}<small>{task.deadline?(businessDay(task.deadline)===day?'План и крайний срок · ':'Крайний срок ')+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small>
       <div className="calendar-actions">
-       {open&&!task.plan.needsAcceptance&&<button type="button" className="button secondary" onClick={()=>{setBulk(true);setSelected([task.id]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>Перенести день работы</button>}
+       {open&&!task.plan.needsAcceptance&&<button type="button" className="button secondary" onClick={()=>{setBulk(true);setSelected([task.id]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>Перенести планируемый день работы</button>}
        {actions?.(task.id)}
       </div>
      </div>

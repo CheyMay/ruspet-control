@@ -93,6 +93,9 @@
 .bi-team-name svg {flex:none;color:var(--bi-accent)}
 .bi-team-name small {display:block;font-weight:400;margin-top:2px}
 .bi-team-name span {min-width:0;overflow-wrap:anywhere}
+.bi-team-row {display:flex;align-items:flex-start;gap:4px}
+.bi-team-expand {display:grid;place-items:center;flex:none;padding:2px}
+.bi-team-expand[aria-expanded=true] svg {transform:rotate(90deg)}
 .bi-expand {margin-top:12px}
 .bi-chart {display:flex;gap:10px;margin:12px 0 0;padding:0;overflow-x:auto;list-style:none}
 .bi-chart li {display:grid;justify-items:center;gap:5px;flex:1;min-width:47px;font-size:12px;color:var(--bi-muted)}

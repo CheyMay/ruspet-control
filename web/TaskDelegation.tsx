@@ -1,23 +1,25 @@
-import {deadlinePolicy} from '../shared/deadline-policy.js';
+import {deadlinePolicy,delegatedDeadlineLimit,needsDelegationDeadlineReason} from '../shared/deadline-policy.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,ApiError} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
+import {SearchFilter} from './SearchFilter.js';
 import type {Task,TaskChecklistItem,User} from '../shared/types.js';
 import {responsibilityLabels,type DelegationClient,type DelegationInput,type DelegationPart,type DelegationTargets} from '../shared/company-responsibility.js';
 
 type LinkedTask={id:string;number:string;title:string;status:Task['status'];assignee_id:string;part:string|null};
 type Links={canDelegate:boolean;canTake:boolean;taken:boolean;source:LinkedTask|null;copies:LinkedTask[]};
-type Draft={key:string;assigneeId:string;title:string;instruction:string;deadline:string;deadlineReason:string;proposedDay:string};
+type Draft={key:string;assigneeId:string;title:string;instruction:string;deadline:string;deadlineReason:string;proposedDay:string;chooseDeadline:boolean};
 const status:Record<Task['status'],string>={active:'В работе',review:'Ждёт приёмки',completed:'Завершено',canceled:'Отменено'};
 const moscowInput=(value:string|null)=>value?new Date(Date.parse(value)+10800000).toISOString().slice(0,16):'';
-const newDraft=(deadline:string):Draft=>({key:crypto.randomUUID(),assigneeId:'',title:'',instruction:'',deadline,deadlineReason:'',proposedDay:''});
+const newDraft=(deadline:string):Draft=>({key:crypto.randomUUID(),assigneeId:'',title:'',instruction:'',deadline,deadlineReason:'',proposedDay:'',chooseDeadline:false});
 
 export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,waitingClarification=false,openInitially=false,deadlineTime,step,onCloseStep}:{
  readOnly?:boolean;waitingClarification?:boolean;openInitially?:boolean;deadlineTime:string;task:Task;user:User;users:User[];open:(id:string)=>void;onCreated:()=>void;
  step?:TaskChecklistItem|null;onCloseStep?:()=>void;
 }){
  const limit=moscowInput(task.deadline);
+ const maxDeadline=task.deadline?moscowInput(delegatedDeadlineLimit(task.deadline)):undefined;
  const [links,setLinks]=useState<Links|null>(null),[show,setShow]=useState(openInitially),[targets,setTargets]=useState<DelegationTargets|null>(null);
  const [mode,setMode]=useState<'same'|'parts'>('same'),[assignees,setAssignees]=useState<string[]>([]),[stepId,setStepId]=useState<string>();
  const [common,setCommon]=useState(()=>newDraft(limit)),[parts,setParts]=useState(()=>[newDraft(limit)]);
@@ -77,8 +79,9 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
  }
  function draftPart(draft:Draft,assigneeId?:string):DelegationPart{
   return {assigneeId,title:mode==='parts'?draft.title.trim():undefined,instruction:draft.instruction.trim()||undefined,
-   deadline:draft.deadline?draft.deadline+':00+03:00':null,deadlineReason:draft.deadlineReason.trim()||undefined,
-   proposedDay:draft.proposedDay||undefined,checklistItemId:step?.id};
+   deadline:draft.chooseDeadline?undefined:draft.deadline?draft.deadline+':00+03:00':null,
+   deadlineReason:draft.deadlineReason.trim()||undefined,proposedDay:draft.proposedDay||undefined,checklistItemId:step?.id,
+   chooseDeadline:draft.chooseDeadline||undefined};
  }
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
@@ -113,23 +116,31 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
  }
  const pending=links?.copies.filter(copy=>copy.status==='active'||copy.status==='review')??[];
  function fields(draft:Draft,change:(value:Draft)=>void,peopleIds:string[]){
-  const policy=draft.deadline===limit?'normal':deadlinePolicy(draft.deadline&&draft.deadline+':00+03:00');
+  const iso=draft.deadline&&draft.deadline+':00+03:00';
+  const policy=draft.deadline===limit?'normal':deadlinePolicy(iso);
+  const needsReason=!!task.deadline&&!!iso&&needsDelegationDeadlineReason(task.deadline,iso);
   const workload=peopleIds.length===1?targets?.workload[peopleIds[0]]:undefined;
   const lastDay=draft.deadline.slice(0,10);
   return <div className="delegation-fields">
    {!!workload&&<small>В работе {workload.active} · в плане сегодня {workload.today} · просрочено {workload.overdue}</small>}
-   <label>Крайний срок поручения · МСК<input type="datetime-local" value={draft.deadline} max={limit||undefined} required={!!limit}
+   {task.deadline&&<label><input type="checkbox" checked={draft.chooseDeadline}
+    onChange={e=>change({...draft,chooseDeadline:e.target.checked,deadline:limit,deadlineReason:'',proposedDay:''})}/>
+    Крайний срок выбирает исполнитель</label>}
+   {draft.chooseDeadline?<small>Исполнитель сможет выбрать срок при планировании поручения. Если он выйдет за срок основной задачи, её срок тоже изменится.</small>:<>
+   <label>Крайний срок поручения · МСК<input type="datetime-local" value={draft.deadline} max={maxDeadline} required={!!limit}
     onChange={e=>{const deadline=e.target.value;change({...draft,deadline,proposedDay:deadline&&draft.proposedDay>deadline.slice(0,10)?'':draft.proposedDay});}}/></label>
-   {policy==='explanation'&&<label>Причина срока свыше трёх месяцев<textarea required minLength={12} maxLength={1000} value={draft.deadlineReason}
+   {limit&&draft.deadline>limit&&<small>Срок основной задачи тоже изменится. Постановщику придёт уведомление.</small>}
+   {(needsReason||policy==='explanation')&&<label>Причина переноса<textarea required minLength={policy==='explanation'?12:1} maxLength={1000} value={draft.deadlineReason}
     onChange={e=>change({...draft,deadlineReason:e.target.value})}/></label>}
    {policy==='excessive'&&<p className="red-text">Выберите срок в пределах шести месяцев.</p>}
-   {workload?.days?.length?<label>Предложить день работы<select value={draft.proposedDay} onChange={e=>change({...draft,proposedDay:e.target.value})}>
+   </>}
+   {!draft.chooseDeadline&&(workload?.days?.length?<label>Предложить планируемый день работы<select value={draft.proposedDay} onChange={e=>change({...draft,proposedDay:e.target.value})}>
     <option value="">Исполнитель сам выберет день</option>
     {workload.days.filter(day=>!lastDay||day.day<=lastDay).map(day=><option key={day.day} value={day.day}>
      {day.day.split('-').reverse().join('.')} · в плане {day.tasks}{day.day===workload.suggestedDay?' · рекомендуем':''}
     </option>)}
-   </select></label>:peopleIds.length>1&&<label>Предложить общий день работы<input type="date" max={lastDay||undefined} value={draft.proposedDay}
-    onChange={e=>change({...draft,proposedDay:e.target.value})}/></label>}
+   </select></label>:peopleIds.length>1&&<label>Предложить общий планируемый день работы<input type="date" max={lastDay||undefined} value={draft.proposedDay}
+    onChange={e=>change({...draft,proposedDay:e.target.value})}/></label>)}
    {workload?.days?.find(day=>day.day===(draft.proposedDay||workload.suggestedDay))?.fixed.map(slot=>
     <small key={slot.start}>Занято · {moscowInput(slot.start).slice(11)}–{moscowInput(slot.end).slice(11)} МСК</small>)}
    <label>{mode==='parts'?'Что именно сделать и какой нужен результат':'Общее уточнение для исполнителей'}
@@ -198,23 +209,18 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
      <button type="button" className={'button '+(mode==='parts'?'primary':'secondary')} aria-pressed={mode==='parts'} onClick={()=>setMode('parts')}>Разбить на части</button>
     </div>}
     {mode==='same'?<>
-     <fieldset className="delegation-people"><legend>Кому выдать поручение</legend>
-      {people.map(person=><label key={person.id}><input type="checkbox" checked={assignees.includes(person.id)}
-       disabled={!assignees.includes(person.id)&&assignees.length>=20}
-       onChange={e=>{
-        const checked=e.target.checked;
-        setAssignees(list=>checked?[...list,person.id]:list.filter(id=>id!==person.id));
-        setCommon(value=>({...value,proposedDay:''}));
-       }}/>{person.name}{defaultAssignee===person.id&&targets?.responsibility.source?' · '+responsibilityLabels[targets.responsibility.source]:''}</label>)}
-     </fieldset>
+     <SearchFilter label="Кому выдать поручение" caption="Кому выдать поручение" placeholder="Имя или филиал"
+      options={people.map(person=>({value:person.id,label:person.name,
+       hint:defaultAssignee===person.id&&targets?.responsibility.source?responsibilityLabels[targets.responsibility.source]:undefined}))}
+      values={assignees} onChange={ids=>{if(ids.length<=20){setAssignees(ids);setCommon(value=>({...value,proposedDay:''}));}}}/>
      {defaultAssignee&&!assignees.length&&<p>По умолчанию поручение получит {targets?.responsibility.managerName}.</p>}
      {fields(common,setCommon,assignees.length?assignees:defaultAssignee?[defaultAssignee]:[])}
     </>:<>
      {parts.map((draft,i)=><fieldset className="delegation-part" key={draft.key}><legend>Часть {i+1}</legend>
       <label>Название части<input value={draft.title} required maxLength={300} onChange={e=>setParts(list=>list.map(part=>part.key===draft.key?{...part,title:e.target.value}:part))}/></label>
-      <label>Исполнитель<select aria-label="Исполнитель" value={draft.assigneeId} required onChange={e=>setParts(list=>list.map(part=>part.key===draft.key?{...part,assigneeId:e.target.value,proposedDay:''}:part))}>
-       <option value="">Выберите</option>{people.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-      </select></label>
+      <SearchFilter label={'Исполнитель части '+(i+1)} caption="Исполнитель" placeholder="Имя или филиал"
+       options={people.map(person=>({value:person.id,label:person.name}))} value={draft.assigneeId}
+       onChange={assigneeId=>setParts(list=>list.map(part=>part.key===draft.key?{...part,assigneeId,proposedDay:''}:part))}/>
       {fields(draft,value=>setParts(list=>list.map(part=>part.key===draft.key?value:part)),draft.assigneeId?[draft.assigneeId]:[])}
       {parts.length>1&&<button type="button" className="text-button" onClick={()=>setParts(list=>list.filter(part=>part.key!==draft.key))}>Удалить часть</button>}
      </fieldset>)}

@@ -143,7 +143,7 @@ export async function deliverWebPush(now=new Date()){
   if(!claim.rowCount)continue;
   try{
    const hasAssignments=row.task_notice?.hasAssignments,hasDeadlines=row.task_notice?.hasDeadlines;
-   const body=row.weekend||row.management_notice?.kind==='calendar-reminder'?row.body.slice(0,220):row.acceptance?'Примите новые задачи и выберите день работы.':row.approval?row.body.slice(0,220):
+   const body=row.weekend||row.management_notice?.kind==='calendar-reminder'?row.body.slice(0,220):row.acceptance?'Примите новые задачи и выберите планируемый день работы.':row.approval?row.body.slice(0,220):
     row.fixed_plan?row.body.slice(0,200):row.personal_plan?'На сегодня запланирована задача.':
     (row.management_notice?.kind==='work-plan'||row.management_notice?.kind==='workday'&&row.management_notice.workPlanDay)?row.body.slice(0,220):row.management_notice?.kind==='plan-review'?'Проверьте, что осталось из плана на сегодня.':row.management_notice?'Поступило рабочее уведомление.':
     row.staff_review?'Поступила заявка на подключение.':hasAssignments&&hasDeadlines?'Проверьте сроки и новые задачи.':

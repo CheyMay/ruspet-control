@@ -375,12 +375,13 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.post('/api/tasks/:id/delegate',async(req,res)=>res.status(201).json(await delegateTask(req.actor,String(req.params.id),z.object({
   assigneeId:z.string().trim().min(1).max(100).optional(),companyId:z.uuid().optional(),responsibilityToken:z.string().regex(/^[a-f0-9]{64}$/).optional(),expectedVersion:z.number().int().positive(),
-  instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),deadlineReason:z.string().trim().max(1000).optional()
+  instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),
+  deadlineReason:z.string().trim().max(1000).optional(),chooseDeadline:z.boolean().optional()
  }).parse(req.body))));
  app.post('/api/tasks/:id/delegate/batch',async(req,res)=>{
   const part=z.object({assigneeId:z.string().trim().min(1).max(100).optional(),title:z.string().trim().min(1).max(300).optional(),
    instruction:z.string().trim().max(2000).optional(),deadline:date.nullable().optional(),proposedDay:z.iso.date().optional(),
-   deadlineReason:z.string().trim().max(1000).optional(),checklistItemId:z.uuid().optional()});
+   deadlineReason:z.string().trim().max(1000).optional(),checklistItemId:z.uuid().optional(),chooseDeadline:z.boolean().optional()});
   const input=z.object({expectedVersion:z.number().int().positive(),companyId:z.uuid().optional(),
    responsibilityToken:z.string().regex(/^[a-f0-9]{64}$/).optional(),parts:z.array(part).min(1).max(20)}).parse(req.body);
   await taskWrite(req,res,201,()=>delegateTasks(req.actor,String(req.params.id),input));

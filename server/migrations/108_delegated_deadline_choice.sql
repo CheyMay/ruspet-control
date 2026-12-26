@@ -1,0 +1,1 @@
+ALTER TABLE personal_task_plans ADD COLUMN delegated_deadline_base timestamptz;

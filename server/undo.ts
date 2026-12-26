@@ -27,7 +27,7 @@ async function syncUndoPlan(db:Db,taskId:string,before:ActionState,after:ActionS
  if(await spawnedTasks(db,originalIds))return {cancelIds,problem:'После этого действия автоматизация уже создала новые задачи.'};
  if((await db.query(`SELECT 1 FROM task_events WHERE id=ANY($1::uuid[]) AND kind='personal_plan_changed'
   AND data->>'origin'='approved_deadline' LIMIT 1`,[originalIds])).rowCount)
-  return {cancelIds,problem:'Вместе со сроком был изменён день работы. Подайте новый запрос изменения срока и плана.'};
+  return {cancelIds,problem:'Вместе со сроком был изменён планируемый день работы. Подайте новый запрос изменения срока и плана.'};
  const operations=(await db.query(`SELECT event_id,state,phase,attempts,payload,result_external_id FROM bitrix_operations
   WHERE event_id=ANY($1::uuid[]) ORDER BY sequence${lock?' FOR UPDATE':''}`,[originalIds])).rows;
  for(const op of operations){

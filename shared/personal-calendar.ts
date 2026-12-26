@@ -15,6 +15,7 @@ export function assignmentPlanLabel(task:Pick<Task,'deadline'|'fixed_start'|'fix
 export type TaskPersonalPlan={
  epoch:number;revision:number;needsAcceptance:boolean;acceptedAt:string|null;plannedDay:string|null;
  plannedAt:string|null; suggestedDay?:string|null; suggestedByManager?:boolean; planReason?:string|null; reviewOn?:string|null; deferredFrom?:string|null;
+ delegatedDeadlineBase?:string|null;
 };
 export type CalendarDeadline=Pick<Task,'id'|'bitrix_id'|'local_number'|'title'|'deadline'|'status'>&{version?:number};
 export type DayWorkload={day:string;tasks:number;fixed:{start:string;end:string}[]};

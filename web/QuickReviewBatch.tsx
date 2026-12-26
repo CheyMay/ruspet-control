@@ -1,21 +1,18 @@
 import {useState} from 'react';
 import {api} from './api.js';
-import {businessDay} from '../shared/queues.js';
 import {taskNumber} from '../shared/task-number.js';
 import type {QuickReviewItem} from '../shared/quick-review.js';
 import type {Approval} from '../shared/types.js';
 import {TaskId} from './TaskId.js';
 
-export type BatchMode='plan'|'accept';
 type BatchError={item:QuickReviewItem;error:string};
 type Result={id:string;state?:string;error?:string};
 
-export function QuickReviewBatch({mode,items,approvalFor,close,saved,lock}:{
- mode:BatchMode;items:QuickReviewItem[];approvalFor:(item:QuickReviewItem)=>Approval|undefined;
+export function QuickReviewBatch({items,approvalFor,close,saved,lock}:{
+ items:QuickReviewItem[];approvalFor:(item:QuickReviewItem)=>Approval|undefined;
  close:()=>void;saved:(keys:string[])=>void;lock:(value:boolean)=>void;
 }){
- const today=businessDay(new Date());
- const [day,setDay]=useState(today),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false);
+ const [selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[failures,setFailures]=useState<BatchError[]>([]);
  const visible=[...items,...failures.filter(row=>!items.some(item=>item.key===row.item.key)).map(row=>row.item)];
  const chosen=items.filter(item=>selected.includes(item.key));
@@ -23,10 +20,7 @@ export function QuickReviewBatch({mode,items,approvalFor,close,saved,lock}:{
   if(!chosen.length||chosen.length>30||busy)return;
   setBusy(true);lock(true);setError('');setNotice('');
   try{
-   const result=mode==='plan'?
-    await api<{results:Result[]}>('/personal-calendar/bulk-plan','POST',
-     {ids:chosen.map(item=>item.task.id),plannedDay:day,missedIds:chosen.filter(item=>item.kind==='replan').map(item=>item.task.id)},{timeout:20000}):
-    await api<{results:Result[]}>('/tasks/bulk-accept-results','POST',chosen.map(item=>{
+   const result=await api<{results:Result[]}>('/tasks/bulk-accept-results','POST',chosen.map(item=>{
      const approval=approvalFor(item);
      return {id:item.task.id,version:item.task.version,
       approval:approval?{id:approval.id,step:approval.current_step,revision:approval.action_revision}:null};
@@ -47,7 +41,7 @@ export function QuickReviewBatch({mode,items,approvalFor,close,saved,lock}:{
   finally{setBusy(false);lock(false);}
  }
  return <form className="panel quick-review-batch" onSubmit={event=>{event.preventDefault();void submit();}}>
-  <div className="panel-heading"><h2>{mode==='plan'?'Массовое планирование':'Массовая приёмка'}</h2>
+  <div className="panel-heading"><h2>Массовая приёмка</h2>
    <button type="button" className="text-button" disabled={busy} onClick={close}>К карточкам</button></div>
   {notice&&<p role="status">{notice}</p>}
   {error&&<p className="red-text" role="alert">{error}</p>}
@@ -65,8 +59,7 @@ export function QuickReviewBatch({mode,items,approvalFor,close,saved,lock}:{
      {failure&&<small className="red-text">{failure.error}</small>}</li>;
    })}</ul>
    <div className="calendar-actions">
-    {mode==='plan'&&<label>День работы · МСК<input type="date" min={today} required value={day} onChange={event=>setDay(event.target.value)}/></label>}
-    <button className="button primary" disabled={!chosen.length||busy}>{mode==='plan'?'Запланировать':'Принять результаты'} · {chosen.length}</button>
+    <button className="button primary" disabled={!chosen.length||busy}>Принять результаты · {chosen.length}</button>
    </div>
   </>}
  </form>;

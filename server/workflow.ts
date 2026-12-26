@@ -14,6 +14,7 @@ import {canEditTaskPrice} from '../shared/task-edit.js';
 import {taskPrice} from '../shared/pricing.js';
 import {plannedInterval} from '../shared/analytics.js';
 import {lockDelegationChain} from './delegation-lock.js';
+import {changeDelegationDeadline,checkDelegationExtension} from './delegation-deadline.js';
 import {taskEditAccess,useTaskEditPermission} from './task-edit-permissions.js';
 import {approvalHierarchy,approvalScope,withTaskApprovalWatches} from './approval-hierarchy.js';
 import {bitrixAllowsDirectCompletion,activeTaskApproval,canComplete,canReview} from '../shared/actions.js';
@@ -133,7 +134,7 @@ async function insertTask(db:Db,u:User,input:TaskInput,origin?:{kind:'delegation
  if((!delegated||input.deadline!==delegated.deadline)&&input.deadline&&(input.plannedEnd||input.plannedStart))checkAssignmentPlanDeadline((input.plannedEnd||input.plannedStart)!,input.deadline);
  if(input.companyId&&!delegated&&input.companyId!==copy?.company_id)await getCompany(u,input.companyId);
  const owner=delegated?(await db.query<User>('SELECT * FROM users WHERE id=$1',[input.assigneeId])).rows[0]:await validateTaskAssignment(db,u,input),id='L-'+randomUUID().slice(0,8);
- assert(!input.workDay||!input.fixedTime,400,'Выберите день работы или фиксированное время.');
+ assert(!input.workDay||!input.fixedTime,400,'Выберите планируемый день работы или фиксированное время.');
  if(input.workDay||input.fixedTime)assert(isWorkingUser(u,owner.id)&&!delegated,403,'Запланировать при создании можно задачу для себя.');
  const source=delegated??copy;
  const priceRequired=input.priceRequired??(source?source.price_required??null:input.price===undefined?false:null);
@@ -272,6 +273,22 @@ async function issueDelegations(actor:User,id:string,options:{expectedVersion:nu
   if(options.companyId&&!globalAccess(actor))assert(responsibility?.managerId,403,'Выберите клиента, с которым работает ваш подчинённый.');
   const {rows:open}=await db.query<Pick<Task,'id'|'assignee_id'|'delegation_part'>>(
    "SELECT id,assignee_id,delegation_part FROM tasks WHERE delegated_from_id=$1 AND status IN ('active','review')",[id]);
+  let latestExtension:{deadline:string;reason:string}|null=null;
+  for(const part of parts){
+   if(part.chooseDeadline){
+    assert(source.deadline,400,'Сначала укажите крайний срок основной задачи.');
+    assert(part.deadline===undefined||part.deadline===source.deadline,400,'Крайний срок поручения выберет исполнитель.');
+   }else if(source.deadline){
+    assert(part.deadline!==null,400,'Укажите крайний срок поручения.');
+    if(part.deadline&&Date.parse(part.deadline)>Date.parse(source.deadline)){
+     checkDelegationExtension(source.deadline,part.deadline,part.deadlineReason);
+     if(!latestExtension||Date.parse(part.deadline)>Date.parse(latestExtension.deadline)){
+      latestExtension={deadline:part.deadline,reason:part.deadlineReason?.trim()||'Указан срок поручения.'};
+     }
+    }
+   }
+  }
+  if(latestExtension)await changeDelegationDeadline(db,actor,source,latestExtension.deadline,latestExtension.reason,true);
   const created=[];
   for(const part of parts){
    if(!part.assigneeId)assert(responsibility?.managerId,422,responsibility?.reason||'Выберите исполнителя вручную.');
@@ -284,7 +301,6 @@ async function issueDelegations(actor:User,id:string,options:{expectedVersion:nu
    assert(!duplicate,409,duplicate?'У сотрудника уже есть такое поручение #'+duplicate.id+'.':'');
    const instruction=part.instruction?.trim()??'';
    const deadline=part.deadline===undefined?source.deadline:part.deadline;
-   if(source.deadline)assert(deadline&&Date.parse(deadline)<=Date.parse(source.deadline),400,'Срок поручения должен быть в пределах срока исходной задачи.');
    if(part.proposedDay)checkPersonalPlanDay(part.proposedDay,deadline);
    const inherited=plannedInterval(source),planLimit=inherited.end??inherited.start;
    const plan=title||deadline&&source.deadline!==deadline&&planLimit&&Date.parse(planLimit)>Date.parse(deadline)?
@@ -298,10 +314,17 @@ async function issueDelegations(actor:User,id:string,options:{expectedVersion:nu
     parentId:source.parent_id??null,companyId:source.company_id??responsibility?.confirmedCompanyId??null,customFields:source.custom_fields},
     {kind:'delegation',task:source,part:title??undefined},actor);
    if(part.checklistItemId)await linkChecklistAction(db,actor,source.id,part.checklistItemId,copy.id);
-   if(part.proposedDay){
-    await db.query(`INSERT INTO personal_task_plans(task_id,assignment_epoch,user_id,proposed_day)
-     VALUES($1,1,$2,$3) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET proposed_day=EXCLUDED.proposed_day`,
-     [copy.id,target.id,part.proposedDay]);
+   if(part.proposedDay||part.chooseDeadline){
+    assert(!part.chooseDeadline||target.id!==manager.id,400,'При делегировании себе укажите крайний срок сразу.');
+    const base=part.chooseDeadline?source.deadline:null;
+    await db.query(`INSERT INTO personal_task_plans AS p(task_id,assignment_epoch,user_id,proposed_day,delegated_deadline_base,requires_acceptance)
+     VALUES($1,1,$2,$3,$4,$4::timestamptz IS NOT NULL) ON CONFLICT(task_id,assignment_epoch) DO UPDATE SET
+      proposed_day=EXCLUDED.proposed_day,delegated_deadline_base=EXCLUDED.delegated_deadline_base,
+      requires_acceptance=p.requires_acceptance OR EXCLUDED.requires_acceptance`,[copy.id,target.id,part.proposedDay??null,base]);
+    if(base){
+     const task=(await db.query<Task>('SELECT * FROM tasks WHERE id=$1',[copy.id])).rows[0];
+     await notifyTaskAssignment(db,task,actor.id,'Вам делегировали задачу');
+    }
    }
    await event(db,source.id,actor.id,'task_delegated','Создано поручение #'+copy.id+' для '+target.name,
     {delegatedTaskId:copy.id,assigneeId:target.id,part:title,instruction,onBehalfOf:manager.id,responsibility,proposedDay:part.proposedDay});

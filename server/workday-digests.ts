@@ -101,9 +101,9 @@ async function workPlanBodies(now:Date,slot:'morning'|'evening'){
   };
   append('Крайний срок',list.filter(task=>task.deadline&&businessDay(task.deadline)===day));
   append('Просрочено',list.filter(task=>task.deadline&&businessDay(task.deadline)<today));
-  append('Пропущен день работы',list.filter(task=>!task.fixed_start&&task.plan_day&&task.plan_day<today));
-  if(slot==='morning')append('Без дня работы',list.filter(task=>!task.fixed_start&&!task.plan_day&&task.plan_due));
-  append('День работы',list.filter(task=>!task.fixed_start&&task.plan_day===day));
+  append('Пропущен планируемый день работы',list.filter(task=>!task.fixed_start&&task.plan_day&&task.plan_day<today));
+  if(slot==='morning')append('Без планируемого дня работы',list.filter(task=>!task.fixed_start&&!task.plan_day&&task.plan_due));
+  append('Планируемый день работы',list.filter(task=>!task.fixed_start&&task.plan_day===day));
   append('Фиксированное время',list.filter(task=>task.fixed_start&&businessDay(task.fixed_start)===day)
    .map(task=>({...task,title:new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}).format(new Date(task.fixed_start!))+' · '+task.title})));
   if(slot==='evening')append('Осталось по плану сегодня',list.filter(task=>task.plan_day===today||task.fixed_start&&businessDay(task.fixed_start)===today));

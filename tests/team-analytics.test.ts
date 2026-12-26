@@ -131,6 +131,11 @@ test('director sees company, authorized deputy sees sales, org leader keeps empl
  const sales=await analytics.analyticsOverview(person('deputy'),[],'day',now);
  assert.equal(company.numbers.remaining.overdue,sales.numbers.remaining.overdue+1);
  assert(sales.rows.some(row=>row.label==='Команда продаж'));
+ const crimeaRep=sales.breakdown.find(row=>row.path.join('|')==='sales:branches|branch:Крым|person:rep-crimea');
+ assert(crimeaRep);
+ const crimeaRepDetail=await analytics.analyticsOverview(person('deputy'),crimeaRep.path,'day',now);
+ assert.deepEqual(crimeaRep.numbers.planning,crimeaRepDetail.planning);
+ assert.deepEqual(crimeaRep.numbers.remaining,crimeaRepDetail.numbers.remaining);
  const branches=await analytics.analyticsOverview(person('deputy'),['sales:branches'],'day',now);
  assert(branches.rows.some(row=>row.label==='На сверку'&&row.numbers.remaining.today===1));
  const lead=await analytics.analyticsOverview(person('head-crimea'),[],'day',now);

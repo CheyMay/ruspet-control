@@ -5,17 +5,17 @@ import {api} from './api.js';
 type Alert={id:string;task_id:string|null;body:string;due_at:string;expires_at:string;acknowledged_at:string|null;canceled_at:string|null};
 const format=new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'short',timeStyle:'short'});
 
-export function ReminderInbox({userId,readOnly=false,open,onChange}:{
- userId:string;readOnly?:boolean;open:(id:string)=>void;onChange:()=>Promise<unknown>;
+export function ReminderInbox({userId,readOnly=false,compact=false,open,onChange}:{
+ userId:string;readOnly?:boolean;compact?:boolean;open:(id:string)=>void;onChange:()=>Promise<unknown>;
 }){
  const [alerts,setAlerts]=useState<Alert[]|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>{
   let live=true;
   const load=()=>api<Alert[]>('/alerts').then(value=>{if(live){setAlerts(value);setError('');}}).catch(e=>{if(live)setError(e.message);});
   void load();
-  const timer=setInterval(load,30000);
+  const timer=compact?undefined:setInterval(load,30000);
   return()=>{live=false;clearInterval(timer);};
- },[userId]);
+ },[userId,compact]);
  const now=Date.now();
  const active:Alert[]=[],upcoming:Alert[]=[],history:Alert[]=[];
  for(const alert of alerts??[]){
@@ -47,14 +47,14 @@ export function ReminderInbox({userId,readOnly=false,open,onChange}:{
   </article>;
  }
 
- return <section className="panel reminder-inbox">
-  <h2>Напоминания</h2>
+ return <section className={compact?'reminder-inbox':'panel reminder-inbox'}>
+  {!compact&&<h2>Напоминания</h2>}
   {error&&<p className="alert error" role="alert">{error}</p>}
   {!alerts&&!error&&<p role="status">Загружаем напоминания…</p>}
   {alerts&&<>
    {active.length?active.map(alert=>row(alert,'active')):<p className="empty">Сейчас нет напоминаний к просмотру.</p>}
    {upcoming.length>0&&<details className="report-more"><summary>Запланированные · {upcoming.length}</summary>{upcoming.map(alert=>row(alert,'upcoming'))}</details>}
-   {history.length>0&&<details className="report-more"><summary>История · {history.length}</summary>{history.map(alert=>row(alert,'history'))}</details>}
+   {!compact&&history.length>0&&<details className="report-more"><summary>История · {history.length}</summary>{history.map(alert=>row(alert,'history'))}</details>}
   </>}
  </section>;
 }
