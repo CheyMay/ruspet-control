@@ -705,7 +705,7 @@ test('an unacknowledged assignment stays pending and combined acceptance with pl
  const {notifyWorkPlans}=await import('../server/workday-digests.js');
  await notifyWorkPlans(at(plannedDay,'09:00'),'morning');
  const {rows:[notice]}=await db.pool.query('SELECT body FROM outbox WHERE dedupe_key=$1',['work-plan:morning:'+plannedDay+':'+actor.id]);
- assert.match(notice.body,/День работы/);
+ assert.match(notice.body,/Планируемый день работы/);
  assert.match(notice.body,/Назначение с отдельным личным планом/);
  assert.equal((await db.pool.query('SELECT 1 FROM task_alerts WHERE task_id=$1',[id])).rowCount,0);
 });

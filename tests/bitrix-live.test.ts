@@ -100,7 +100,8 @@ test('verified event mode skips background task scans and reads an idle task onl
 });
 
 test('an empty remote task blocks queued writes and exposes their dependency to admins',async()=>{
- const task=await makeLinked('9798');
+ const externalId='989801';
+ const task=await makeLinked(externalId);
  const head=randomUUID(),next=randomUUID();
  const operation=(version:number)=>JSON.stringify({kind:'deadline_changed',data:{after:{...task,version}}});
  await db.pool.query(`INSERT INTO task_events(id,task_id,actor_id,kind,message,data)
@@ -122,7 +123,7 @@ test('an empty remote task blocks queued writes and exposes their dependency to 
   assert.match(waiting?.blocked_by?.error??'',/не показывает эту задачу/);
   const blocked=(await exchangeOperations(admin,'outboundErrors',0)).rows.find(row=>row.key===head);
   assert.equal(blocked?.attempts,1);
-  assert.equal(blocked?.external_id,'9798');
+  assert.equal(blocked?.external_id,externalId);
   await assert.rejects(exchangeOperations(anna,'outboundErrors',0),/администратору/);
  }finally{
   await db.pool.query("UPDATE bitrix_operations SET state='canceled' WHERE event_id=ANY($1::uuid[])",[[head,next]]);
