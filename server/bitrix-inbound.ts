@@ -13,7 +13,7 @@ import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
 import {bitrixChangeAuthor,excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
-import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
+import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
 import {checklistResource,preferencesResource,refreshBitrixChecklist,refreshBitrixPreferences,refreshBitrixResultSetting,resultSettingResource} from './bitrix-task-details.js';
 import {refreshTaskBitrixFile,taskFileResource} from './bitrix-task-files.js';
@@ -378,9 +378,10 @@ export async function discoverInboundTasks(request:BitrixRequest,since:string,ow
 async function refreshTask(request:BitrixRequest,item:QueueRow){
  const id=item.external_id;
  try{
-  const result=await request<{task:Record<string,unknown>}>('tasks.task.get',{taskId:id,select:selection()});
-  assert(bitrixId(result.task?.id)===id,409,'Битрикс24 вернул другой ID задачи.');
-  return await applyTask(request,result.task,item.resource===newTaskResource);
+  const result=await request<{task:Record<string,unknown>}|[]>('tasks.task.get',{taskId:id,select:selection()});
+  const task=requireBitrixTask(result);
+  assert(task&&bitrixId(fieldValue(task,'ID'))===id,409,'Битрикс24 вернул другой ID задачи.');
+  return await applyTask(request,task,item.resource===newTaskResource);
  }catch(error){
   if(!item.delete_hint||!(error instanceof BitrixError)||error.code!=='ERROR_TASK_NOT_FOUND')throw error;
   await pool.query(`UPDATE bitrix_task_links SET conflict='Битрикс24 сообщил об удалении. Локальная задача сохранена.',checked_at=now()
@@ -433,12 +434,22 @@ export async function tickInboundTasks(request:BitrixRequest,id?:string){
     WHERE portal=$1 AND resource=$2 AND external_id=$3 AND state='blocked' AND error=$5`,
     [portal,commentsResource,item.external_id,ignored,missingDiscussionLink]);
    return {resource:item.resource,id:item.external_id,result};
-  }catch(error){
+  }catch(cause){
+   let error=cause;
+   const detail=[commentsResource,checklistResource,preferencesResource].includes(item.resource);
+   if(detail&&cause instanceof BitrixError&&cause.http?.layer==='balancer'&&cause.http.status===500){
+    try{
+     requireBitrixTask(await request<{task?:Record<string,unknown>}|[]>('tasks.task.get',{taskId:item.external_id,select:['ID']}));
+    }catch(check){
+     if(check instanceof BitrixError&&['TASK_NOT_VISIBLE','ERROR_TASK_NOT_FOUND','ACCESS_DENIED'].includes(check.code??''))error=check;
+    }
+   }
    const transient=!(error instanceof AppError)&&(!(error instanceof BitrixError)||
     error.disposition==='uncertain'||['QUERY_LIMIT_EXCEEDED','OPERATION_TIME_LIMIT','OVERLOAD_LIMIT'].includes(error.code??''));
    const message=error instanceof BitrixError||error instanceof AppError?error.message:'Ошибка локальной сверки задачи.';
-   await pool.query(`UPDATE bitrix_refresh_queue SET state=$5,error=$6,retry_at=now()+interval '2 minutes'
-    WHERE portal=$1 AND resource=$2 AND external_id=$3 AND generation=$4`,[...args,transient?'failed':'blocked',message]);
+   await pool.query(`UPDATE bitrix_refresh_queue SET state=$5,error=$6,
+    retry_at=CASE WHEN $5='failed' THEN now()+make_interval(mins=>$7::int) END
+    WHERE portal=$1 AND resource=$2 AND external_id=$3 AND generation=$4`,[...args,transient?'failed':'blocked',message,detail?10:2]);
    return {resource:item.resource,id:item.external_id,error:message,transient};
   }
  }finally{

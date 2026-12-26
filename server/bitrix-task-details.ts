@@ -39,7 +39,7 @@ export function normalizeBitrixChecklist(rows:unknown,externalId:string):BitrixC
 }
 
 export async function refreshBitrixChecklist(request:BitrixRequest,externalId:string){
- const result=await request('task.checklistitem.getlist',{TASKID:externalId,ORDER:{SORT_INDEX:'ASC',ID:'ASC'}});
+ const result=await request('task.checklistitem.getlist',{TASKID:externalId});
  const items=normalizeBitrixChecklist(result,externalId);
  const saved=await pool.query(`INSERT INTO bitrix_task_checklists(task_id,external_id,items)
   SELECT task_id,external_id,$2 FROM bitrix_task_links WHERE external_id=$1

@@ -99,6 +99,37 @@ test('verified event mode skips background task scans and reads an idle task onl
  await db.pool.query('UPDATE bitrix_event_capture SET enabled=false,verified_at=NULL WHERE id=1');await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
 });
 
+test('an empty remote task blocks queued writes and exposes their dependency to admins',async()=>{
+ const task=await makeLinked('9798');
+ const head=randomUUID(),next=randomUUID();
+ const operation=(version:number)=>JSON.stringify({kind:'deadline_changed',data:{after:{...task,version}}});
+ await db.pool.query(`INSERT INTO task_events(id,task_id,actor_id,kind,message,data)
+  VALUES ($1,$3,$4,'deadline_changed','Срок перенесён','{}'),($2,$3,$4,'deadline_changed','Срок перенесён','{}')`,
+  [head,next,task.id,director.id]);
+ await db.pool.query(`INSERT INTO bitrix_operations(event_id,task_id,payload) VALUES ($1,$3,$4),($2,$3,$5)`,
+  [head,next,task.id,operation(task.version),operation(task.version+1)]);
+ const readOnly:BitrixRequest=async<T>(method:BitrixMethod)=>{
+  assert.equal(method,'tasks.task.get');
+  return [] as T;
+ };
+ try{
+  await live.tickLiveSync(readOnly,{taskIds:[task.id],poll:false});
+  const {exchangeOperations}=await import('../server/bitrix-monitoring.js');
+  const admin={...director,role:'admin' as const};
+  const waiting=(await exchangeOperations(admin,'outboundWaiting',0)).rows.find(row=>row.key===next);
+  assert.equal(waiting?.blocked_by?.state,'blocked');
+  assert.equal(waiting?.blocked_by?.kind,'deadline_changed');
+  assert.match(waiting?.blocked_by?.error??'',/не показывает эту задачу/);
+  const blocked=(await exchangeOperations(admin,'outboundErrors',0)).rows.find(row=>row.key===head);
+  assert.equal(blocked?.attempts,1);
+  assert.equal(blocked?.external_id,'9798');
+  await assert.rejects(exchangeOperations(anna,'outboundErrors',0),/администратору/);
+ }finally{
+  await db.pool.query("UPDATE bitrix_operations SET state='canceled' WHERE event_id=ANY($1::uuid[])",[[head,next]]);
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+ }
+});
+
 test('a root task blocked before creation uses the linked employee and keeps the local owner on refresh',async()=>{
  const root=(await db.pool.query<User>(`INSERT INTO users(id,name,role,branch_id,position,root_access)
   VALUES('fixture-root','Владелец','admin','Офис','Владелец',true) RETURNING *`)).rows[0];

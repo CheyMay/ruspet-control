@@ -10,7 +10,17 @@ export type BitrixMethod='tasks.task.list'|'tasks.task.get'|'tasks.task.add'|'ta
 const knownErrors=new Set(['QUERY_LIMIT_EXCEEDED','OPERATION_TIME_LIMIT','NO_AUTH_FOUND','ACCESS_DENIED','OVERLOAD_LIMIT','ERROR_TASK_NOT_FOUND','WRONG_AUTH_TYPE','WRONG_LICENSE','ERROR_METHOD_NOT_FOUND','ERROR_NOT_FOUND','NOT_FOUND','insufficient_scope','expired_token','invalid_token']);
 const inboundMethods=new Set<BitrixMethod>(['tasks.task.list','tasks.task.get','tasks.task.getFields','tasks.task.history.list','user.get','department.get','im.dialog.messages.get',
  'task.commentitem.getlist','tasks.task.result.list','task.checklistitem.getlist','disk.attachedObject.get','disk.file.get']);
-export class BitrixError extends Error {constructor(message:string,public disposition:'rejected'|'uncertain'='rejected',public code:string|null=null,public retryAt:string|null=null){super(message);}}
+export class BitrixError extends Error {
+ constructor(message:string,public disposition:'rejected'|'uncertain'='rejected',public code:string|null=null,
+  public retryAt:string|null=null,public http?:{status:number;layer:'bitrix'|'balancer'}){super(message);}
+}
+
+export function requireBitrixTask<T extends Record<string,unknown>>(result:{task?:T}|[]){
+ if(Array.isArray(result)&&result.length===0){
+  throw new BitrixError('Битрикс24 не показывает эту задачу вебхуку. Проверьте доступ и наличие задачи в портале.','rejected','TASK_NOT_VISIBLE');
+ }
+ return Array.isArray(result)?undefined:result?.task;
+}
 
 export function inboundTransportAllowed(mode:string|undefined){
  return mode==='balancer'||mode==='direct'&&process.env.BITRIX_INBOUND_ALLOW_DIRECT==='true';
@@ -98,7 +108,8 @@ export async function bitrixClient(options:{application?:boolean}={}):Promise<Bi
    }
    if(!response.ok||body?.error||!body||!Object.hasOwn(body,'result')){
     const rejected=['QUERY_LIMIT_EXCEEDED','OPERATION_TIME_LIMIT','OVERLOAD_LIMIT'].includes(body?.error)||response.layer==='bitrix'&&response.status===429||response.status<500&&response.status!==408&&!!body?.error;
-    throw new BitrixError(knownErrors.has(body?.error)?body.error:`Ошибка ответа ${response.layer==='balancer'?'балансировщика':'REST Битрикс24'} (HTTP ${response.status}).`,rejected?'rejected':'uncertain',knownErrors.has(body?.error)?body.error:null);
+    throw new BitrixError(knownErrors.has(body?.error)?body.error:`Ошибка ответа ${response.layer==='balancer'?'балансировщика':'REST Битрикс24'} (HTTP ${response.status}).`,
+     rejected?'rejected':'uncertain',knownErrors.has(body?.error)?body.error:null,null,{status:response.status,layer:response.layer});
    }
    await db.query('UPDATE bitrix_rest_gate SET last_success_at=clock_timestamp() WHERE id=1');
    observe?.({next:body.next,total:body.total,time:body.time});

@@ -20,14 +20,20 @@ const inboundResources:Record<string,string>={
  'tasks.task.update':'Изменение задачи','tasks.task.result.add':'Запись результата','tasks.task.complete':'Завершение задачи',
  'tasks.task.approve':'Приёмка задачи','tasks.task.add':'Создание задачи',
 };
+const outboundKinds:Record<string,string>={
+ created:'Создание задачи',task_edited:'Изменение задачи',deadline_changed:'Перенос крайнего срока',
+ review_submitted:'Отправка на приёмку',task_completed:'Завершение задачи',approval_requested:'Запрос согласования',
+ comment:'Добавление комментария',comment_edited:'Изменение комментария',comment_deleted:'Удаление комментария',
+ bitrix_checklist_change:'Изменение чек-листа',bitrix_members_change:'Изменение состава участников',
+};
 const fieldLabels:Record<string,string>={title:'название',description:'описание',deadline:'крайний срок',
  status:'статус',assignee_id:'исполнитель',creator_id:'постановщик',price:'цена',
  bitrix_task_control:'приёмка',result_required:'обязательный результат'};
 const plainError=(value:string)=>value.replace(/\b[a-z_]+\b/g,part=>Object.hasOwn(fieldLabels,part)?fieldLabels[part]:part);
 const fieldValue=(value:unknown)=>value===null||value===undefined?'—':typeof value==='object'?JSON.stringify(value):String(value);
 
-export function BitrixExchangeQueue({queue,open,updated,refreshKey,close}:{
- queue:ExchangeQueue;open:(id:string)=>void;updated:()=>void;refreshKey:string;close:()=>void;
+export function BitrixExchangeQueue({queue,open,updated,refreshKey,close,readOnly=false}:{
+ queue:ExchangeQueue;open:(id:string)=>void;updated:()=>void;refreshKey:string;close:()=>void;readOnly?:boolean;
 }){
  const [page,setPage]=useState(0),[result,setResult]=useState<ExchangeOperations>();
  const [selection,setSelection]=useState<Row>(),[comparison,setComparison]=useState<ExchangeComparison>();
@@ -94,21 +100,29 @@ export function BitrixExchangeQueue({queue,open,updated,refreshKey,close}:{
    const expanded=selection?.key===row.key;
    const wasRemoved=retained?.key===row.key;
    const stamp=(tracking&&taskRefresh.checkedAt)||row.at;
+   const operation=row.kind?outboundKinds[row.kind]??'Изменение задачи':row.phase?inboundResources[row.phase]:undefined;
+   const olderVersion=row.queued_version!=null&&row.current_version!=null&&row.queued_version<row.current_version;
    return <Fragment key={row.key}><tr>
    <td>{row.number&&<TaskId number={row.number}/>}
     {row.task_id&&<button className="text-button exchange-task-link" onClick={()=>open(row.task_id!)}>{row.title||'Открыть задачу'}</button>}</td>
    <td>{tracking&&taskRefresh.busy?'Сверка запущена':wasRemoved?'Вышла из очереди':states[row.state]??'Ожидает проверки'}
-    {row.phase&&inboundResources[row.phase]&&<small>{inboundResources[row.phase]}</small>}
+    {operation&&<small>{operation}</small>}
     {stamp&&<small>{queue==='conflicts'||tracking&&taskRefresh.checkedAt?'Проверка':'Запись'} · {moscowTimestamp(stamp)}</small>}</td>
    <td>{tracking&&taskRefresh.message?<p className="exchange-notice" role="status">{plainError(taskRefresh.message)}</p>:
-    row.error?plainError(row.error):'—'}</td>
+    row.error?plainError(row.error):row.blocked_by?'Ждёт предыдущую операцию по этой задаче.':'—'}
+    {row.blocked_by&&<small>Первая в очереди · {outboundKinds[row.blocked_by.kind]??'Изменение задачи'} · {states[row.blocked_by.state]??row.blocked_by.state}
+     {row.blocked_by.error&&' · '+plainError(row.blocked_by.error)}</small>}
+    {olderVersion&&<small>После постановки в очередь задача менялась · версия {row.queued_version} → {row.current_version}</small>}
+    {!!row.attempts&&<small>Попыток · {row.attempts}</small>}
+    {row.state==='failed'&&row.retry_at&&<small>Следующая попытка · {moscowTimestamp(row.retry_at)}</small>}</td>
    <td><div className="exchange-actions">
     {row.task_id&&<button className="text-button" aria-expanded={expanded}
      onClick={()=>setSelection(expanded?undefined:row)}>{expanded?'Скрыть сравнение':'Сравнить поля'}</button>}
-    {!wasRemoved&&row.state==='uncertain'&&<button className="button secondary" disabled={busy||row.verifying} onClick={()=>void act(row,'verify')}>
+    {!readOnly&&!wasRemoved&&row.state==='uncertain'&&<button className="button secondary" disabled={busy||row.verifying} onClick={()=>void act(row,'verify')}>
      {row.verifying?'Сверка в очереди':'Проверить исход'}</button>}
-    {!wasRemoved&&['failed','blocked'].includes(row.state)&&<button className="button secondary" disabled={busy} onClick={()=>void act(row,'retry')}>Повторить</button>}
-    {!wasRemoved&&row.state==='conflict'&&<button className="button secondary" disabled={busy} onClick={()=>void act(row,'refresh')}>{tracking&&busy?'Проверяем…':'Запросить сверку'}</button>}
+    {!readOnly&&!wasRemoved&&['failed','blocked'].includes(row.state)&&(queue==='inboundErrors'||!olderVersion)&&
+     <button className="button secondary" disabled={busy} onClick={()=>void act(row,'retry')}>Повторить</button>}
+    {!readOnly&&!wasRemoved&&row.state==='conflict'&&<button className="button secondary" disabled={busy} onClick={()=>void act(row,'refresh')}>{tracking&&busy?'Проверяем…':'Запросить сверку'}</button>}
    </div></td>
   </tr>
   {expanded&&<tr className="exchange-comparison-row"><td colSpan={4}><section aria-label="Различия между РУСПЭТ и Битрикс24">

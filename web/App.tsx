@@ -97,6 +97,7 @@ import type { Bootstrap, Task, User, TaskDetail, Rules, Approval, DeadlineTransf
 type TaskView=ReportView|'personal';
 const defaultTaskView:TaskView='personal';
 const PilotMonitoring=lazy(()=>import('./PilotMonitoring.js').then(module=>({default:module.PilotMonitoring})));
+const BitrixExchangeStatus=lazy(()=>import('./BitrixExchangeStatus.js').then(module=>({default:module.BitrixExchangeStatus})));
 const StaffOnboarding=lazy(()=>import('./StaffOnboarding.js').then(module=>({default:module.StaffOnboarding})));
 const BitrixArchiveStatus=lazy(()=>import('./BitrixArchiveStatus.js').then(module=>({default:module.BitrixArchiveStatus})));
 const PilotReadiness=lazy(()=>import('./PilotReadiness.js').then(module=>({default:module.PilotReadiness})));
@@ -1156,6 +1157,7 @@ export function App(){
     </section>}]:[]),
    ...(company?[{id:'automation',label:'Расписание отчётов',content:<Operations onChange={refresh} editable={data.user.role==='admin'}/>}]:[]),
    ...(data.user.role==='admin'?[
+    {id:'bitrix-exchange',label:'Обмен с Битрикс24',content:<BitrixExchangeStatus open={openTask}/>},
     {id:'system',label:'Система и подключения',content:<><SystemHealth/><PilotReadiness root={!!data.user.root_access}/><BitrixArchiveStatus/></>}
    ]:[])
   ]}/></WorkspaceSection>}

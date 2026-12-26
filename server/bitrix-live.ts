@@ -7,7 +7,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {pool,transaction,type Db} from './db.js';
-import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
+import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
 import {fetchResultRequired,fieldValue,fullSelection,readResultRequired,readTaskControl} from './bitrix-fields.js';
 import {resultSettingResource} from './bitrix-task-details.js';
 import {resultsResource} from './bitrix-results.js';
@@ -61,8 +61,10 @@ export async function enableLinkedExchange(request:BitrixRequest){
  });
 }
 export async function readLiveTask(request:BitrixRequest,externalId:string){
- const response=await request<{task:Record<string,unknown>}>('tasks.task.get',{taskId:externalId,select:await fullSelection()});
- const raw=response.task,normalized=remoteTask(raw||{});
+ const response=await request<{task:Record<string,unknown>}|[]>('tasks.task.get',{taskId:externalId,select:await fullSelection()});
+ const raw=requireBitrixTask(response);
+ assert(raw,502,'Битрикс24 не вернул данные задачи.');
+ const normalized=remoteTask(raw);
  assert(normalized.id===externalId,409,'Битрикс24 вернул другой ID задачи.');
  await stage(normalized,pool,raw);
  return raw;
@@ -536,7 +538,7 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
       !writing&&op.recovering&&error instanceof BitrixError&&(
        error.disposition==='uncertain'||attachmentPhases.includes(op.phase)||
        op.payload.kind==='bitrix_checklist_change'&&!!op.result_receipt);
-     const denied=error instanceof BitrixError&&['ACCESS_DENIED','insufficient_scope','NO_AUTH_FOUND','ERROR_TASK_NOT_FOUND','ERROR_METHOD_NOT_FOUND'].includes(error.code??'');
+     const denied=error instanceof BitrixError&&['ACCESS_DENIED','insufficient_scope','NO_AUTH_FOUND','ERROR_TASK_NOT_FOUND','ERROR_METHOD_NOT_FOUND','TASK_NOT_VISIBLE'].includes(error.code??'');
      const state=uncertain?'uncertain':denied||error instanceof Error&&'status' in error?'blocked':'failed';
      await pool.query('UPDATE bitrix_operations SET state=$2,error=$3,retry_at=$4,phase=coalesce($5,phase) WHERE event_id=$1',
       [op.event_id,state,message,new Date(Date.now()+Math.min(3600000,30000*2**Math.min(op.attempts,7))).toISOString(),
