@@ -65,7 +65,7 @@ export async function partnerTaskState(source:Partner,externalId:string){
   const {rows:messages}=await db.query(`SELECT id,author_id AS "authorId",approval_id AS "approvalId",body,kind,
    revision,created_at AS "createdAt",edited_at AS "editedAt" FROM comments
    WHERE task_id=$1 AND withdrawn_at IS NULL ORDER BY created_at,id`,[id]);
-  const {rows:results}=await db.query(`SELECT s.id,s.round,s.author_id AS "authorId",s.result AS body,s.state,
+  const {rows:results}=await db.query(`SELECT s.id,s.round,s.author_id AS "authorId",s.result AS body,s.result AS comment,s.state,
    s.reviewer_id AS "reviewerId",s.remark,s.submitted_at AS "submittedAt",s.decided_at AS "decidedAt",
    ARRAY(SELECT json_build_object('id',f.id,'name',f.name,'bytes',octet_length(f.content))
     FROM task_result_files f WHERE f.task_id=s.task_id AND f.submission_id=s.id ORDER BY f.id) AS files
@@ -79,7 +79,7 @@ export async function partnerTaskState(source:Partner,externalId:string){
   const externalIds=new Map(Object.entries(source.users).map(([ref,local])=>[local,ref]));
   const people=(await db.query<{id:string;name:string}>('SELECT id,name FROM users WHERE id=ANY($1) ORDER BY id',[[...users].filter(Boolean)])).rows
    .map(user=>({...user,externalId:externalIds.get(user.id)??null}));
-  return {externalId,revision:task.revision,changeId:task.change_id,changedAt:task.changed_at,
+  return {externalId,taskId:id,version:task.version,status:task.status,revision:task.revision,changeId:task.change_id,changedAt:task.changed_at,
    task:{id,number:taskNumber(task),version:task.version,status:task.status,title:task.title,description:task.description,
     creatorId:task.creator_id,assigneeId:task.assignee_id,creatorAcceptancePending:!!pendingCreator.rowCount,
     deadline:task.deadline,originalDeadline:task.original_deadline,transferCount:task.transfer_count,
@@ -91,7 +91,7 @@ export async function partnerTaskState(source:Partner,externalId:string){
     createdAt:task.created_at,updatedAt:task.updated_at,completedAt:task.completed_at},
    plan:{epoch:task.assignment_epoch,revision:plan?.revision??0,plannedDay:plan?.planned_at?businessDay(plan.planned_at):null,
     needsAcceptance:!!plan?.requires_acceptance&&!plan.accepted_at,acceptedAt:plan?.accepted_at??null},
-   people,checklist,results,messages,decisions,
+   people,checklist,results,messages:messages.map(message=>({...message,authorExternalId:externalIds.get(message.authorId)??null})),decisions,
    approvals:approvals.map(a=>({id:a.id,type:a.type,requesterId:a.requester_id,state:a.state,revision:a.action_revision,
     step:a.current_step,route:a.route.map(({userId,label})=>({userId,label})),cancelTask:a.cancel_task,
     reason:a.reason,plan:a.plan,proposedDeadline:a.proposed_deadline,approvedDeadline:a.approved_deadline,

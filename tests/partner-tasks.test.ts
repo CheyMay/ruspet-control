@@ -163,13 +163,17 @@ test('review, files, approval chat and a local decision synchronize without bypa
  await service.addComment(author,taskId,'Всё проверено',approval.id);
  const updated=await call('/state/'+externalId);
  assert.deepEqual(updated.messages.filter((m:any)=>m.approvalId===approval.id).map((m:any)=>m.body),[message.body,'Всё проверено']);
+ assert.deepEqual(updated.messages.filter((m:any)=>m.approvalId===approval.id).map((m:any)=>[m.authorId,m.authorExternalId]),
+  [['anna','worker'],['ivan','author']]);
  await call('/changes/'+updated.changeId+'/ack',{});
  await service.decide(author,approval.id,{decision:'approve',comment:'Принято',expectedRevision:approval.revision,expectedStep:approval.step});
  const changes=(await call('/changes')).changes;
  assert.equal(changes.find((item:any)=>item.externalId===externalId).status,'completed');
  const closed=await call('/state/'+externalId);
  assert.equal(closed.task.status,'completed');
+ assert.deepEqual([closed.taskId,closed.version,closed.status],[taskId,closed.task.version,'completed']);
  assert.equal(closed.results[1].state,'accepted');
+ assert.equal(closed.results[1].comment,closed.results[1].body);
  assert.equal(closed.decisions[0].comment,'Принято');
 });
 
