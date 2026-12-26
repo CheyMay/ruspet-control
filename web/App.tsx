@@ -1515,7 +1515,8 @@ export function App(){
    </section>
   </div>}
   {taskSpreadsheet&&!viewingEmployee&&page==='tasks'&&<WorkspaceSection label="Загружаем импорт задач…">
-   <TaskSpreadsheet tasks={visible} users={data.users} user={data.user} close={()=>setTaskSpreadsheet(false)} changed={refresh}/>
+   <TaskSpreadsheet tasks={visible} users={data.users} user={data.user} latestResults={data.latestResults} workDays={data.workDays}
+    close={()=>setTaskSpreadsheet(false)} changed={refresh}/>
   </WorkspaceSection>}
   {lifecycleAction&&detail&&cardLifecycle.includes(lifecycleAction)&&<TaskLifecycle key={detail.task.id+lifecycleAction}
    detail={detail} action={lifecycleAction} busy={busy} error={error} act={act} close={()=>{setLifecycleAction(null);setError('');}}/>}

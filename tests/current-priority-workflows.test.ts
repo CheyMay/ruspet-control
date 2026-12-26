@@ -939,6 +939,27 @@ test('import previews changes, honors task versions and creates each row only on
  assert((await transfer.applyTaskImport(director,[{row:change,version:99}])).results[0].error);
  assert.equal((await transfer.applyTaskImport(director,[{row:change,version:update.version}])).results[0].id,created.id);
  assert.equal((await task(created.id)).title,change.title);
+ const [extended]=await transfer.readTaskSpreadsheet(Buffer.from(
+  'ID задачи;Заголовок;Приоритет;Критичность\r\n'+created.id+';'+change.title+';Высокий;Да'),false);
+ const [next]=await transfer.previewTaskImport(director,[extended]);
+ assert.deepEqual(next.fields?.map(field=>field.label),['Приоритет','Критичная']);
+ assert.equal((await transfer.applyTaskImport(director,[{row:extended,version:next.version}])).results[0].id,created.id);
+ const updated=await task(created.id);
+ assert.equal(updated.priority,'high');
+ assert.equal(updated.critical,true);
+ const {taskSpreadsheetCsv}=await import('../shared/task-spreadsheet.js');
+ const [exported]=await transfer.readTaskSpreadsheet(Buffer.from(taskSpreadsheetCsv([updated],[worker,director])),false);
+ assert.deepEqual((await transfer.previewTaskImport(director,[exported]))[0].fields,[]);
+ await assert.rejects(transfer.readTaskSpreadsheet(Buffer.from('ID;Название;Заголовок\n;Первая;Вторая'),false),/несколько столбцов/);
+});
+
+test('a task creator can assign an explicit letter code to an uncoded Bitrix task',async()=>{
+ const values={...input(worker.id),title:'Связаться с клиентом'};
+ const {id}=await workflow.createTask(director,values);
+ await db.pool.query("INSERT INTO bitrix_task_snapshots(external_id,snapshot) VALUES (456321,'{}')");
+ await db.pool.query("INSERT INTO bitrix_task_links(task_id,external_id,baseline,linked_version) VALUES ($1,456321,'{}',1)",[id]);
+ await workflow.editTask(director,id,{...values,codeOptions:{frequency:'repeat',route:'В',size:'Б'}},1,'Уточнён буквенный код');
+ assert.equal((await task(id)).title,'ПВБ* Связаться с клиентом');
 });
 
 test('bulk actions report stale rows and apply valid task changes',async()=>{

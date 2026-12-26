@@ -256,6 +256,9 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const acceptanceChoice=extra.acceptanceRequired??(editLetter?String(editLetter!=='З'):
   initial?.acceptance_required==null?'auto':String(initial.acceptance_required));
  const canSetAcceptance=!task||user.role==='admin'||isWorkingUser(user,task.creator_id);
+ const [addBitrixCode,setAddBitrixCode]=useState(false);
+ const [bitrixFrequency,setBitrixFrequency]=useState<'once'|'repeat'>('once');
+ const canAddBitrixCode=!!task?.bitrix_id&&canSetAcceptance&&!taskCode(task.title).valid;
  const currentResultRequirement=taskRequiresResult({...initial,title:task?.title??title,assignee_id:owner,
   creator_id:assignedToCreator?owner:task?.creator_id??user.id});
  const resultRequired=(extra.resultRequired??String(task?currentResultRequirement:initial?.result_requirement_override??false))==='true';
@@ -263,7 +266,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  const inheritedRoute=codePrefix.match(/^[РЕП]([ВПЗ])/u)?.[1];
  const codeRoute=((extra.route||undefined)??inheritedRoute??(assignedToCreator||acceptanceChoice==='false'?'З':'П')) as 'В'|'П'|'З';
  const size=(extra.size??codePrefix.match(/^[РЕП][ВПЗ]([БМ])/u)?.[1]??'М') as 'Б'|'М';
- const frequency=mode==='repeat'?'repeat':'once';
+ const frequency=task?bitrixFrequency:mode==='repeat'?'repeat':'once';
  const explicitAcceptance=codeRoute!=='З'||important===true;
  const canChooseResult=!task||task.creator_id===user.id||user.role==='admin';
  const priceRequired=(extra.priceRequired??String(copyOf?.price_required===true))==='true';
@@ -280,7 +283,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
    assigneeId:owner,customFields:fields,priority:extra.priority??initial?.priority??'normal',
    critical:(extra.critical??String(initial?.critical??false))==='true',
    ...(canChooseResult&&(!task||extra.resultRequired!==undefined)?{resultRequirementOverride:resultRequired}:{}),
-   ...(!task&&mode!=='conditional'?{codeOptions:{frequency,route:codeRoute,size}}:{}),
+   ...(!task&&mode!=='conditional'||canAddBitrixCode&&addBitrixCode?{codeOptions:{frequency,route:codeRoute,size}}:{}),
    ...(canSetAcceptance&&(!task||extra.acceptanceRequired!==undefined||editLetter!==approvalLetter(task))?
     {acceptanceRequired:task?(acceptanceChoice==='auto'?null:acceptanceChoice==='true'):explicitAcceptance}:{}),
    ...(canLink||deal?{companyId}:{}),...(canSetBranch&&branch&&mode!=='conditional'?{branchId:branch}:{})};
@@ -423,7 +426,7 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
   {mode!=='conditional'&&<fieldset className="compose-flags"><legend className="visually-hidden">Параметры задачи</legend>
    {canChooseResult&&<label><input type="checkbox" checked={resultRequired}
     onChange={e=>setExtra({...extra,resultRequired:String(e.target.checked)})}/>Обязателен результат</label>}
-   {canSetAcceptance&&(!task?<label><input type="checkbox" checked={explicitAcceptance} disabled={!!important}
+   {canSetAcceptance&&!(canAddBitrixCode&&addBitrixCode)&&(!task?<label><input type="checkbox" checked={explicitAcceptance} disabled={!!important}
     onChange={event=>{
      const checked=event.target.checked;
      setTitle(titleForAcceptance(title,checked));
@@ -439,7 +442,13 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
      <option value="auto">По правилам задачи</option><option value="true">Обязательна</option><option value="false">Прямое завершение</option>
     </select></label>)}
   </fieldset>}
-  {!task&&mode!=='conditional'&&<div className="editor-grid compose-core">
+  {canAddBitrixCode&&<label><input type="checkbox" checked={addBitrixCode}
+   onChange={event=>setAddBitrixCode(event.target.checked)}/> Добавить буквенный код к задаче из Битрикс24</label>}
+  {(!task&&mode!=='conditional'||canAddBitrixCode&&addBitrixCode)&&<div className="editor-grid compose-core">
+   {task&&<label>Вид задачи в коде<select value={bitrixFrequency}
+    onChange={event=>setBitrixFrequency(event.target.value==='repeat'?'repeat':'once')}>
+    <option value="once">Разовая</option><option value="repeat">Повторяющаяся</option>
+   </select></label>}
    <label>Кто согласует<select value={codeRoute} onChange={event=>setExtra({...extra,route:event.target.value})}>
     <option value="З">Исполнитель сам</option><option value="П">Постановщик</option><option value="В">Руководитель продаж</option>
    </select></label>

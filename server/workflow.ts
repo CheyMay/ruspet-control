@@ -346,6 +346,14 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  const before=(await db.query('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id])).rows[0] as Task;
  assert(before&&canSee(u,before),404,'Задача недоступна.');assert(reason?.trim().length>=5&&reason.length<=4000,400,'Укажите причину изменения, минимум 5 символов.');assert(before.status==='active',409,'Редактировать можно только задачу в работе.');assert(before.version===version,409,'Задача изменилась. Обновите карточку.');
  const editPermissionId=await useTaskEditPermission(db,u,before);
+ if(input.codeOptions){
+  assert(u.role==='admin'||isWorkingUser(u,before.creator_id),403,'Буквенный код задаёт постановщик или администратор.');
+  assert(!taskCode(before.title).valid&&(await db.query('SELECT 1 FROM bitrix_task_links WHERE task_id=$1',[id])).rowCount,
+   409,'Добавить код этим способом можно связанной задаче из Битрикс24 без буквенного кода.');
+  const {frequency,route,size}=input.codeOptions;
+  input={...input,title:titleWithTaskCode(input.title,formattedTaskCode(frequency,route,size)),
+   acceptanceRequired:input.important===true||route!=='З'};
+ }
  if(input.acceptanceRequired!=null&&!(input.important&&input.acceptanceRequired)){
   const title=titleForAcceptance(input.title,input.acceptanceRequired);
   if(title!==input.title)assert(canConfigureTaskReviewers(u,before),403,'Приёмку настраивает постановщик или руководитель.');
