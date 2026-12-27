@@ -208,8 +208,13 @@ function recoverableFieldWrite(op:QueueOperation|undefined,cfg:Config){
 }
 
 function matchesPortalValue(field:keyof Values,observed:Values,expected:Values){
+ if(same(observed[field],expected[field]))return true;
+ // Bitrix can drop seconds when persisting a deadline supplied by REST.
+ if(field==='deadline'&&observed.deadline&&expected.deadline){
+  return Date.parse(observed.deadline)===Math.floor(Date.parse(expected.deadline)/60_000)*60_000;
+ }
  // The configured price field can store whole roubles even when REST accepts decimals.
- return same(observed[field],expected[field])||field==='price'&&expected.price!==null&&observed.price===Math.round(expected.price);
+ return field==='price'&&expected.price!==null&&observed.price===Math.round(expected.price);
 }
 function independentDeadline(head:QueueOperation|null,next:QueueOperation|null,cfg:Config):Task|null{
  if(!cfg.sync_linked_tasks||!head||!next||!['uncertain','blocked'].includes(head.state)||next.payload.kind!=='deadline_changed')return null;
@@ -239,7 +244,8 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  if(sharedReview&&!confirmedClosed&&old.status==='review'&&changed.includes('status'))
   assert(remote.status===old.status||remote.status===next.status,409,'В Битрикс24 уже принято другое решение по приёмке. Сверьте задачу.');
  const resultUnavailable=changed.includes('result_required')&&remote.result_required===null;
- const conflicts=changed.filter(k=>!same(remote[k],old[k])&&!(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
+ const conflicts=changed.filter(k=>!(cfg.sync_linked_tasks&&k==='deadline'?matchesPortalValue(k,remote,old):same(remote[k],old[k]))&&
+  !(cfg.sync_linked_tasks?matchesPortalValue(k,remote,next):same(remote[k],next[k]))&&
   !(k==='status'&&(localReview||confirmedClosed)||k==='result_required'&&resultUnavailable));
  assert(cfg.sync_linked_tasks||!conflicts.length,409,'Одновременно изменены поля: '+conflicts.join(', '));
  assert(cfg.sync_linked_tasks||next.creator_id===old.creator_id,409,'Для смены постановщика включите двусторонний обмен.');
@@ -254,7 +260,7 @@ async function outboundFields(before:Task,after:Task,raw:Record<string,unknown>,
  const fields:Record<string,unknown>={};
  for(const key of replay){
   if(key==='status'||same(remote[key],next[key])||
-   recovering&&matchesPortalValue(key,remote,next))continue;
+   (recovering||cfg.sync_linked_tasks&&key==='deadline')&&matchesPortalValue(key,remote,next))continue;
   if(key==='assignee_id'||key==='creator_id'){
    const externalId=(await bitrixUserIds([next[key]])).get(next[key]);
    assert(externalId,409,key==='creator_id'?'Новый постановщик не сопоставлен с Битрикс24.':'Новый исполнитель не сопоставлен с Битрикс24.');
@@ -582,7 +588,11 @@ export async function recoverOperation(request:BitrixRequest,id:string,mode:'ret
  }
  const before=op.payload.data.before as Task|undefined,after=op.payload.data.after as Task|undefined;
  const raw=await readLiveTask(request,String(op.external_id)),remote=await remoteValues(raw,cfg,after??before);
- if(op.phase!=='reading'&&after){const changed=writeFields(before!,after,cfg);assert(changed.every(k=>same(remote[k],localValues(after)[k])),409,'Битрикс24 пока не подтверждает все поля операции. Сверьте её вручную.');}
+ if(op.phase!=='reading'&&after){
+  const changed=writeFields(before!,after,cfg),expected=localValues(after);
+  assert(changed.every(k=>cfg.sync_linked_tasks&&k==='deadline'?matchesPortalValue(k,remote,expected):same(remote[k],expected[k])),
+   409,'Битрикс24 пока не подтверждает все поля операции. Сверьте её вручную.');
+ }
  const commentPhase=['tasks.task.chat.message.send','task.commentitem.add'].includes(op.phase);
  if(commentPhase){
   const {syncActivity}=await import('./bitrix-sync.js');

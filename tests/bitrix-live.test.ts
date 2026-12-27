@@ -957,6 +957,36 @@ test('linked deadlines pass unrelated blocked work, rebase queued changes, and p
  }
 });
 
+test('a linked deadline acknowledged at minute precision is sent once',async()=>{
+ const externalId='989802',task=await makeLinked(externalId);
+ const proposed='2036-12-12T15:00:42.835Z',stored='2036-12-12T15:00:00.000Z';
+ const status=(await db.pool.query('SELECT enabled,sync_linked_tasks FROM bitrix_live_config WHERE id=1')).rows[0];
+ const start=calls.length;
+ const roundDeadline:BitrixRequest=async<T>(method:BitrixMethod,body:any,observe?:Parameters<BitrixRequest>[2],options?:Parameters<BitrixRequest>[3])=>{
+  if(method==='tasks.task.update'&&String(body.taskId)===externalId&&body.fields.DEADLINE===proposed){
+   body={...body,fields:{...body.fields,DEADLINE:stored}};
+  }
+  return transport<T>(method,body,observe,options);
+ };
+ const request=Object.assign(roundDeadline,{portal:'fixture.bitrix24.ru',mode:'webhook' as const});
+ try{
+  await db.pool.query('UPDATE bitrix_live_config SET sync_linked_tasks=true,enabled=true WHERE id=1');
+  await db.pool.query('UPDATE tasks SET deadline=$2,version=version+1 WHERE id=$1',[task.id,proposed]);
+  const eventId=await service.event(db.pool,task.id,director.id,'deadline_changed','Срок согласован',
+   {before:task,after:{...task,deadline:proposed,version:task.version+1}});
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  await live.tickLiveSync(request,{taskIds:[task.id],poll:false});
+  const {rows:[result]}=await db.pool.query('SELECT state,attempts FROM bitrix_operations WHERE event_id=$1',[eventId]);
+  assert.deepEqual(result,{state:'sent',attempts:1});
+  assert.equal(remote.get(externalId)!.deadline,stored);
+  assert.equal(calls.slice(start).filter(call=>call.method==='tasks.task.update'&&String(call.body.taskId)===externalId).length,1);
+ }finally{
+  await db.pool.query("UPDATE bitrix_operations SET state='canceled' WHERE task_id=$1 AND state NOT IN ('sent','canceled')",[task.id]);
+  await db.pool.query('UPDATE bitrix_task_links SET live_enabled=false WHERE task_id=$1',[task.id]);
+  await db.pool.query('UPDATE bitrix_live_config SET enabled=$1,sync_linked_tasks=$2 WHERE id=1',[status.enabled,status.sync_linked_tasks]);
+ }
+});
+
 test('pilot readiness and queue are admin-only, while all source fields require current task access',async()=>{
  const login=async(id:string)=>{const r=await fetch(base+'/api/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:id})});assert.equal(r.status,200);return r.headers.get('set-cookie')!.split(';')[0]};
  assert.equal((await fetch(base+'/api/system/pilot')).status,401);
