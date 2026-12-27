@@ -49,25 +49,41 @@ async function readStaff(request:BitrixRequest){
  assert(false,502,'Список сотрудников Битрикс24 не дочитан до конца.');
 }
 
-async function readDepartments(request:BitrixRequest,people:Person[]){
- if(!people.length)return true;
+async function readDepartments(request:BitrixRequest,people:Person[]):Promise<{tree:BitrixWorkDepartment[]|null;error:string|null}>{
  const departments=new Map<string,BitrixWorkDepartment>();
  const cursors=new Set<number>([0]);
  let start=0;
  try{
   for(let page=0;page<100;page++){
    let next:number|null|undefined;
-   const rows=await request<Record<string,unknown>[]>('department.get',{SORT:'ID',ORDER:'ASC',START:start},meta=>{next=meta.next==null?null:Number(meta.next);});
+   let total:number|undefined;
+   const rows=await request<Record<string,unknown>[]>('department.get',{sort:'ID',order:'ASC',start},meta=>{
+    next=meta.next==null?null:Number(meta.next);
+    if(meta.total!=null)total=Number(meta.total);
+   });
    assert(Array.isArray(rows)&&rows.length<=pageSize,502,'Битрикс24 не вернул страницу подразделений.');
    for(const row of rows){
     const id=bitrixId(fieldValue(row,'ID')),name=text(fieldValue(row,'NAME')).slice(0,200);
     assert(id&&name&&!departments.has(id),502,'Битрикс24 вернул повтор или неполное подразделение.');
     const parentId=bitrixId(fieldValue(row,'PARENT')),headId=bitrixId(fieldValue(row,'UF_HEAD'));
-    departments.set(id,{id,name,...(parentId?{parentId}:{}),...(headId?{headId}:{})});
+    const rawSort=fieldValue(row,'SORT');
+    const sort=rawSort==null||rawSort===''?NaN:Number(rawSort);
+    departments.set(id,{id,name,...(parentId?{parentId}:{}),...(headId?{headId}:{}),...(Number.isFinite(sort)?{sort}:{})});
    }
-   if(next==null&&rows.length<pageSize){
+   if(next==null&&(rows.length<pageSize||total===departments.size)){
+    assert(total===undefined||departments.size===total,502,'Битрикс24 вернул неполное дерево подразделений.');
+    assert(departments.size||!people.some(person=>person.departments.length),502,'Битрикс24 вернул пустое дерево подразделений.');
+    for(const department of departments.values()){
+     const seen=new Set([department.id]);
+     let parent=department.parentId;
+     while(parent){
+      assert(!seen.has(parent)&&departments.has(parent),502,'Битрикс24 вернул неполную или циклическую структуру подразделений.');
+      seen.add(parent);parent=departments.get(parent)!.parentId;
+     }
+    }
     for(const person of people)person.departments=person.departments.map(item=>departments.get(item.id)??item);
-    return people.every(person=>person.departments.every(department=>!!department.name));
+    const unresolved=people.filter(person=>person.departments.some(department=>!department.name)).length;
+    return {tree:[...departments.values()],error:unresolved?'В дереве не найдены некоторые подразделения у сотрудников · '+unresolved:null};
    }
    start=next??start+pageSize;
    assert(Number.isSafeInteger(start)&&start>0&&!cursors.has(start)&&rows.length,502,'Битрикс24 повторил страницу подразделений.');
@@ -76,7 +92,8 @@ async function readDepartments(request:BitrixRequest,people:Person[]){
   assert(false,502,'Список подразделений Битрикс24 не дочитан до конца.');
  }catch(error){
   if(!(error instanceof AppError||error instanceof BitrixError))throw error;
-  return false;
+  return {tree:null,error:error instanceof BitrixError&&error.code==='insufficient_scope'?
+   'У входящего вебхука нет права «Структура компании» (department).':error.message};
  }
 }
 
@@ -165,10 +182,19 @@ export async function syncBitrixStaff(request:BitrixRequest,apply=false){
  assert(request.mode==='webhook'&&portal,409,'Для сверки сотрудников нужен входящий вебхук Битрикс24.');
  const {people,skipped}=await readStaff(request);
  const excluded=await excludedBitrixIds();
- const departmentsRead=await readDepartments(request,people.filter(person=>!excluded.has(person.id)));
+ const departments=await readDepartments(request,people.filter(person=>!excluded.has(person.id)));
+ const departmentsRead=!!departments.tree&&!departments.error;
  if(!apply)return syncProfiles(pool,portal,people,skipped,false,departmentsRead);
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(431008)');
-  return syncProfiles(db,portal,people,skipped,true,departmentsRead);
+  const result=await syncProfiles(db,portal,people,skipped,true,departmentsRead);
+  if(people.length)await db.query(`UPDATE bitrix_work_profiles
+   SET in_staff_roster=external_id=ANY($2::bigint[]) WHERE portal=$1
+   AND in_staff_roster IS DISTINCT FROM (external_id=ANY($2::bigint[]))`,[portal,people.map(person=>person.id)]);
+  await db.query(`UPDATE bitrix_staff_sync_settings SET departments_error=$1,
+   departments_snapshot=coalesce($2::jsonb,departments_snapshot),
+   departments_synced_at=CASE WHEN $2::jsonb IS NULL THEN departments_synced_at ELSE now() END WHERE id=1`,
+   [departments.error,departments.tree?JSON.stringify(departments.tree):null]);
+  return result;
  });
 }

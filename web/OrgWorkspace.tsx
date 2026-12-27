@@ -8,11 +8,14 @@ import {EmployeeProfileEditor} from './EmployeeProfileEditor.js';
 import {mayManageStaffIdentity} from '../shared/workspace-access.js';
 import {roleLabels} from './employee-roles.js';
 import type {User} from '../shared/types.js';
-import type {BitrixWorkDepartment} from '../shared/bitrix-staff.js';
+import {departmentMembers,departmentPaths,type BitrixWorkDepartment} from '../shared/bitrix-staff.js';
+import {matchesFilter} from './SearchFilter.js';
+import './org-structure.css';
 
-type Person=User&{manager_id:string|null;bitrix_departments:BitrixWorkDepartment[]|null};
+type Person=User&{manager_id:string|null;bitrix_user_id:string|null;bitrix_departments:BitrixWorkDepartment[]|null};
 type Substitution={id:string;manager_id:string;deputy_id:string;starts_at:string;ends_at:string};
-type Directory={people:Person[];substitutions:Substitution[]};
+type Directory={people:Person[];substitutions:Substitution[];
+ structure?:{tree:BitrixWorkDepartment[]|null;syncedAt:string|null;error:string|null}};
 type Entry={id:string;title:string;sourceId:string|null;sourceTitle:string|null;status:'active'|'review'|'completed';deadline:string|null;assignee:string;manager:string;substitution:boolean};
 const errorText=(e:unknown)=>e instanceof Error?e.message:'Не удалось выполнить запрос.';
 
@@ -20,6 +23,7 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
  const [data,setData]=useState<Directory|null>(null),[query,setQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [busy,setBusy]=useState(false),[reload,setReload]=useState(0);
  const [profile,setProfile]=useState<Person|null>(null);
+ const [department,setDepartment]=useState(''),[expanded,setExpanded]=useState<Record<string,boolean>>({});
  const canEdit=currentUser.role==='admin';
  useEffect(()=>{
   let active=true;
@@ -27,8 +31,38 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
   return()=>{active=false;};
  },[reload]);
  const people=data?.people??[],managers=people.filter(person=>person.role!=='employee');
- const departmentNames=(p:Person)=>p.bitrix_departments?.map(dept=>dept.name||'#'+dept.id).join(' · ');
- const visible=people.filter(p=>[p.name,p.branch_id,p.position,departmentNames(p),roleLabels[p.role]].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+ const tree=data?.structure?.tree;
+ const paths=departmentPaths(tree??people.flatMap(person=>person.bitrix_departments??[]));
+ const members=departmentMembers(people,paths);
+ const departmentNames=(p:Person)=>(p.bitrix_departments??[]).flatMap(dept=>{
+  const path=paths.get(dept.id);
+  return path?[path.map(node=>node.name).join(' › ')]:[];
+ }).join(' · ');
+ const unassigned=new Set(people.filter(person=>!person.bitrix_departments?.some(dept=>paths.has(dept.id))).map(person=>person.id));
+ const activeDepartment=department==='unassigned'||paths.has(department)?department:'';
+ const selected=activeDepartment==='unassigned'?unassigned:members.get(activeDepartment);
+ const visible=people.filter(p=>(!activeDepartment||selected?.has(p.id))&&
+  matchesFilter([p.name,p.position,departmentNames(p),roleLabels[p.role]].join(' '),query));
+ const peopleByBitrixId=new Map(people.map(person=>[person.bitrix_user_id,person.name]));
+ const childrenByParent=new Map<string,BitrixWorkDepartment[]>();
+ for(const node of (tree??[]).slice().sort((a,b)=>(a.sort??500)-(b.sort??500)||a.id.localeCompare(b.id,'ru',{numeric:true}))){
+  const parent=node.parentId??'';
+  const children=childrenByParent.get(parent);
+  if(children)children.push(node);
+  else childrenByParent.set(parent,[node]);
+ }
+ function departmentNode(node:BitrixWorkDepartment,level=0){
+  const children=childrenByParent.get(node.id)??[];
+  const open=expanded[node.id]??level===0;
+  return <li key={node.id}><div className="org-department-row">
+   {children.length>0&&<button className="text-button" type="button" aria-expanded={open}
+    aria-label={(open?'Свернуть ':'Раскрыть ')+node.name} onClick={()=>setExpanded(old=>({...old,[node.id]:!open}))}>{open?'▾':'▸'}</button>}
+   <button className="text-button" type="button" aria-pressed={activeDepartment===node.id} onClick={()=>setDepartment(node.id)}>
+    {node.name} <small>{members.get(node.id)?.size??0}</small>
+   </button>
+   {node.headId&&<small>Руководитель в Битриксе · {peopleByBitrixId.get(node.headId)??'профиль не сопоставлен'}</small>}
+  </div>{open&&children.length>0&&<ul>{children.map(child=>departmentNode(child,level+1))}</ul>}</li>;
+ }
  const name=(id:string)=>people.find(p=>p.id===id)?.name||'Сотрудник';
  async function save(path:string,method:string,body?:unknown){
   setBusy(true);setError('');setNotice('');
@@ -44,12 +78,24 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
   {error&&<p className="alert error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   {canEdit&&profile&&<EmployeeProfileEditor person={profile} actor={currentUser} close={()=>setProfile(null)}
    saved={()=>{setNotice('Должность и доступ сохранены.');setReload(n=>n+1);}}/>}
-  <section className="panel automation-settings"><h2>Оргструктура</h2>
-   <p className="muted">Укажите прямого руководителя. Связь применяется при делегировании. Если руководитель ещё не настроил команду, используется прежняя выборка по роли и филиалу.</p>
+  <section className="panel automation-settings"><h2>Структура компании</h2>
+   {data?.structure?.syncedAt&&<p className="muted">Подразделения Битрикс24 · обновлены {moscowTimestamp(data.structure.syncedAt)}</p>}
+   {data?.structure?.error?<p role="status" className="red-text">{data.structure.error}
+    {tree&&' Показана последняя подтверждённая структура.'}</p>:
+    data&&!tree&&<p className="muted">Ожидаем первую загрузку подразделений из Битрикс24.</p>}
+   {!!tree?.length&&<nav className="org-departments" aria-label="Подразделения Битрикс24">
+    <div className="calendar-actions">
+     <button type="button" className="button secondary" aria-pressed={!activeDepartment} onClick={()=>setDepartment('')}>Все сотрудники · {people.length}</button>
+     {!!unassigned.size&&<button type="button" className="button secondary" aria-pressed={activeDepartment==='unassigned'}
+      onClick={()=>setDepartment('unassigned')}>Без подразделения в дереве · {unassigned.size}</button>}
+    </div>
+    <ul>{(childrenByParent.get('')??[]).map(node=>departmentNode(node))}</ul>
+   </nav>}
    <div className="filters"><input aria-label="Найти сотрудника" placeholder="Имя, подразделение или должность" value={query} onChange={e=>setQuery(e.target.value)}/></div>
    {!data&&!error&&<p>Загружаем сотрудников…</p>}
-   <div className="table-scroll"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Подразделение</th><th>Права в системе</th><th>Прямой руководитель</th></tr></thead><tbody>
-    {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{departmentNames(p)||p.branch_id}</td>
+   {data&&visible.length===0&&<p className="muted">В этой выборке нет сотрудников.</p>}
+   <div className="table-scroll"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Подразделение Битрикс24</th><th>Права в системе</th><th>Руководитель для делегирования</th></tr></thead><tbody>
+    {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{departmentNames(p)||'—'}</td>
      <td>{roleLabels[p.role]}{mayManageStaffIdentity(currentUser,p)&&<div><button className="text-button" aria-label={'Изменить доступ для '+p.name} onClick={()=>setProfile(p)}>Изменить</button></div>}</td>
      <td><select aria-label={'Руководитель для '+p.name} value={p.manager_id??''} disabled={busy}
      onChange={e=>void save('/org/reporting/'+encodeURIComponent(p.id),'PUT',{managerId:e.target.value||null})}>

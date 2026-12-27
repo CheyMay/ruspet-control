@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {pool,transaction,type Db} from './db.js';
 import {assert,canManage,canSee,globalAccess} from './domain.js';
 import {branchCovers,unassignedBranch} from '../shared/branches.js';
+import type {BitrixWorkDepartment} from '../shared/bitrix-staff.js';
 import type {Task,User} from '../shared/types.js';
 
 const personId=z.string().trim().min(1).max(100);
@@ -11,13 +12,18 @@ function requireOrgAdmin(actor:User){
 }
 export async function orgDirectory(actor:User){
  requireOrgAdmin(actor);
- const [people,substitutions]=await Promise.all([
-  pool.query(`SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id,p.profile->'departments' AS bitrix_departments
+ const [people,substitutions,structure]=await Promise.all([
+  pool.query(`SELECT u.id,u.name,u.role,u.branch_id,u.position,u.version,r.manager_id,
+   l.external_id::text AS bitrix_user_id,p.profile->'departments' AS bitrix_departments
    FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN org_reporting r ON r.employee_id=u.id
-   LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id WHERE NOT u.root_access ORDER BY u.name,u.id`),
-  pool.query('SELECT * FROM org_substitutions WHERE revoked_at IS NULL AND ends_at>now() ORDER BY starts_at,id LIMIT 100')
+   LEFT JOIN bitrix_user_links l ON l.user_id=u.id LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id AND p.in_staff_roster
+   WHERE NOT u.root_access ORDER BY u.name,u.id`),
+  pool.query('SELECT * FROM org_substitutions WHERE revoked_at IS NULL AND ends_at>now() ORDER BY starts_at,id LIMIT 100'),
+  pool.query<{tree:BitrixWorkDepartment[]|null;syncedAt:string|null;error:string|null}>(
+   `SELECT departments_snapshot AS tree,departments_synced_at AS "syncedAt",departments_error AS error
+    FROM bitrix_staff_sync_settings WHERE id=1`)
  ]);
- return {people:people.rows,substitutions:substitutions.rows};
+ return {people:people.rows,substitutions:substitutions.rows,structure:structure.rows[0]};
 }
 export async function setManager(actor:User,employeeId:string,input:unknown){
  requireOrgAdmin(actor);

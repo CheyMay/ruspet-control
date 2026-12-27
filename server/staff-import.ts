@@ -66,4 +66,12 @@ export async function importStaff(actor:User,data:Buffer,expected?:string){
    rows:plan.rows.map(r=>({name:r.name,organisation:r.organisation,department:r.department,hasPhone:!!r.phones.length,matched:!!r.userId,ambiguous:r.ambiguous}))};
  });
 }
-export async function staffSummary(actor:User){assert(actor.role==='admin',403,'Справочник доступен администратору.');return (await pool.query('SELECT count(*)::int total,count(*) FILTER(WHERE cardinality(s.phones)>0)::int with_phone FROM staff_directory s JOIN ruspet_active_staff_directory a USING(id)')).rows[0];}
+export async function staffSummary(actor:User){
+ assert(actor.role==='admin',403,'Справочник доступен администратору.');
+ return (await pool.query(`SELECT count(*)::int total,count(*) FILTER(WHERE with_phone)::int with_phone FROM (
+  SELECT bool_or(cardinality(s.phones)>0) AS with_phone
+  FROM staff_directory s JOIN ruspet_active_staff_directory a USING(id)
+  LEFT JOIN bitrix_user_links l ON l.external_id::text=s.bitrix_id
+  GROUP BY coalesce('user:'||coalesce(s.user_id,l.user_id),'bitrix:'||s.bitrix_id,'row:'||s.id::text)
+ ) people`)).rows[0];
+}

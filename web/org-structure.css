@@ -1,0 +1,17 @@
+.org-departments ul {
+ list-style: none;
+ margin-block: 4px;
+ padding-inline-start: 18px;
+}
+.org-department-row {
+ display: flex;
+ align-items: baseline;
+ flex-wrap: wrap;
+ gap: 5px 12px;
+ padding-block: 4px;
+}
+.org-department-row button[aria-pressed=true] {
+ font-weight: 700;
+ text-decoration: underline;
+}
+.org-department-row small { opacity: .8; }

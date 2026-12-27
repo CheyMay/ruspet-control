@@ -86,7 +86,7 @@ export function SystemHealth(){
 type AccessPerson=User&{suggestedLogin:string;accounts:{username:string;enabled:boolean;password_login?:boolean}[];visibleTasks:number;paired_at:string|null;telegram_id:string|null;invitation_expires:string|null;
  bitrix_profile:BitrixWorkProfile|null;bitrix_synced_at:string|null;bitrix_external_id:string|null;
  work_groups:string[]|null;work_control_override:boolean|null;work_controlled:boolean;active_session:boolean};
-const workDepartments=(profile:BitrixWorkProfile|null)=>profile?.departments.map(dept=>dept.name||'#'+dept.id).join(' · ');
+const workDepartments=(profile:BitrixWorkProfile|null)=>[...new Set(profile?.departments.flatMap(dept=>dept.name?[dept.name]:[])??[])].join(' · ');
 
 function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:AccessPerson[];onSynced:()=>void}){
  const {value,error,refresh}=usePanelData<BitrixStaffSyncSettings>('/system/bitrix-staff',10000);
@@ -122,8 +122,11 @@ function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:Acce
   {value&&<>
    <p>{value.requestedAt?'Запрошено обновление':value.enabled?'Автообновление включено':'Автообновление выключено'} · Последний успех {moscowTimestamp(value.lastSuccessAt)}</p>
    {value.lastError&&<p role="alert" className="alert error">{value.lastError}</p>}
-   {value.summary&&<p>Добавлено {value.summary.created} · Сопоставлено {value.summary.linkedExisting} · Обновлено {value.summary.updated} · Нужна сверка {value.summary.needsReview} · Исключено {value.summary.excluded}
-    {!value.summary.departmentsRead&&' · Часть названий подразделений недоступна по текущему подключению'}</p>}
+   {value.summary&&<p>Добавлено {value.summary.created} · Сопоставлено {value.summary.linkedExisting} · Обновлено {value.summary.updated} · Нужна сверка {value.summary.needsReview} · Исключено {value.summary.excluded}</p>}
+   {value.departments?.syncedAt&&<p>Подразделений {value.departments.count} · Последняя загрузка {moscowTimestamp(value.departments.syncedAt)}</p>}
+   {value.departments?.error?<p role="status" className="red-text">{value.departments.error}
+    {value.departments.syncedAt&&' Показана последняя подтверждённая структура.'}</p>:
+    value.summary&&!value.summary.departmentsRead&&<p className="muted">Ожидаем подтверждённую структуру подразделений из Битрикс24.</p>}
    {owner&&<form key={JSON.stringify([value.enabled,value.intervalMinutes,value.excludedIds])} className="work-design-form"
     onSubmit={e=>{e.preventDefault();void save(e.currentTarget);}}>
     <div className="editor-grid">
@@ -314,7 +317,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
    return <tr key={p.id}>
     <td><strong>{p.name}</strong><br/><small>{[p.position,workDepartments(p.bitrix_profile)||p.branch_id].filter(Boolean).join(' · ')}</small>
      {p.bitrix_profile&&<details className="report-more"><summary>Рабочий профиль · #{p.bitrix_profile.id}</summary>
-      <small>{[p.bitrix_profile.company,p.bitrix_profile.departmentTitle,p.bitrix_profile.city].filter(Boolean).join(' · ')}</small>
+      <small>{[p.bitrix_profile.company,p.bitrix_profile.city].filter(Boolean).join(' · ')}</small>
       {(p.bitrix_profile.email||p.bitrix_profile.phone||p.bitrix_profile.extension)&&<div><small>{[p.bitrix_profile.email,p.bitrix_profile.phone,p.bitrix_profile.extension&&'доб. '+p.bitrix_profile.extension].filter(Boolean).join(' · ')}</small></div>}
       {p.bitrix_profile.workProfile&&<div><small>{p.bitrix_profile.workProfile}</small></div>}
       <small>Обновлён {moscowTimestamp(p.bitrix_synced_at)}</small>

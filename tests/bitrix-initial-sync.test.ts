@@ -643,14 +643,14 @@ test('Bitrix staff sync refreshes work profiles without changing local access or
  // Force a second page while keeping the fixture roster small.
  const external=Array.from({length:50},(_,i)=>({...person(6951+i,'Гость '+i),USER_TYPE:'extranet'}));
  const rows=[...external,{...person(7001,'Изменённый'),WORK_POSITION:'Руководитель',WORK_PHONE:'123',UF_PHONE_INNER:42},
-  person(7002,'Справочный'),person(7003,'Новый'),person(7004,'Одноименный'),
+  {...person(7002,'Справочный'),UF_DEPARTMENT:['1','2']},person(7003,'Новый'),person(7004,'Одноименный'),
   {...person(7005,'Уволенный'),ACTIVE:false},{...person(7006,'Без подразделения'),UF_DEPARTMENT:[]},person(7007,'Спорный')];
  let repeatPage=false;
  const request:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any,observe?:Parameters<BitrixRequest>[2])=>{
   if(method==='department.get'){
-   if(params.START===50)return [{ID:'2',NAME:'Другая команда'}] as T;
-   assert.equal(params.START,0);
-   observe?.({next:50});
+   if(params.start===50){observe?.({total:2});return [{ID:'2',NAME:'Другая команда',PARENT:'1',SORT:70}] as T;}
+   assert.equal(params.start,0);
+   observe?.({next:50,total:2});
    return [{ID:'1',NAME:'Продажи',UF_HEAD:'7001'}] as T;
   }
   assert.equal(method,'user.get');
@@ -677,6 +677,19 @@ test('Bitrix staff sync refreshes work profiles without changing local access or
  assert.deepEqual([linked.name,linked.position,linked.role,linked.branch_id],['Сотрудник Изменённый','Руководитель','branch_manager','Тестовый филиал']);
  const saved=(await db.pool.query("SELECT profile FROM bitrix_work_profiles WHERE external_id=7001")).rows[0].profile;
  assert.deepEqual(saved.departments,[{id:'1',name:'Продажи',headId:'7001'}]);
+ const {rows:[structure]}=await db.pool.query('SELECT departments_snapshot,departments_synced_at,departments_error FROM bitrix_staff_sync_settings WHERE id=1');
+ assert(structure.departments_synced_at);
+ assert.equal(structure.departments_error,null);
+ assert.deepEqual(structure.departments_snapshot,[{id:'1',name:'Продажи',headId:'7001'},{id:'2',name:'Другая команда',parentId:'1',sort:70}]);
+ const {departmentPaths,departmentMembers}=await import('../shared/bitrix-staff.js');
+ const paths=departmentPaths(structure.departments_snapshot);
+ assert.deepEqual(paths.get('2')?.map(node=>node.name),['Продажи','Другая команда']);
+ const known=departmentMembers([{id:'staff-directory-fixture',bitrix_departments:[{id:'1'},{id:'2'}]}],paths);
+ assert.deepEqual([...known.get('1')??[]],['staff-directory-fixture']);
+ const {orgDirectory}=await import('../server/org.js');
+ const directory=await orgDirectory(admin);
+ assert.deepEqual(directory.structure.tree,structure.departments_snapshot);
+ assert.equal(directory.people.find(person=>person.id==='staff-linked-fixture')?.bitrix_user_id,'7001');
  assert.equal(saved.extension,'42');
  const profile=(await db.pool.query(`SELECT u.role,u.root_access,u.branch_id,u.name,l.external_id::text,
   EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id) AS login,
@@ -780,6 +793,11 @@ test('owner can queue Bitrix employee refresh and resolve a duplicate name while
   const refreshed=await bitrixStaffSettings(owner);
   assert.equal(refreshed.requestedAt,null);
   assert(refreshed.lastSuccessAt);
+  assert.equal(refreshed.departments.count,2);
+  assert(refreshed.departments.syncedAt);
+  assert.match(refreshed.departments.error??'',/Структура компании/);
+  assert.equal((await db.pool.query("SELECT in_staff_roster FROM bitrix_work_profiles WHERE external_id=7002")).rows[0].in_staff_roster,false);
+  assert.equal((await db.pool.query("SELECT 1 FROM ruspet_active_staff WHERE id='staff-directory-fixture'")).rowCount,1);
   assert.deepEqual(refreshed.review.map(person=>person.id),['7004']);
   await assert.rejects(linkBitrixStaffProfile(owner,'7004','staff-linked-fixture'),/без привязки/);
   assert.equal((await linkBitrixStaffProfile(owner,'7004','staff-homonym-fixture')).review.length,0);

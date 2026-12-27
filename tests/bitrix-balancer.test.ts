@@ -68,6 +68,18 @@ test('balancer signs the supplied protocol, wraps classic URLs and unwraps the o
  assert.deepEqual(response.body,{result:{task:{id:'5'}},next:50});assert.equal(response.layer,'bitrix');assert.equal(calls,1);
 }));
 
+test('a department scope rejection is visible without reclassifying a task write',async()=>fixture(async()=>{
+ globalThis.fetch=async()=>new Response(JSON.stringify({
+  error_description:'Bitrix returned insufficient_scope: The request requires higher privileges. fixture-secret'
+ }),{status:500});
+ const transport=await createBitrixTransport('https://thebest.bitrix24.ru');
+ const url='https://thebest.bitrix24.ru/rest/1/fixture-webhook/';
+ const department=await transport.send(new URL('department.get',url),{});
+ const write=await transport.send(new URL('tasks.task.update',url),{taskId:'5',fields:{TITLE:'Fixture'}});
+ assert.deepEqual(department,{status:500,ok:false,layer:'balancer',body:{error:'insufficient_scope'}});
+ assert.deepEqual(write,{status:500,ok:false,layer:'balancer',body:null});
+}));
+
 test('REST 3.0 keeps its documented path; each request receives a fresh signature',async()=>fixture(async()=>{
  const requests:{body:any;headers:any}[]=[];let clock=1700000000000;Date.now=()=>clock;
  globalThis.fetch=async(_url,init)=>{requests.push({body:JSON.parse(String(init!.body)),headers:init!.headers});return new Response(JSON.stringify({body:{result:{result:true}}}));};

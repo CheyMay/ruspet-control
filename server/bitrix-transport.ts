@@ -57,9 +57,17 @@ export async function createBitrixTransport(origin:string){
    response=await fetch(url,init);
   }catch{throw new BitrixTransportError(cfg?'Ответ балансировщика не получен. Проверьте результат операции перед повтором.':'Нет подтверждённого ответа REST Битрикс24.');}
   if(cfg&&!response.ok){
-   await response.body?.cancel().catch(()=>{});
+   let body=null;
+   if(response.status===500&&target.pathname.endsWith('/department.get')){
+    // The gateway can wrap Bitrix's scope error in its own HTTP 500 response.
+    const failure=await response.json().catch(()=>null);
+    if([failure?.error,failure?.error_description,failure?.body?.error].some(value=>
+     typeof value==='string'&&/\binsufficient_scope\b/i.test(value))){
+     body={error:'insufficient_scope'};
+    }
+   }else await response.body?.cancel().catch(()=>{});
    if(response.status===401||response.status===403)throw new BitrixTransportError('Балансировщик отклонил авторизацию. Проверьте ключи и время сервера.','rejected');
-   return {status:response.status,ok:false,body:null,layer:'balancer'};
+   return {status:response.status,ok:false,body,layer:'balancer'};
   }
   let parsed:any;try{parsed=await response.json();}catch{throw new BitrixTransportError(cfg?'Балансировщик вернул неподтверждённый ответ.':'Битрикс24 вернул неподтверждённый ответ.');}
   if(cfg){

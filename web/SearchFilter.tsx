@@ -1,6 +1,7 @@
 import {Check,ChevronDown,X} from 'lucide-react';
 import {useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent} from 'react';
 import type {User} from '../shared/types.js';
+import {departmentMembers,departmentPaths,type BitrixWorkDepartment} from '../shared/bitrix-staff.js';
 
 type Option={value:string;label:string;hint?:string;members?:string[]};
 type FilterOptions={
@@ -152,29 +153,24 @@ export function SearchFilter(props:SearchFilterProps){
 }
 
 type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{
- people:Pick<User,'id'|'name'|'branch_id'|'position'|'bitrix_departments'>[];departments?:boolean;
+ people:Pick<User,'id'|'name'|'branch_id'|'position'|'bitrix_departments'>[];
+ departments?:boolean;departmentTree?:BitrixWorkDepartment[];
 };
 
-export function EmployeeFilter({people,departments=false,...props}:EmployeeFilterProps){
- const groups=new Map<string,{name:string;source:string;members:string[]}>();
- if(departments&&props.values!==undefined){
-  function addMember(key:string,name:string,source:string,id:string){
-   const group=groups.get(key);
-   if(group)group.members.push(id);
-   else groups.set(key,{name,source,members:[id]});
-  }
-  for(const person of people){
-   for(const department of person.bitrix_departments??[])
-    addMember('bitrix:'+department.id,department.name||'Отдел #'+department.id,'Отдел Битрикса',person.id);
-   if(person.branch_id)addMember('branch:'+person.branch_id,person.branch_id,'Филиал РУСПЭТ',person.id);
-  }
- }
- return <SearchFilter placeholder="Имя или подразделение" {...props} options={[
-  ...[...groups].sort(([,a],[,b])=>a.name.localeCompare(b.name,'ru')).map(([value,{name,source,members}])=>({
-   value,label:name,hint:source+' · '+members.length,members
-  })),
-  ...people.map(person=>({value:person.id,label:person.name,hint:[
-   person.position,...(person.bitrix_departments??[]).map(department=>department.name||'#'+department.id),person.branch_id
-  ].filter(Boolean).join(' · ')}))
- ]}/>;
+export function EmployeeFilter({people,departments=false,departmentTree,...props}:EmployeeFilterProps){
+ const uniquePeople=[...new Map(people.map(person=>[person.id,person])).values()];
+ const paths=departmentPaths(departmentTree??uniquePeople.flatMap(person=>person.bitrix_departments??[]));
+ const groups=departments&&props.values!==undefined?[...departmentMembers(uniquePeople,paths)].map(([id,members])=>{
+  const path=paths.get(id)!;
+  return {value:'bitrix:'+id,label:path.at(-1)!.name!,hint:[...path.slice(0,-1).map(node=>node.name),members.size+' чел.'].join(' · '),
+   members:[...members]};
+ }).sort((a,b)=>a.label.localeCompare(b.label,'ru')||a.hint.localeCompare(b.hint,'ru')):[];
+ const employees=uniquePeople.map(person=>{
+  const membership=[...new Set((person.bitrix_departments??[]).flatMap(department=>{
+   const path=paths.get(department.id);
+   return path?[path.map(node=>node.name).join(' › ')]:[];
+  }))];
+  return {value:person.id,label:person.name,hint:[person.position,...(membership.length?membership:[person.branch_id])].filter(Boolean).join(' · ')};
+ });
+ return <SearchFilter placeholder="Имя или подразделение" {...props} options={[...groups,...employees]}/>;
 }

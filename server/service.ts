@@ -49,6 +49,7 @@ import {displayTaskNumber,linkedTaskNumber,resolveTaskNumber} from './task-numbe
 import {companyTaskRows,withTaskClients} from './task-clients.js';
 import {taskClientDeal} from './client-deals.js';
 import {hasPendingTaskAcceptance,pendingTaskWorkIds} from './pending-task-work.js';
+import {departmentPaths,type BitrixWorkDepartment} from '../shared/bitrix-staff.js';
 const adapters=providers();
 const invitedCreatorSql=`EXISTS(SELECT 1 FROM task_creator_handoffs h WHERE h.task_id=t.id AND h.creator_id=$2
  AND h.previous_creator_id=t.creator_id AND h.accepted_at IS NULL AND t.status='active')`;
@@ -219,7 +220,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const people=new Set([...tasks.flatMap(t=>[t.assignee_id,t.creator_id]),...approvals.flatMap((a:Approval)=>a.route.map(step=>step.userId))]);
  for(const binding of branchLeads)if(binding.userId&&tasks.some(task=>branchCovers(binding.branchId,task.branch_id)))people.add(binding.userId);
  const users=(await db.query<User>(`SELECT u.*,p.profile->'departments' AS bitrix_departments
-  FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id ORDER BY u.name`)).rows
+  FROM users u JOIN ruspet_active_staff a USING(id) LEFT JOIN bitrix_work_profiles p ON p.user_id=u.id AND p.in_staff_roster ORDER BY u.name`)).rows
   .filter(u=>globalAccess(user)||branchCovers(user.branch_id,u.branch_id)||u.id===user.id||people.has(u.id)||
   canApproveBranch(u)&&tasks.some(task=>branchCovers(u.branch_id,task.branch_id)));
  const teamIds=await teamMemberIds(user,db);
@@ -235,6 +236,12 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
    ) latest ORDER BY submitted_at DESC`:
   'SELECT * FROM task_submissions WHERE withdrawn_at IS NULL AND task_id=ANY($1) ORDER BY submitted_at DESC',[ids])).rows;
  if(light)return {creatorTaskViews,branchApprovalLeads:branchLeads,pendingAssignments,pendingAssignmentIds,approvalScope:scope,user,users,tasks,teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,submissions,rules:cfg.config,rulesVersion:cfg.version,serverTime:new Date().toISOString(),metrics:metrics(tasks,approvals,controls),source:null,findings:[],events:[],notifications:[],reports:[]};
+ const departmentTree=(await db.query<{departments_snapshot:BitrixWorkDepartment[]|null}>(
+  'SELECT departments_snapshot FROM bitrix_staff_sync_settings WHERE id=1')).rows[0]?.departments_snapshot;
+ const paths=departmentPaths(departmentTree??[]);
+ const visibleDepartments=new Set(users.flatMap(person=>(person.bitrix_departments??[])
+  .flatMap(department=>(paths.get(department.id)??[]).map(node=>node.id))));
+ const bitrixDepartments=departmentTree?.filter(node=>visibleDepartments.has(node.id)).map(({headId,...node})=>node);
  const latestResults=Object.fromEntries((await db.query<{task_id:string;result:string}>(`SELECT DISTINCT ON (task_id) task_id,left(result,600) AS result FROM (
   SELECT s.task_id,s.submitted_at AS at,coalesce(nullif(s.result,''),'Прикреплён файл') AS result,s.round AS priority
   FROM task_submissions s WHERE s.task_id=ANY($1) AND s.withdrawn_at IS NULL AND s.state<>'withdrawn'
@@ -259,7 +266,7 @@ export async function bootstrap(user:User,light=false,compactWorkspace=false,inc
  const now=new Date();
  const pet=includePrivate?await ownerPetProgress(db,user,tasks,now):undefined;
  return {quickReviewUntil:includePrivate?await quickReviewDates(db,user.id,ids):{},creatorTaskViews,branchApprovalLeads:branchLeads,analyticsAccess:includePrivate?await analyticsAccess(user,db):null,workDays,pendingAssignments,pendingAssignmentIds,pet,
- deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,latestResults,
+ deadlineApproverId:hierarchy?.sales_head_id??null,deadlineHistory,approvalScope:scope,lastTaskChange,selection,user,users,bitrixDepartments,latestResults,
  tasks:compactWorkspace?tasks.map(({source_fields,...task})=>({...task,price:task.price??taskPrice({price:task.price,source_fields})})):tasks,
  teamIds,salesTeams,approvals,editRequests,delegationClarifications,controls,approvalComments:(await db.query('SELECT * FROM comments WHERE task_id=ANY($1) AND approval_id IS NOT NULL AND withdrawn_at IS NULL ORDER BY created_at',[ids])).rows,submissions,rules:cfg.config,rulesVersion:cfg.version,serverTime:now.toISOString(),metrics:metrics(tasks,approvals,controls),source:(await db.query('SELECT file_name,sheet_name,row_count,imported_at,assumptions FROM import_batches ORDER BY imported_at DESC LIMIT 1')).rows[0]||null,
  findings:(await db.query("SELECT * FROM findings WHERE task_id=ANY($1) AND status='open'",[ids])).rows.filter(f=>!paused.has(f.task_id)&&(cfg.config.showPlanning||!planningFindings.has(f.rule))),
