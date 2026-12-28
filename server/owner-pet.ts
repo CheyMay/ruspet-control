@@ -1,6 +1,6 @@
 import {ownerPetDaily} from './owner-pet-days.js';
 import { businessDay } from '../shared/queues.js';
-import { petAchievements, type OwnerPetProgress, type PetReminder } from '../shared/owner-pet.js';
+import { petAchievements, petHoliday, type OwnerPetProgress, type PetReminder } from '../shared/owner-pet.js';
 import {accountUserId} from '../shared/work-user.js';
 import type {Task,User} from '../shared/types.js';
 import type { Db } from './db.js';
@@ -35,9 +35,20 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
   const reviewed = new Map<string, string>();
   const doneToday = new Set<string>();
   const lateCompletedToday=new Set<string>();
+  const delivered=new Set<string>();
+  const deliveredOnTime=new Set<string>();
+  let holiday=0;
 
   for (const action of activity) {
     if (identities.includes(action.assignee_id) && action.status === 'active' && action.kind !== 'review_returned') {
+      // Only work assigned by someone else earns outfits. Repeat submissions count once.
+      if (action.creator_id && !identities.includes(action.creator_id) && !delivered.has(action.task_id)) {
+        delivered.add(action.task_id);
+        if (!holiday && petHoliday(businessDay(action.created_at))) holiday=1;
+        if (action.deadline && Date.parse(action.created_at) <= Date.parse(action.deadline)) {
+          deliveredOnTime.add(action.task_id);
+        }
+      }
       if (!completed.has(action.task_id)) completed.set(action.task_id, action.created_at);
       if (action.deadline && Date.parse(action.created_at) <= Date.parse(action.deadline) && !inTime.has(action.task_id)) {
         inTime.set(action.task_id, action.created_at);
@@ -53,16 +64,22 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
   }
 
   const ownTasks = tasks.filter(task => identities.includes(task.assignee_id) && !task.workspace_read_only);
-  const { rows: personalPlans } = await db.query<{task_id:string;planned_at:string}>(`
-    SELECT p.task_id, p.planned_at
+  const { rows: personalPlans } = await db.query<{task_id:string;planned_at:string|null;deferred:boolean}>(`
+    SELECT p.task_id, p.planned_at,
+      (p.review_on>$3::date AND NOT (p.requires_acceptance AND p.accepted_at IS NULL)) AS deferred
     FROM personal_task_plans p
     JOIN tasks t ON t.id=p.task_id AND t.assignment_epoch=p.assignment_epoch AND t.assignee_id=p.user_id
-    WHERE p.user_id=ANY($1) AND p.planned_at IS NOT NULL AND p.task_id=ANY($2)`,
-    [identities, ownTasks.map(task => task.id)]);
-  const plans = new Map(personalPlans.map(plan => [plan.task_id, plan.planned_at]));
+    WHERE p.user_id=ANY($1) AND p.task_id=ANY($2)`,
+    [identities, ownTasks.map(task => task.id),day]);
+  const plans = new Map(personalPlans.map(plan => [plan.task_id, plan]));
+  const unplannedIds:string[]=[];
   const plan: OwnerPetProgress['plan'] = [];
   for (const task of ownTasks.sort((a,b)=>(a.deadline??'9999').localeCompare(b.deadline??'9999')||a.id.localeCompare(b.id))) {
-    const at = task.fixed_start ?? plans.get(task.id) ?? task.planned_end;
+    const personal=plans.get(task.id);
+    if (task.status==='active' && !task.fixed_start && !personal?.planned_at && !personal?.deferred) {
+      unplannedIds.push(task.id);
+    }
+    const at = task.fixed_start ?? personal?.planned_at ?? task.planned_end;
     if (!at || businessDay(at) !== day) continue;
 
     const done = (task.status==='review'||task.status==='completed') && doneToday.has(JSON.stringify([task.id, task.assignment_epoch ?? 1]));
@@ -92,6 +109,7 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
   });
   return {
     day, plan, daily, reminders, hoursDestination, lateCompletedToday:lateCompletedToday.size,
+    unplannedIds, workStats:{delivered:delivered.size,onTime:deliveredOnTime.size,reviewed:reviewed.size,holiday},
     achievements: {
       firstTask: progress(completed, petAchievements.firstTask.target),
       onTime: progress(inTime, petAchievements.onTime.target),

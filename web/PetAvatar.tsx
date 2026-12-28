@@ -1,0 +1,233 @@
+import {useEffect,useRef} from 'react';
+import type {PetSkin,PetMotion} from './pet-work.js';
+
+const ink='#152835',cream='#fff0c8',peach='#edb985',white='#ffffed',coral='#f46457';
+const gold='#ffc655',yellow='#fff094',brown='#874839',blue='#4c6a9c',steel='#9dbdca';
+
+type Portrait={skin:PetSkin;motion?:PetMotion;fill?:number;winter?:boolean};
+function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=false}:Portrait,phase:number){
+ const {costume:suit,body:teal,shade:deep,shine:glass}=skin;
+ const box=(x:number,y:number,w:number,h:number,color:string)=>{
+  ctx.fillStyle=color;
+  ctx.fillRect(Math.round(x),Math.round(y),w,h);
+ };
+ const panel=(x:number,y:number,w:number,h:number,color:string,edge=ink)=>{
+  box(x+2,y,w-4,h,edge);box(x,y+2,w,h-4,edge);box(x+1,y+1,w-2,h-2,edge);
+  box(x+2,y+2,w-4,h-4,color);box(x+3,y+1,w-6,1,color);
+ };
+ const dot=(x:number,y:number,c:string)=>{box(x-1,y,3,1,c);box(x,y-1,1,3,c);};
+ const moving=phase>0&&phase<1;
+ const blast=motion==='pop',heat=motion==='boil'||blast,joy=motion==='celebrate';
+ const t=phase*1.6,pulse=moving?Math.sin(phase*Math.PI):0;
+ const fly=blast?pulse:0;
+ const wobble=heat?Math.round(pulse*Math.sin(t*21)):0;
+ const handsUp=blast||joy||motion==='pile'||motion==='stretch';
+ const bob=joy?-Math.abs(Math.round(6*Math.sin(t*4))):Math.round(pulse*(motion==='nod'||motion==='sigh'?4:-2));
+ ctx.clearRect(0,0,72,90);
+ ctx.save();
+ ctx.translate(36,86);
+ const frame=(color:string,shade:string,light:string)=>{
+  box(-17,-34,34,27,ink);box(-15,-37,30,33,ink);box(-13,-39,26,37,ink);
+  box(-10,-42,20,40,ink);box(-8,-46,16,5,ink);box(-16,-28,32,24,ink);
+  box(-14,-7,28,6,ink);box(-12,-5,24,5,ink);
+  box(-15,-33,30,25,shade);box(-13,-36,26,31,shade);box(-11,-38,22,34,shade);
+  box(-9,-40,18,36,shade);box(-6,-45,12,8,shade);box(-13,-8,26,5,shade);
+  box(-14,-32,25,23,color);box(-12,-35,22,30,color);box(-10,-37,18,32,color);
+  box(-7,-40,13,35,color);box(-5,-44,8,6,light);
+  box(-8,-39,4,3,light);box(-11,-36,4,2,light);box(-13,-34,3,8,light);
+  box(-12,-11,2,5,light);box(-12,-5,20,1,light);
+ };
+ const mitten=(x:number,y:number)=>{
+  panel(x-3,y-3,8,8,cream);box(x-1,y-2,3,2,white);
+ };
+ const cap=(x:number,y:number)=>{
+  if(suit==='santa'||winter){
+   panel(x-10,y-7,20,10,coral);
+   box(x-6,y-11,13,6,ink);box(x-5,y-10,11,6,coral);
+   box(x+3,y-9,9,4,coral);panel(x+8,y-8,7,7,white);
+   panel(x-12,y-2,24,6,white);box(x-9,y+1,18,1,steel);
+  }else if(suit==='gold'){
+   panel(x-11,y-6,22,10,gold);
+   for(const dx of [-9,0,9]){
+    box(x+dx-2,y-11,5,8,ink);box(x+dx-1,y-10,3,7,yellow);
+    dot(x+dx,y-11,coral);
+   }
+   box(x-2,y-3,5,4,coral);
+  }else if(suit==='master'){
+   panel(x-11,y-8,22,11,gold);box(x-7,y-10,14,4,ink);box(x-6,y-9,11,5,gold);
+   box(x-2,y-10,5,11,brown);box(x-1,y-10,3,10,yellow);box(x+7,y-5,2,6,'#e28b38');
+   panel(x-14,y-2,28,6,gold);box(x-11,y,20,1,yellow);
+  }else if(suit==='captain'){
+   panel(x-15,y-4,30,8,ink);panel(x-12,y-8,24,11,'#344368');
+   box(x-9,y-11,18,4,ink);box(x-6,y-13,12,4,ink);box(x-7,y-9,14,5,'#344368');
+   box(x-12,y-2,24,2,gold);box(x-3,y-9,7,5,cream);box(x-2,y-5,5,2,cream);
+   box(x-2,y-7,1,2,ink);box(x+2,y-7,1,2,ink);
+  }else if(suit==='ninja'){
+   panel(x-11,y-7,22,10,ink);box(x-9,y-4,18,4,coral);box(x-3,y-5,6,6,steel);box(x-1,y-4,2,4,ink);
+   box(x+9,y-2,6,4,coral);box(x+12,y-5,6,3,coral);box(x+17,y-8,3,4,coral);
+  }else if(suit==='space'){
+   panel(x-10,y-7,20,11,white);box(x-5,y-5,10,3,blue);
+   box(x+6,y-12,2,7,ink);box(x+5,y-14,4,4,coral);
+  }else{
+   panel(x-10,y-7,20,11,deep);box(x-8,y-5,16,6,teal);box(x-7,y-6,13,2,glass);
+   for(let p=-6;p<7;p+=3)box(x+p,y-4,1,5,deep);
+   box(x-9,y+2,18,1,glass);
+  }
+ };
+ ctx.save();
+ ctx.translate(wobble,bob);
+ if(suit==='space'){
+  for(const side of [-1,1]){
+   panel(side*17-4,-28,9,24,steel);
+   box(side*17-2,-23,5,11,blue);
+   if(moving){box(side*17-2,-4,4,7+Math.round(pulse*2),gold);box(side*17-1,-3,2,5,white);}
+  }
+ }
+ if(suit==='ninja'){
+  for(let i=0;i<13;i++)box(9+i,-30-i,3,3,i<6?steel:ink);
+  for(let i=0;i<14;i++)box(-12-i,-18+Math.sin(t*4+i/3)*2,2,4,coral);
+ }
+ for(const side of [-1,1]){
+  const y=handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side);
+  box(side*17-2,Math.min(y,-21),6,Math.abs(y+21)+4,ink);box(side*18-1,Math.min(y,-20),3,Math.abs(y+20)+2,deep);
+  mitten(side*20,y);
+  panel(side*8-5,-5,11,7,suit==='space'?white:deep);
+ }
+ frame(teal,deep,glass);
+ const liquid=Math.round(fill*32);
+ box(-10,-5-liquid,20,liquid,deep);
+ box(-10,-6-liquid,20,1,glass);
+ if(skin.id==='beer'){
+  box(-10,-37,20,5,cream);
+  box(-5,-41,10,5,white);
+  box(-9,-39,8,4,white);
+ }
+ if(skin.id==='tarhun'||skin.id==='orange'||skin.id==='lemon'){
+  box(7,-41,8,4,'#30814e');box(11,-44,7,4,'#69cc57');box(12,-43,3,2,'#b1eb62');
+ }
+ if(suit==='master'){
+  panel(-14,-17,28,14,'#335582');box(-11,-17,4,10,blue);box(7,-17,4,10,blue);
+  box(-10,-14,2,2,yellow);box(8,-14,2,2,yellow);box(-4,-12,8,6,ink);box(-3,-11,6,4,blue);
+  if(!handsUp){box(20,-23,3,14,ink);box(21,-22,1,11,steel);box(18,-25,7,4,ink);box(19,-26,2,4,steel);box(23,-26,2,4,steel);}
+ }else if(suit==='captain'){
+  box(-14,-15,28,10,ink);box(-12,-15,24,4,coral);box(-4,-12,8,6,gold);box(-2,-11,4,4,ink);
+ }else if(suit==='ninja'){
+  box(-14,-17,28,11,ink);box(-15,-18,30,4,coral);box(4,-14,3,8,brown);box(5,-11,2,3,gold);
+ }else if(suit==='space'){
+  panel(-15,-18,30,15,white);panel(-8,-15,16,10,steel);box(-5,-12,5,3,blue);box(2,-12,3,3,coral);
+  panel(-20,-40,40,26,white);panel(-18,-38,36,22,blue);box(-14,-36,20,2,glass);
+ }else{
+  box(-14,-14,28,2,deep);box(-14,-10,28,2,deep);box(-11,-13,4,1,glass);box(-10,-9,3,1,glass);
+  if(suit==='santa'){
+   box(-16,-17,32,5,coral);box(6,-15,6,13,coral);box(6,-5,6,3,white);
+   for(let x=-12;x<14;x+=8)box(x,-17,2,5,cream);
+  }else if(skin.id==='cola'){
+   box(-14,-16,28,10,coral);
+   for(let x=-12;x<10;x+=3)box(x,-11-Math.sin(x/4)*2,4,2,white);
+  }else if(skin.id==='berry'){
+   box(-5,-15,6,6,'#ef5989');box(0,-12,6,6,'#be2259');box(-1,-16,4,3,'#77c873');
+  }else if(skin.id==='lemon'||skin.id==='orange'){
+   panel(-6,-16,12,11,skin.body,cream);dot(0,-11,cream);
+  }else if(skin.id==='beer'){
+   box(-4,-15,9,8,gold);box(-4,-15,9,3,white);box(4,-13,4,4,cream);
+  }else if(suit==='gold'){
+   dot(-6,-11,cream);dot(6,-10,cream);
+  }
+ }
+ panel(-17,-33,34,18,heat?'#ffe7bc':cream);
+ box(-14,-31,28,1,white);box(-14,-18,28,1,peach);
+ box(-13,-23,4,2,'#ef917b');box(9,-23,4,2,'#ef917b');
+ const blink=motion==='sleep'||moving&&phase>.37&&phase<.46;
+ for(const side of [-1,1]){
+  const x=side*7;
+  if(joy||moving&&motion==='look'&&!blink){
+   box(x-2,-26,5,2,ink);box(x-3,-25,2,2,ink);box(x+2,-25,2,2,ink);
+  }else if(suit==='captain'&&side===-1){
+   panel(-12,-29,10,8,ink);box(-14,-30,6,2,ink);box(-4,-28,11,1,ink);
+  }else if(blink){
+   box(x-2,-24,5,1,ink);
+  }else{
+   box(x-2,-28,4,6,ink);box(x-1,-28,2,2,white);
+   if(heat){box(x+side*2-2,-30,5,1,ink);box(x-side*2-1,-31,4,1,ink);}
+  }
+ }
+ if(heat){panel(-4,-24,8,8,ink);box(-2,-20,4,2,coral);}
+ else if(motion==='pile'||motion==='clock'||motion==='sigh')box(-3,-21,6,2,ink);
+ else{box(-2,-21,4,2,ink);box(-3,-22,1,2,ink);box(2,-22,1,2,ink);}
+ if(suit==='ninja'){box(-14,-21,28,4,ink);box(-10,-21,10,1,blue);}
+
+ if(motion==='clock'){
+  panel(15,-26,16,16,cream);
+  box(22,-23,2,6,ink);box(22,-18,4,1,ink);box(19,-28,9,2,coral);
+  box(-15,-31,2,4,deep);box(-16,-28,4,3,'#63d6ef');
+ }
+ if(heat){
+  for(let i=0;i<6;i++){
+   const f=(t*1.3+i*.37)%1;
+   const x=(i%2?1:-1)*(10+f*7);
+   const y=-43-f*(blast?32:17);
+   box(x,y,4,3,white);box(x-1,y+2,5,2,'#bcdde1');
+  }
+ }
+ cap(Math.round(fly*6),Math.round(-46-fly*22));
+ if(suit==='santa'&&moving){
+  for(let i=0;i<7;i++)dot(12*(i%2?1:-1)+Math.sin(i*12)*16,-65+(i*19+phase*52)%60,white);
+ }
+ if(joy||suit==='gold'&&moving){
+  for(let i=0;i<5;i++)dot((i%2?1:-1)*(20+i*3),-42+Math.sin(t*5+i)*9,i%2?white:gold);
+ }
+ if(motion==='paper'||motion==='pile'){
+  const sheets=motion==='pile'?4:1;
+  for(let i=0;i<sheets;i++){
+   const x=(i%2?1:-1)*(20+i),y=Math.round(-25+i*5+Math.sin(t*4+i)*4);
+   panel(x-7,y,14,14,cream);box(x-5,y+2,10,3,coral);
+   box(x-4,y+7,8,2,steel);box(x-4,y+10,5,1,steel);
+  }
+ }
+ if(motion==='stamp'||motion==='mail'){
+  const y=-26+Math.round(pulse*6);
+  panel(12,y,21,17,white);
+  if(motion==='stamp'){
+   for(let i=0;i<5;i++)box(15+i,y+7+i,3,3,deep);
+   for(let i=0;i<9;i++)box(19+i,y+11-i,3,3,deep);
+  }else{
+   for(let i=0;i<9;i++){
+    box(14+i,y+3+i,2,2,coral);box(29-i,y+3+i,2,2,coral);
+   }
+  }
+ }
+ if(motion==='sleep'){
+  for(let i=0;i<2;i++){
+   const x=18+7*i,y=-35-10*i-Math.round(3*pulse);
+   box(x,y,7,2,white);box(x,y+6,7,2,white);
+   for(let j=1;j<=5;j++)box(x+6-j,y+j,2,2,white);
+  }
+ }
+ ctx.restore();
+ ctx.restore();
+}
+
+// Draw one still frame between events. Even a celebration stops after 1.6 seconds.
+export function PetAvatar({skin,fill,winter,motion='still',burst,motionKey,quiet}:Portrait&{
+ burst?:PetMotion;motionKey?:string;quiet?:boolean;
+}){
+ const ref=useRef<HTMLCanvasElement>(null);
+ useEffect(()=>{
+  const ctx=ref.current?.getContext('2d');
+  if(!ctx)return;
+  const still=()=>paint(ctx,{skin,motion,fill,winter},0);
+  still();
+  if(!burst||quiet||document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const start=performance.now();
+  let timer=0;
+  const step=()=>{
+   const phase=(performance.now()-start)/1600;
+   if(document.hidden||phase>=1){still();return;}
+   paint(ctx,{skin,motion:burst,fill,winter},phase);
+   timer=window.setTimeout(step,85);
+  };
+  step();
+  return()=>window.clearTimeout(timer);
+ },[skin,motion,burst,fill,winter,motionKey,quiet]);
+ return <canvas className="pet-avatar" ref={ref} width={72} height={90} aria-hidden="true"/>;
+}

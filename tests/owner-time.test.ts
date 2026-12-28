@@ -213,6 +213,7 @@ test('pet progress is personal for root and staff and stays hidden in employee p
  assert.equal(pet.day,'2026-03-05');
  assert.deepEqual(pet.plan.map(({id,done})=>[id,done]),[['pet-open',false],['pet-submitted',true]]);
  assert.deepEqual(pet.achievements.tenTasks,{count:2,earnedAt:null});
+ assert.deepEqual(pet.workStats,{delivered:1,onTime:1,reviewed:1,holiday:0});
  assert.equal(pet.achievements.onTime.count,2);
  assert.equal(pet.achievements.reviewer.count,1);
  assert.equal(pet.achievements.firstTask.earnedAt,'2026-03-04T20:59:59.000Z');
@@ -237,6 +238,13 @@ test('pet progress is personal for root and staff and stays hidden in employee p
  assert(staffPlan.includes(justStaff.id));
  assert(!staffPlan.includes(justOwner.id));
  assert.equal(Object.hasOwn(preview,'pet'),false);
+
+ const {petHoliday}=await import('../shared/owner-pet.js');
+ assert.deepEqual(['2026-12-19','2026-12-20','2027-01-10','2027-01-11'].map(petHoliday),[false,true,true,false]);
+ const holidayTask=await create('pet-santa',owner.id,staff.id,'review');
+ await log(holidayTask,owner.id,'review_submitted','active','2026-12-19T21:00:00Z');
+ const afterHoliday=await ownerPetProgress(db.pool,owner,[holidayTask],new Date('2027-01-11T12:00:00Z'));
+ assert.equal(afterHoliday.workStats?.holiday,1);
 });
 
 test('pet streaks use distinct captured workdays, the evening cutoff and unretracted results',async()=>{

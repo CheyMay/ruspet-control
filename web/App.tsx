@@ -780,7 +780,7 @@ export function App(){
  const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'?data.pet:undefined;
  if(mobileView){
   return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
-   {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={workQueue(data).overdue} mobile obstructed={commandOpen}
+   {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} work={workQueue(data)} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('tasks',{filter:'overdue',scope:'mine'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
    {commandPanel}</TaskNumbers>;
@@ -1013,7 +1013,7 @@ export function App(){
     decision:'approve',comment:'',expectedStep:approval.current_step,expectedRevision:approval.action_revision,...(forward?{forwardToBranch:true}:{})
    },'POST',forward?'Перенос передан руководителю филиала':'Перенос согласован');}} busy={busy}/>}
   {page==='bot'&&<BotConversation key={'bot:'+accountUserId(data.user)} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
-  {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} overdue={myWork.overdue}
+  {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} work={myWork}
    obstructed={!!(selected||editor||completingTask||boardMove||commandOpen)} openTask={openTask}
    openPage={area=>area==='overdue'?(data.user.root_access?go('actions',undefined,undefined,'overdue'):go('tasks','overdue','mine')):
     area==='plan'?go('calendar',undefined,undefined,'all',true,{plan:'today'}):go(area)}/>}

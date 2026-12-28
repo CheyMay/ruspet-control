@@ -22,6 +22,10 @@ export const petDailyGoals = {
 } as const;
 
 export type PetAchievement = keyof typeof petAchievements;
+export function petHoliday(day:string){
+  const date=day.slice(5,10);
+  return date>='12-20'||date<='01-10';
+}
 export type PetDailyGoal = {
   id: keyof typeof petDailyGoals;
   count: number;
@@ -31,6 +35,8 @@ export type PetDailyGoal = {
 export type PetReminder = {id:string; text:string; taskId?:string; to?:'time'|'calendar'; kind:'clock'|'reminder'};
 export type OwnerPetProgress = {
   day: string;
+  workStats?: { delivered: number; onTime: number; reviewed: number; holiday:number };
+  unplannedIds?: string[];
   plan: { id: string; title: string; done: boolean }[];
   achievements: Record<PetAchievement, { count: number; earnedAt: string | null }>;
   daily: { goals:PetDailyGoal[]; cutoff:string|null; score:number; scoreToday:number;

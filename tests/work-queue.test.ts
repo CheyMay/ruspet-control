@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {workCount,workQueue} from '../shared/work-queue.js';
+import {petWork,workMotion} from '../web/pet-work.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {quickReviewItems} from '../shared/quick-review.js';
 import {branchApprovalLead} from '../shared/branches.js';
@@ -23,6 +24,23 @@ function approval(id:string,taskId:string,owner:string,values:Partial<Approval>=
 const data=(actor:User,values:Partial<Bootstrap>):Bootstrap=>({
  user:actor,users:[actor],tasks:[],approvals:[],controls:[],submissions:[],serverTime:now,
  events:[],findings:[],reports:[],notifications:[],rulesVersion:1,source:null,rules:{} as Bootstrap['rules'],metrics:{} as Bootstrap['metrics'],...values
+});
+
+test('pet counts decisions separately from tasks waiting on colleagues and tracks pressure without double counting',()=>{
+ const state=data(user('worker'),{
+  tasks:[task('mine','worker',today),task('waiting','worker','2026-11-18T12:00:00+03:00'),
+   task('check','another',today,{status:'review',creator_id:'worker'}),
+   task('approve','another',today,{creator_id:'worker'})],
+  approvals:[approval('a','waiting','director'),approval('b','approve','worker',{requester_id:'another'})],
+  pendingAssignmentIds:['mine']
+ });
+ const queue=workQueue(state),pet=petWork(queue,['mine','waiting']);
+ assert.deepEqual(pet.approvals.map(row=>row.task.id).sort(),['approve','check']);
+ assert.deepEqual(pet.waiting.map(row=>row.task.id),['waiting']);
+ assert.deepEqual(pet.assignments.map(row=>row.task.id),['mine']);
+ assert.deepEqual(pet.unplanned.map(row=>row.task.id),['mine']);
+ assert.equal(queue.overdue.length,0);
+ assert.deepEqual([0,1,3,5].map(count=>workMotion(count,1,2)),['stamp','clock','boil','pop']);
 });
 
 test('ordinary assignees get close and deadline shortcuts for overdue and today while self tasks complete directly',()=>{
@@ -96,7 +114,7 @@ test('one-card review includes today assignments and linked owner actions, exclu
   ],
  });
  assert.deepEqual(quickReviewItems(fixture,workQueue(fixture)).map(item=>[item.task.id,item.kind]),[
-  ['late','deadlines'],['assigned','assignment'],['decision','decision'],['needs-answer','decision'],
+  ['late','deadlines'],['assigned','assignment'],['decision','decision'],['needs-answer','rework'],
  ]);
 });
 
@@ -126,7 +144,7 @@ test('quick review filters cached planning rows against the current approval and
  const items=[
   task('transfer','worker',today),task('closing','worker',today),
   task('review','worker',today,{status:'review'}),task('closed','worker',today,{status:'completed'}),
-  task('new-version','worker',today,{version:2}),task('returned','worker',today),
+  task('new-version','worker',today,{version:2}),task('returned','worker',today),task('missed','worker',tomorrow),
  ];
  const fixture=data(worker,{tasks:items,approvals:[
   approval('waiting','transfer','director',{deferred_until:tomorrow}),
@@ -140,11 +158,15 @@ test('quick review filters cached planning rows against the current approval and
  const queues:PlanningQueues={unplanned:missed,overdue:missed,today:missed};
  const work=workQueue(fixture);
  for(const bucket of ['unplanned','overdue','today'] as const){
-  assert.deepEqual(quickReviewItems(fixture,work,queues,bucket).map(item=>item.task.id),['new-version','returned']);
+  assert.deepEqual(quickReviewItems(fixture,work,queues,bucket).map(item=>item.task.id),['new-version','returned','missed']);
  }
  const combined=quickReviewItems(fixture,work,queues);
- assert.deepEqual(combined.filter(item=>item.kind==='replan').map(item=>item.task.id),['new-version','returned']);
- assert(combined.some(item=>item.task.id==='closing'&&item.kind==='review'));
+ // A deadline today takes precedence over a stale planning row in the combined queue.
+ for(const id of ['new-version','returned']){
+  assert.deepEqual(combined.filter(item=>item.task.id===id).map(item=>item.kind),['dueToday']);
+ }
+ assert.deepEqual(combined.filter(item=>item.kind==='replan').map(item=>item.task.id),['missed']);
+ assert.deepEqual(combined.filter(item=>item.task.id==='closing').map(item=>item.kind),['rework']);
 });
 
 test('team work requires explicit scope and respects the manager team and current decision owner',()=>{
