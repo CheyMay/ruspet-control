@@ -13,7 +13,7 @@ export function petWork(queue:WorkQueue,unplannedIds:string[]=[]){
   return {unplanned,approvals,assignments,waiting};
 }
 
-export type PetMotion='still'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh';
+export type PetMotion='still'|'wave'|'wink'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh';
 export function workMotion(late:number,unplanned:number,decisions:number):PetMotion{
   if(late>=5)return 'pop';
   if(late>=3)return 'boil';

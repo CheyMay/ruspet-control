@@ -19,4 +19,6 @@ import './workspace-guide.css';
 import './task-kanban.css';
 import './task-options.css';
 import './crm.css';
+import './workspace-layout.css';
+import './workspace-ui.css';
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);

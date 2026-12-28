@@ -1,3 +1,4 @@
+import {DataTable} from './DataTable.js';
 import type {DelegationIntake} from '../server/pilot-monitoring.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState,type FormEvent} from 'react';
@@ -94,14 +95,14 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
    <div className="filters"><input aria-label="Найти сотрудника" placeholder="Имя, подразделение или должность" value={query} onChange={e=>setQuery(e.target.value)}/></div>
    {!data&&!error&&<p>Загружаем сотрудников…</p>}
    {data&&visible.length===0&&<p className="muted">В этой выборке нет сотрудников.</p>}
-   <div className="table-scroll"><table><thead><tr><th>Сотрудник</th><th>Должность</th><th>Подразделение Битрикс24</th><th>Права в системе</th><th>Руководитель для делегирования</th></tr></thead><tbody>
+   <div className="table-scroll"><DataTable name="members" labels={["Сотрудник","Должность","Подразделение Битрикс24","Права в системе","Руководитель для делегирования"]} defaults={[185,170,215,155,205]}>
     {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{departmentNames(p)||'—'}</td>
      <td>{roleLabels[p.role]}{mayManageStaffIdentity(currentUser,p)&&<div><button className="text-button" aria-label={'Изменить доступ для '+p.name} onClick={()=>setProfile(p)}>Изменить</button></div>}</td>
      <td><select aria-label={'Руководитель для '+p.name} value={p.manager_id??''} disabled={busy}
      onChange={e=>void save('/org/reporting/'+encodeURIComponent(p.id),'PUT',{managerId:e.target.value||null})}>
       <option value="">Не назначен</option>{people.filter(m=>m.id!==p.id).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
      </select></td></tr>)}
-   </tbody></table></div>
+   </DataTable></div>
   </section>
   <section className="panel automation-settings"><h2>Замещения</h2>
    <p className="muted">На заданный период заместитель видит поручения руководителя в своей области доступа и может делегировать его доступные задачи.</p>
@@ -154,19 +155,19 @@ export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>vo
   {takenNotice&&<p role="status">{takenNotice}</p>}
   {!entries&&!error&&<p>Загружаем поручения…</p>}
   {intakeView&&waiting?.length===0&&<p>Задач для делегирования в этой выборке нет.</p>}
-  {intakeView&&!!waiting?.length&&<div className="table-scroll"><table><thead><tr><th>Задача аналитика</th><th>Крайний срок</th><th>Состояние</th><th>Действие</th></tr></thead><tbody>
+  {intakeView&&!!waiting?.length&&<div className="table-scroll"><DataTable name="intake" labels={["Задача аналитика","Крайний срок","Состояние","Действие"]} defaults={[270,154,168,170]}>
    {waiting.map(row=><tr key={row.id}><td><TaskId number={row.number}/> · <button className="text-button" onClick={()=>open(row.id)}>{row.title}</button></td>
     <td>{moscowTimestamp(row.deadline)}</td><td>{row.reason}{row.clarification&&<p>{row.clarification}</p>}</td>
     <td><div className="calendar-actions">
      {row.canDelegate&&<button className="button secondary" disabled={!!taking} onClick={()=>delegate(row.id)}>Делегировать</button>}
      {row.canTake&&<button className="text-button" disabled={!!taking} onClick={()=>void take(row)}>Беру в работу сам</button>}
     </div></td></tr>)}
-  </tbody></table></div>}
+  </DataTable></div>}
   {!intakeView&&visible?.length===0&&<p>В этой выборке пока нет поручений.</p>}
-  {!intakeView&&!!visible?.length&&<div className="table-scroll"><table><thead><tr><th>Поручение</th><th>Исполнитель</th><th>Крайний срок</th><th>Состояние</th><th>Исходная задача</th></tr></thead><tbody>
+  {!intakeView&&!!visible?.length&&<div className="table-scroll"><DataTable name="commissions" labels={["Поручение","Исполнитель","Крайний срок","Состояние","Исходная задача"]} defaults={[250,190,154,164,188]}>
    {visible.map(row=><tr key={row.id}><td><TaskId number={row.id}/> · <button className="text-button" onClick={()=>open(row.id)}>{row.title}</button>{row.substitution&&<small>Замещение · {row.manager}</small>}</td>
     <td>{row.assignee}</td><td className={matches(row,'overdue')?'red-text':undefined}>{moscowTimestamp(row.deadline)}</td>
     <td>{row.status==='active'?'В работе':filters[row.status]}</td><td>{row.sourceId?<><TaskId number={row.sourceId}/> · <button className="text-button" onClick={()=>open(row.sourceId!)}>{row.sourceTitle}</button></>:'—'}</td></tr>)}
-  </tbody></table></div>}
+  </DataTable></div>}
  </section>;
 }

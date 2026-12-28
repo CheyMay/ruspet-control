@@ -118,6 +118,7 @@ export function ImportantNotices({items,open}:{items:Notification[];open:(id:str
  </section>;
 }
 
+const channels=[{label:'Telegram',master:'telegramDigest',topics:'telegramTopics'},{label:'Push',master:'pushEnabled',topics:'pushTopics'}] as const;
 export function NotificationSettings({userId}:{userId:string}){
  const [preferences,setPreferences]=useState<NotificationPreferences|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
@@ -136,17 +137,20 @@ export function NotificationSettings({userId}:{userId:string}){
   {error&&<p className="alert error" role="alert">{error}</p>}
   <p>Новые задачи, запросы на согласование, приёмка и фиксированное время остаются видны в РУСПЭТ.</p>
   <p className="muted">Доставку в Telegram и push можно настроить отдельно. Уведомления за выходные приходят сводкой в понедельник с 09:00 МСК.</p>
-  {preferences&&<div className="notification-channels">
-   {([{label:'Telegram',master:'telegramDigest',topics:'telegramTopics'},{label:'Push на устройствах',master:'pushEnabled',topics:'pushTopics'}] as const).map(channel=><fieldset key={channel.master}>
-    <legend>{channel.label}</legend>
-    <label className="toggle-row"><strong>Получать уведомления</strong><input type="checkbox" checked={preferences[channel.master]}
-     disabled={busy} onChange={e=>void change({...preferences,[channel.master]:e.target.checked})}/></label>
-    {Object.entries(notificationTopics).map(([key,label])=><label className="toggle-row" key={key}>
-     <span>{label}</span><input type="checkbox" checked={preferences[channel.topics][key as NotificationTopic]??true}
-      disabled={busy||!preferences[channel.master]} onChange={e=>void change({...preferences,[channel.topics]:{...preferences[channel.topics],[key]:e.target.checked}})}/>
-    </label>)}
-   </fieldset>)}
-  </div>}
+  {preferences&&<table className="notice-choices">
+   <thead><tr><th scope="col">Событие</th>{channels.map(c=><th key={c.master} scope="col">{c.label}</th>)}</tr></thead>
+   <tbody><tr><th scope="row">Получать уведомления</th>{channels.map(c=><td key={c.master}>
+    <input type="checkbox" aria-label={'Получать уведомления · '+c.label} checked={preferences[c.master]}
+     disabled={busy} onChange={event=>void change({...preferences,[c.master]:event.target.checked})}/>
+   </td>)}</tr>
+   {Object.entries(notificationTopics).map(([key,label])=><tr key={key}>
+    <th scope="row">{label}</th>
+    {channels.map(c=><td key={c.master}>
+     <input type="checkbox" aria-label={label+' · '+c.label} checked={preferences[c.topics][key as NotificationTopic]??true}
+      disabled={busy||!preferences[c.master]} onChange={event=>void change({...preferences,[c.topics]:{...preferences[c.topics],[key]:event.target.checked}})}/>
+    </td>)}
+   </tr>)}</tbody>
+  </table>}
   {preferences&&<label>За сколько напоминать о фиксированной задаче
    <select value={preferences.fixedLeadMinutes??30} disabled={busy} onChange={event=>void change({...preferences,fixedLeadMinutes:Number(event.target.value)})}>
     {[5,10,15,30,60,120].map(minutes=><option key={minutes} value={minutes}>{minutes} мин.</option>)}

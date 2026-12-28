@@ -1,3 +1,4 @@
+import {DataTable} from './DataTable.js';
 import {useEffect,useRef,useState} from 'react';
 import type {User} from '../shared/types.js';
 import {api,viewAsLink} from './api.js';
@@ -75,10 +76,10 @@ export function SystemHealth(){
    <p className="muted">При неподтверждённой доставке Telegram мог принять сообщение. Для таких отправок автоповтор отключён.</p>
    <h3>Скорость ответов Telegram · последние 7 дней</h3>
    <p className="muted">Время от начала обработки ботом до ответа Telegram. Включает подготовку карточки или PDF и отправку. P95 — время, в которое уложились 95% успешных замеров.</p>
-   <div className="table-scroll"><table><thead><tr><th>Сценарий</th><th>Замеры</th><th>Ошибки отправки</th><th>Медиана</th><th>P95</th></tr></thead><tbody>{Object.entries(timingNames).map(([kind,label])=>{
+   <div className="table-scroll"><DataTable name="delivery" labels={["Сценарий","Замеры","Ошибки отправки","Медиана","P95"]} defaults={[220,120,165,128,100]}>{Object.entries(timingNames).map(([kind,label])=>{
     const row=tg.timings.find(r=>r.kind===kind);
     return <tr key={kind}><td>{label}</td><td>{row?.samples??0}</td><td>{row?.errors??0}</td><td>{row?.median==null?'—':row.median+' мс'}</td><td>{row?.p95!=null&&row.samples-row.errors>=20?row.p95+' мс':'Мало замеров'}</td></tr>;
-   })}</tbody></table></div>
+   })}</DataTable></div>
   </>}
  </section>;
 }
@@ -311,7 +312,7 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
      <option value="name">По имени</option><option value="ready">С входом сначала</option><option value="setup">Без входа сначала</option>
     </select>
    </div>
-   <div className="table-scroll"><table><thead><tr><th>Сотрудник и должность</th><th>Права в системе</th><th>Контроль сроков</th><th>Вход в панель</th><th>Telegram</th><th>Просмотр</th></tr></thead><tbody>{people.map(({person:p,login})=>{
+   <div className="table-scroll"><DataTable name="staff" labels={["Сотрудник и должность","Права в системе","Контроль сроков","Вход в панель","Telegram","Просмотр"]} defaults={[205,165,152,160,150,165]}>{people.map(({person:p,login})=>{
    const editable=mayManageStaffIdentity(actor,p);
    const accountEditable=mayManageStaffAccounts(actor)&&!p.root_access&&p.id!==actor.id;
    return <tr key={p.id}>
@@ -345,6 +346,6 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
     </div>):accountEditable&&<button className="text-button" disabled={accountBusy} onClick={()=>{setAccountPerson(p);setAccountLogin(p.suggestedLogin);setNewAccount(null);setNotice('');setAccountError('');}}>Создать вход</button>}</td>
     <td>{p.paired_at?<><span>Подключён · {moscowTimestamp(p.paired_at)}</span>{editable&&<><br/><button className="text-button" onClick={()=>{setTelegramPerson(p);setTelegramConfirmed(false);setInviteError('');}}>Отключить</button></>}</>:editable?<>{p.invitation_expires&&<small>Приглашение до {moscowTimestamp(p.invitation_expires)}<br/></small>}<button className="text-button" disabled={creating} onClick={()=>void createInvite(p)}>{p.invitation_expires?'Перевыпустить ссылку':'Создать приглашение'}</button><br/><button className="text-button" onClick={()=>{setTelegramPerson(p);setTelegramId('');setTelegramConfirmed(false);setInviteError('');}}>Привязать по ID</button></>:<small>Подключает владелец</small>}</td>
     <td>{!p.root_access&&<a className="text-button" href={viewAsLink(p.id)} target="_blank" rel="noopener" aria-label={`Открыть как ${p.name}`}>Открыть как сотрудник ↗</a>}<br/><small>{p.visibleTasks} задач</small></td>
-   </tr>;})}</tbody></table></div>{!people.length&&<p>По этому запросу сотрудники не найдены.</p>}</>}
+   </tr>;})}</DataTable></div>{!people.length&&<p>По этому запросу сотрудники не найдены.</p>}</>}
  </section>;
 }

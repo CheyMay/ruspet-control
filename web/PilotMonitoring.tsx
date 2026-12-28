@@ -1,3 +1,4 @@
+import {DataTable} from './DataTable.js';
 import {TeamPlanFact} from './DailyPlanFact.js';
 import {BitrixExchangeQueue,exchangeLabels,type ExchangeQueue} from './BitrixExchangeQueue.js';
 import {useEffect,useState} from 'react';
@@ -80,15 +81,13 @@ export function PilotMonitoring({open,refreshKey,canManageExchange}:{open:(id:st
     refreshKey={data.checkedAt} close={()=>setExchange(null)} updated={()=>setRefresh(count=>count+1)}/>}
    <div className="panel-heading pilot-monitor-heading"><h3>Работа менеджеров</h3>{branches.length>1&&<label>Филиал <select value={branch} onChange={e=>setBranch(e.target.value)}>
     <option value="">Все филиалы</option>{branches.map(item=><option key={item}>{item}</option>)}</select></label>}</div>
-   <div className="pilot-monitor-table" role="region" aria-label="Работа менеджеров" tabIndex={0}><table><thead><tr>
-    {['Менеджер','Последнее действие',...metrics.map(([,label])=>label)].map(label=><th key={label} scope="col">{label}</th>)}
-   </tr></thead><tbody>{data.managers.filter(person=>!branch||branch===person.branch).map(person=><tr key={person.id}>
+   <div className="pilot-monitor-table" role="region" aria-label="Работа менеджеров" tabIndex={0}><DataTable name="monitor" labels={['Менеджер','Последнее действие',...metrics.map(([,label])=>label)]} defaults={[195,198]}>{data.managers.filter(person=>!branch||branch===person.branch).map(person=><tr key={person.id}>
     <th scope="row">{person.name}<small>{person.branch}</small></th>
     <td>{person.lastAction??'Нет действий'}{person.lastAt&&<small>{stamp(person.lastAt)}</small>}</td>
     {metrics.map(([metric,label])=><td key={metric}>{person[metric]>0?<button className="text-button" type="button"
      aria-label={person.name+' · '+label+' · '+person[metric]} aria-expanded={selected?.id===person.id&&selectedMetric===metric}
      onClick={()=>selectManager(selected?.id===person.id&&selectedMetric===metric?null:{id:person.id,metric})}>{person[metric]}</button>:0}</td>)}
-   </tr>)}</tbody></table></div>
+   </tr>)}</DataTable></div>
    {selected&&selectedMetric&&<section aria-label="Задачи по показателю">
     <h4>{selected.name} · {metrics.find(([key])=>key===selectedMetric)?.[1]}</h4>
     {selected[selectedMetric]===0&&<p>В этой выборке задач больше нет.</p>}
@@ -99,10 +98,8 @@ export function PilotMonitoring({open,refreshKey,canManageExchange}:{open:(id:st
    </section>}
    <TeamPlanFact people={data.managers.filter(person=>!branch||branch===person.branch)} open={open} refreshKey={data.checkedAt}/>
    <h3>Делегирование задач аналитиков</h3>
-   <div className="pilot-monitor-table" role="region" aria-label="Делегирование задач аналитиков" tabIndex={0}><table><thead><tr>
-    {['Филиал','Рукфил','Без поручения','Самая ранняя без поручения','Последнее делегирование'].map(label=><th key={label} scope="col">{label}</th>)}
-   </tr></thead><tbody>{data.delegation.filter(item=>!branch||branch===item.branch).map(item=><tr key={item.branch}><th scope="row">{item.branch}</th><td>{item.lead??'Не назначен'}</td>
-    <td>{item.pending?<button className="text-button" aria-expanded={delegationBranch===item.branch} onClick={()=>setDelegationBranch(delegationBranch===item.branch?null:item.branch)}>{item.pending}</button>:0}</td><td>{stamp(item.oldestAt)}</td><td>{stamp(item.lastAt)}</td></tr>)}</tbody></table></div>
+   <div className="pilot-monitor-table" role="region" aria-label="Делегирование задач аналитиков" tabIndex={0}><DataTable name="delegation" labels={['Филиал','Рукфил','Без поручения','Самая ранняя без поручения','Последнее делегирование']} defaults={[160,150,170,170,180]}>{data.delegation.filter(item=>!branch||branch===item.branch).map(item=><tr key={item.branch}><th scope="row">{item.branch}</th><td>{item.lead??'Не назначен'}</td>
+    <td>{item.pending?<button className="text-button" aria-expanded={delegationBranch===item.branch} onClick={()=>setDelegationBranch(delegationBranch===item.branch?null:item.branch)}>{item.pending}</button>:0}</td><td>{stamp(item.oldestAt)}</td><td>{stamp(item.lastAt)}</td></tr>)}</DataTable></div>
    {delegationBranch!==null&&<section><h4>Без поручения · {delegationBranch}</h4>
     {data.delegation.find(row=>row.branch===delegationBranch)?.items.map(task=><p key={task.id}>
      <button className="text-button" onClick={()=>open(task.id)}>#{task.number} · {task.title}</button>

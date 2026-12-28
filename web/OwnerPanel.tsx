@@ -1,3 +1,4 @@
+import {HelpHint} from './HelpHint.js';
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 import type {User} from '../shared/types.js';
@@ -10,7 +11,7 @@ const controls=[
 ] as const;
 const links=[
  ['staff','Сотрудники и входы'],['registrations','Заявки'],['creator-views','Доступ по постановщику'],
- ['rules','Согласования и контроль'],['notices','Уведомления и Telegram'],['automation','Расписание отчётов'],['system','Обмен с Битриксом'],
+ ['rules','Согласования и контроль'],['notices','Уведомления'],['telegram','Telegram'],['automation','Расписание отчётов'],['bitrix-exchange','Обмен с Битриксом'],['system','Система и подключения'],
  ['project-documents','Документы проекта']
 ] as const;
 
@@ -47,7 +48,7 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
   <div className="drawer-actions">{links.map(([id,label])=><button type="button" className="button secondary" key={id}
    onClick={()=>navigate(id)}>{label}</button>)}</div>
   {settings&&<form onSubmit={event=>{event.preventDefault();void save(async()=>setSettings(await api('/owner/controls','PUT',settings)));}}>
-   <h3>Голос и совещания</h3>
+   <h3>Голос и совещания <HelpHint text="Здесь меняется доступ к записи для всей компании. Голосовые в Telegram и на сайте включаются отдельно."/></h3>
    <div className="settings-fields">{controls.map(([field,label])=><label key={field} className="calendar-step-check">
     <input type="checkbox" checked={settings[field]} disabled={working} onChange={event=>setSettings({...settings,[field]:event.target.checked})}/>{label}
    </label>)}</div>
@@ -57,7 +58,7 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
    const updated=await api<User>('/owner/staff-permissions/'+encodeURIComponent(person.id),'PUT',{version:person.version,analytics,undo});
    setPeople(items=>items.map(item=>item.id===updated.id?updated:item));
   });}}>
-   <h3>Дополнительные права сотрудника</h3>
+   <h3>Дополнительные права сотрудника <HelpHint text="Сначала выберите сотрудника. Можно изменить доступ к аналитике или разрешить отмену действий за текущий день без смены роли."/></h3>
    <div className="settings-fields">
     <label>Найти по имени<input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Имя или фамилия"/></label>
     <label>Сотрудник<select value={selected} onChange={event=>select(event.target.value)}>

@@ -1,4 +1,8 @@
 import {TaskId} from './TaskId.js';
+import {MoveGrip,reorder,ResizeGrip} from './LayoutTools.js';
+import {readWidths} from './DataTable.js';
+import {orderedItems} from './OrderedItems.js';
+import {useRememberedFilter} from './remembered-filter.js';
 import {taskNumber} from '../shared/task-number.js';
 import {useEffect,useLayoutEffect,useRef,useState,type DragEvent} from 'react';
 import {ArrowLeft,ArrowRight,CalendarClock,CalendarDays,Columns3,List,UserRoundPen} from 'lucide-react';
@@ -51,7 +55,13 @@ export function TaskKanban({tasks,users,viewerId,now,pending,filtered,open,canMo
  const [drag,setDrag]=useState<{task:Task;from:TaskLaneId}|null>(null);
  const [hovered,setHovered]=useState<TaskLaneId>();
  const names=new Map(users.map(user=>[user.id,user.name]));
- const columns=taskBoard(tasks,now,pending);
+ const [order,setOrder]=useRememberedFilter(viewerId,'kanban-order','',true);
+ const [raw,setRaw]=useRememberedFilter(viewerId,'kanban-widths','{}',true);
+ const widths=readWidths(raw,210,520);
+ const lanes=taskBoard(tasks,now,pending);
+ const ids=orderedItems(lanes.map(lane=>lane.id),order);
+ const columns=ids.map(id=>lanes.find(lane=>lane.id===id)!);
+ const saveWidth=(id:TaskLaneId,width?:number)=>setRaw(JSON.stringify({...widths,[id]:width}));
  const firstMatch=filtered?columns.find(column=>column.tasks.length)?.id:undefined;
  useLayoutEffect(()=>{if(board.current)board.current.scrollLeft=columnLeft(board.current,firstMatch);},[firstMatch]);
  useEffect(()=>{
@@ -92,17 +102,17 @@ export function TaskKanban({tasks,users,viewerId,now,pending,filtered,open,canMo
  }
  function scroll(direction:number){
   const track=board.current;
-  const column=track?.firstElementChild?.getBoundingClientRect();
-  if(track&&column){
-   const distance=column.width+parseFloat(getComputedStyle(track).columnGap);
-   const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
-   track.scrollBy({left:direction*distance,behavior:reduceMotion?'instant':'smooth'});
-  }
+  if(!track)return;
+  const left=track.scrollLeft;
+  const stops=Array.from(track.children,el=>(el as HTMLElement).offsetLeft);
+  const target=direction>0?stops.find(x=>x>left+8):stops.reverse().find(x=>x<left-8);
+  track.scrollTo({left:target??(direction>0?track.scrollWidth:0),behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
  }
  return <section className="task-kanban" aria-label="Канбан задач по крайним срокам">
   <div className="kanban-toolbar">
    <div className="kanban-controls-label"><span>Крайние сроки · МСК</span><small>{drag?'Отпустите карточку в подсвеченной колонке':'Shift + колёсико для прокрутки вбок'}</small></div>
    <div className="kanban-scroll-controls">
+    {(order||raw!=='{}')&&<button type="button" className="text-button" onClick={()=>{setOrder('');setRaw('{}');}}>Сбросить колонки</button>}
     <select aria-label="Перейти к колонке" value="" onChange={event=>{if(board.current&&event.target.value)board.current.scrollLeft=columnLeft(board.current,event.target.value);}}>
      <option value="">К колонке</option>{columns.map(column=><option key={column.id} value={column.id}>{column.title} · {column.tasks.length}</option>)}
     </select>
@@ -115,9 +125,13 @@ export function TaskKanban({tasks,users,viewerId,now,pending,filtered,open,canMo
    onDragOver={showDrop} onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget)){edge.current=0;setHovered(undefined);}}}>
    {columns.map(({id,title,tasks:columnTasks})=>{
     const shown=limit[id]??cardsPerLane;
-    return <section className="kanban-lane" key={id} data-lane={id} aria-label={title} data-drop={hovered===id?'active':suggested(id)?'ready':undefined}
+    return <section className="kanban-lane" key={id} data-place={id} style={{width:widths[id]}} data-lane={id} aria-label={title} data-drop={hovered===id?'active':suggested(id)?'ready':undefined}
      onDrop={event=>{const deadline=suggested(id);if(!deadline||!drag)return;event.preventDefault();move(drag.task,deadline);endDrag();}}>
-     <header className="kanban-lane-header"><h3>{title}</h3><span>{columnTasks.length}</span></header>
+     <header className="kanban-lane-header">
+      <MoveGrip id={id} label={title} items={ids} move={(from,to)=>setOrder(reorder(ids,ids,from,to).join(','))}><h3>{title}</h3></MoveGrip>
+      <span>{columnTasks.length}</span>
+      <ResizeGrip label={title} value={widths[id]??256} min={210} max={520} save={width=>saveWidth(id,width)} reset={()=>saveWidth(id)}/>
+     </header>
      <div className="kanban-lane-content">
       <ul>{columnTasks.slice(0,shown).map(task=>{
        const movable=canMove(task);

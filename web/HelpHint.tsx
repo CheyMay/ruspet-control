@@ -1,6 +1,6 @@
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
-import {Info} from 'lucide-react';
+import {CircleHelp} from 'lucide-react';
 import './interaction-controls.css';
 
 export function HelpHint({text}:{text:string}){
@@ -60,7 +60,7 @@ export function HelpHint({text}:{text:string}){
   <button type="button" ref={anchor} className="help-hint" aria-label="Пояснение" aria-describedby={open?id:undefined}
    aria-expanded={open} onPointerEnter={event=>{if(event.pointerType==='mouse')show();}} onPointerLeave={event=>{if(event.pointerType==='mouse')leave();}}
    onFocus={show} onBlur={()=>{if(!pinned)leave();}} onClick={()=>{if(pinned)close();else{show();setPinned(true);}}}>
-   <Info size={17} aria-hidden="true"/>
+   <CircleHelp size={17} aria-hidden="true"/>
   </button>
   {open&&createPortal(<div ref={panel} id={id} role="tooltip" popover="manual" className="help-hint-popup" onPointerEnter={show} onPointerLeave={leave}>{text}</div>,document.body)}
  </>;

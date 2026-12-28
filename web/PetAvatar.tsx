@@ -88,7 +88,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   for(let i=0;i<14;i++)box(-12-i,-18+Math.sin(t*4+i/3)*2,2,4,coral);
  }
  for(const side of [-1,1]){
-  const y=handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side);
+  const y=motion==='wave'&&side===1?-31+Math.round(Math.sin(phase*Math.PI*6)*4):handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side);
   box(side*17-2,Math.min(y,-21),6,Math.abs(y+21)+4,ink);box(side*18-1,Math.min(y,-20),3,Math.abs(y+20)+2,deep);
   mitten(side*20,y);
   panel(side*8-5,-5,11,7,suit==='space'?white:deep);
@@ -144,7 +144,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
    box(x-2,-26,5,2,ink);box(x-3,-25,2,2,ink);box(x+2,-25,2,2,ink);
   }else if(suit==='captain'&&side===-1){
    panel(-12,-29,10,8,ink);box(-14,-30,6,2,ink);box(-4,-28,11,1,ink);
-  }else if(blink){
+  }else if(motion==='wink'?side===1&&phase>.2&&phase<.66:blink){
    box(x-2,-24,5,1,ink);
   }else{
    box(x-2,-28,4,6,ink);box(x-1,-28,2,2,white);

@@ -1,3 +1,4 @@
+import {ToolHeading} from './TaskViewBar.js';
 import {useState} from 'react';
 import {useRememberedFilter} from './remembered-filter.js';
 import type {ReportView} from '../shared/report-parameters.js';
@@ -25,6 +26,7 @@ export function TaskFilterPresets({userId,current,apply}:{userId:string;current:
  return <details className="work-filters">
   <summary className="button secondary">Мои фильтры</summary>
   <div className="panel work-filter-panel">
+   <ToolHeading title="Мои фильтры"/>
    {presets.length>0&&<>
     <label>Сохранённый фильтр<select value={selected} onChange={event=>setSelected(event.target.value)}>
      <option value="">Выберите</option>{presets.map(preset=><option key={preset.name}>{preset.name}</option>)}

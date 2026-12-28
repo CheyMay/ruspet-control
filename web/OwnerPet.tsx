@@ -81,6 +81,19 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   const panelId=useId(),closeButton=useRef<HTMLButtonElement>(null);
   const [burst,setBurst]=useState<{motion:PetMotion;at:number}>();
   const lastBurst=useRef(0);
+  const greeting=useRef(0);
+  function greet(){
+    const choices:PetMotion[]=['wave','wink','stretch','celebrate'];
+    const now=Date.now();
+    if(now-lastBurst.current<650)return;
+    lastBurst.current=now;
+    setBurst({motion:choices[greeting.current++%choices.length],at:now});
+  }
+  useEffect(()=>{
+    function showWardrobe(){if(!obstructed){setOpen(true);setWardrobe(true);greet();}}
+    window.addEventListener('ruspet-pet-wardrobe',showWardrobe);
+    return()=>window.removeEventListener('ruspet-pet-wardrobe',showWardrobe);
+  },[obstructed]);
   const lastSpeech=useRef(0);
   const [speechId,setSpeechId]=useState<string>();
   function react(motion:PetMotion){
@@ -340,7 +353,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
     {...position.handlers} onKeyDown={event=>{if(position.moveWithKeys(event.key))event.preventDefault();}}
     aria-expanded={open} aria-controls={open?panelId:undefined} onClick={event=>{
       if(event.detail&&position.wasDragged())return;
-      if(!open)react(pose);
+      greet();
       setWardrobe(false);
       setOpen(!open);
     }}>

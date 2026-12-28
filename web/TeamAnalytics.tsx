@@ -1,9 +1,11 @@
-import {OrderedItems,orderedItems} from './OrderedItems.js';
+import {orderedItems} from './OrderedItems.js';
+import {MoveGrip,ResizeGrip,reorder} from './LayoutTools.js';
+import {AnalyticsTile,parseTileSizes} from './AnalyticsTile.js';
 import {readFilterSelection,useRememberedFilter,writeFilterSelection} from './remembered-filter.js';
 import {AnalyticsPeople} from './AnalyticsPeople.js';
 import {ClientPortfolio} from './Crm.js';
 import {HelpHint} from './Management.js';
-import {useEffect,useRef,useState,type PointerEvent} from 'react';
+import {useEffect,useState} from 'react';
 import {ChartNoAxesCombined,ChevronRight,RefreshCw} from 'lucide-react';
 import {analyticsColumns,analyticsDeadlineParts,analyticsMorningProgressParts,type AnalyticsMorning,type AnalyticsColumn,type AnalyticsDay,type AnalyticsLayout,type AnalyticsMetric,
  type AnalyticsOverview,type AnalyticsRow,type AnalyticsWait,type CompletedWork,type RemainingWork} from '../shared/team-analytics.js';
@@ -107,15 +109,16 @@ function WeekChart({days,date}:{days:AnalyticsDay[];date:string}){
  </section>;
 }
 
-const defaultWidths:Record<AnalyticsColumn,number>={person:225,remaining:145,overdue:100,today:112,next:135,later:86,
- withoutDeadline:106,completed:140,approvals:132,review:121,unplanned:110,planOverdue:124,planToday:125};
-function Teams({rows,breakdown,period,nextLabel,onGroup,open,widths,resize,title}:{
+const defaultWidths:Record<AnalyticsColumn,number>={person:225,remaining:145,overdue:124,today:116,next:135,later:100,
+ withoutDeadline:117,completed:145,approvals:150,review:122,unplanned:155,planOverdue:161,planToday:160};
+function Teams({userId,rows,breakdown,period,nextLabel,onGroup,open,widths,resize,title}:{userId:string;
  rows:AnalyticsRow[];breakdown:AnalyticsRow[];period:Period;nextLabel:string;onGroup:(path:string[])=>void;open:OpenMetric;
  widths:AnalyticsLayout;resize:(column:AnalyticsColumn|null,width:number|null,commit?:boolean)=>void;title:React.ReactNode;
 }){
  const [expanded,setExpanded]=useState(false),[byPerson,setByPerson]=useState(false);
  const [opened,setOpened]=useState<string[]>([]);
- const drag=useRef<{column:AnalyticsColumn;x:number;initial:number;width:number}|null>(null);
+ const [columnOrder,setColumnOrder]=useRememberedFilter(userId,'analytics-columns-order','',true);
+ const ids=orderedItems(analyticsColumns,columnOrder);
  const children=new Map<string,AnalyticsRow[]>(),names=new Map<string,string>();
  const rowId=(path:string[])=>path.join('|');
  for(const row of breakdown){
@@ -133,43 +136,28 @@ function Teams({rows,breakdown,period,nextLabel,onGroup,open,widths,resize,title
  const labels=['Сотрудник или подразделение','Осталось к выполнению','Просрочено','Срок сегодня',nextLabel,
   'Позднее','Без срока',period==='week'?'Выполнено за неделю':'Выполнено сегодня','На согласовании','Ждёт приёмки',
   'Без планируемого дня','Планируемый день прошёл','Запланировано на сегодня'];
- const columns=analyticsColumns.map((id,i)=>({id,label:labels[i],width:widths[id]??defaultWidths[id]}));
+ const columns=ids.map(id=>{
+  const index=analyticsColumns.indexOf(id);
+  return {id,index,label:labels[index],width:widths[id]??defaultWidths[id]};
+ });
  const tones=[null,'overdue','today','nextWorkday',null,null,'completed'];
  const metrics:AnalyticsMetric[]=['remaining',...deadlineParts.map(part=>`remaining:${part}` as const),'completed','approvals','review',
   'plan:unplanned','plan:overdue','plan:today'];
- const clamp=(column:AnalyticsColumn,value:number)=>Math.max(column==='person'?115:64,Math.min(600,Math.round(value)));
- function startResize(event:PointerEvent<HTMLSpanElement>,column:AnalyticsColumn,width:number){
-  if(event.button!==0)return;
-  event.preventDefault();
-  event.currentTarget.setPointerCapture(event.pointerId);
-  drag.current={column,x:event.clientX,initial:width,width};
- }
- function endResize(){
-  if(!drag.current)return;
-  const {column,width}=drag.current;drag.current=null;
-  resize(column,width,true);
- }
  return <section className="panel bi-section">
   <div className="bi-section-heading"><h2>{title}</h2>
    <div className="bi-segmented" role="group" aria-label="Группировка аналитики">
     <button type="button" aria-pressed={!byPerson} onClick={()=>{setByPerson(false);setExpanded(false);}}>По подразделениям</button>
     <button type="button" aria-pressed={byPerson} onClick={()=>{setByPerson(true);setExpanded(false);}}>По сотрудникам</button>
    </div>
-   {Object.keys(widths).length>0&&<button type="button" className="text-button" onClick={()=>resize(null,null,true)}>Сбросить ширину</button>}
+   {(columnOrder||Object.keys(widths).length>0)&&<button type="button" className="text-button" onClick={()=>{setColumnOrder('');resize(null,null,true);}}>Сбросить столбцы</button>}
   </div>
-  <div className="bi-table-wrap"><table className="bi-table" style={{width:columns.reduce((sum,column)=>sum+column.width,0)}}>
+  <div className="bi-table-wrap"><table className="bi-table layout-table" style={{width:columns.reduce((sum,column)=>sum+column.width,0)}}>
    <colgroup>{columns.map(column=><col key={column.id} style={{width:column.width}}/>)}</colgroup>
-   <thead><tr>{columns.map(column=><th scope="col" key={column.id}>
-    {column.label}
-    <span className="bi-column-resizer" role="separator" tabIndex={0} aria-orientation="vertical"
-     aria-label={'Ширина столбца '+column.label} aria-valuenow={column.width} aria-valuemin={column.id==='person'?115:64} aria-valuemax={600}
-     onPointerDown={e=>startResize(e,column.id,column.width)}
-     onPointerMove={e=>{if(drag.current?.column!==column.id)return;
-      drag.current.width=clamp(column.id,drag.current.initial+e.clientX-drag.current.x);resize(column.id,drag.current.width);
-     }} onPointerUp={endResize} onPointerCancel={endResize}
-     onKeyDown={e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();
-      resize(column.id,clamp(column.id,column.width+(e.key==='ArrowRight'?12:-12)),true);
-     }}/>
+   <thead><tr>{columns.map(column=><th scope="col" key={column.id} data-place={column.id}>
+    <MoveGrip id={column.id} label={column.label} items={ids}
+     move={(from,to)=>setColumnOrder(reorder(ids,ids,from,to).join(','))}>{column.label}</MoveGrip>
+    <ResizeGrip label={column.label} min={column.id==='person'?115:64} max={600} value={column.width}
+     save={width=>resize(column.id,width,true)} reset={()=>resize(column.id,defaultWidths[column.id],true)}/>
    </th>)}</tr></thead>
    <tbody>{shown.map(({row,depth})=>{
     const {remaining,completed,approvals,review,planning}=row.numbers;
@@ -178,18 +166,20 @@ function Teams({rows,breakdown,period,nextLabel,onGroup,open,widths,resize,title
     const key=rowId(row.path),expandedRow=opened.includes(key);
     const caption=[byPerson?names.get(rowId(row.path.slice(0,-1))):null,row.caption].filter(Boolean).join(' · ');
     return <tr key={key}>
-     <th scope="row"><div className="bi-team-row" style={{paddingInlineStart:depth*14}}>
+     {columns.map(({id,index:position})=>{
+      if(id==='person')return <th key={id} scope="row"><div className="bi-team-row" style={{paddingInlineStart:depth*14}}>
       {!byPerson&&childrenOf(row).length>0&&<button type="button" className="text-button bi-team-expand" aria-expanded={expandedRow}
        aria-label={(expandedRow?'Свернуть ':'Раскрыть ')+row.label} onClick={()=>setOpened(keys=>expandedRow?keys.filter(item=>item!==key):[...keys,key])}>
        <ChevronRight size={15} aria-hidden="true"/></button>}
       <button type="button" className="bi-team-name" onClick={()=>onGroup(row.path)}>
        <span>{row.label}{caption&&<small>{caption}</small>}</span>
       </button></div></th>
-     {values.map((value,index)=><td key={metrics[index]} data-metric={value?tones[index]??undefined:undefined}>
+     const index=position-1,value=values[index];
+     return <td key={id} data-metric={value?tones[index]??undefined:undefined}>
       {value>0?<button className="bi-number-link" type="button" aria-label={row.label+' · '+labels[index+1]+' · '+value}
        onClick={()=>open(metrics[index],row.path)}>{value}</button>:0}
       {index===0&&<DeadlineBar work={remaining}/>}{index===6&&<CompletedBar work={completed}/>}
-     </td>)}
+     </td>;})}
     </tr>;
    })}</tbody>
   </table></div>
@@ -218,6 +208,8 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
 }){
  const [blockOrder,setBlockOrder]=useRememberedFilter(userId,'analytics-block-order','',true);
  const order=orderedItems(analyticsBlocks,blockOrder);
+ const [savedTiles,setTiles]=useRememberedFilter(userId,'analytics-tile-sizes','{}',true);
+ const tiles=parseTileSizes(savedTiles);
  const [periodParam,changePeriod]=useSectionParam('period'),[group,changeGroup]=useSectionParam('analytics-group');
  const [people,changePeople]=useSectionParam('analytics-people');
  const selectedPeople=readFilterSelection(people);
@@ -302,19 +294,28 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
   {data&&<>
    <AnalyticsPeople userId={userId} directory={data.directory} selected={selectedPeople}
     change={ids=>changePeople(ids.length?writeFilterSelection(ids):'')} open={setSelection}/>
-   <details className="work-filters"><summary className="button secondary">Порядок блоков</summary>
-    <div className="panel work-filter-panel"><OrderedItems items={order.filter(id=>id!== (period==='day'?'week':'morning'))} labels={blockLabels}
-     move={active=>{const left=new Set(active);const next=[...active];setBlockOrder(order.map(id=>left.has(id)?next.shift()!:id).join(','));}}/>
-     <button type="button" className="text-button" onClick={()=>setBlockOrder('')}>Вернуть исходный порядок</button>
-    </div>
-   </details>
+   <div className="layout-help">
+    <span>Перетаскивайте блоки за точки, меняйте размер за угол</span>
+    <HelpHint text="В таблице потяните заголовок, чтобы переставить столбец, или его правый край, чтобы изменить ширину. Двойной щелчок по границе или углу вернёт исходный размер. Esc отменяет перетаскивание."/>
+    {(blockOrder||savedTiles!=='{}')&&<button type="button" className="text-button" onClick={()=>{setBlockOrder('');setTiles('{}');}}>Вернуть исходный вид блоков</button>}
+   </div>
    {layoutError&&<p role="alert" className="alert error">{layoutError}</p>}
    <div className="bi-block-order">
    {order.filter(id=>id==='morning'?period==='day':id==='week'?period==='week':id==='teams'?data.rows.length>0:id==='clients'?data.path.length===0:true)
     .map((id,index,visible)=>{
-     const summary=id==='remaining'||id==='completed';
-     const paired=summary&&[visible[index-1],visible[index+1]].some(other=>other==='remaining'||other==='completed');
-     return <div key={id} className={paired?'bi-half-block':undefined}>
+     const pair=id==='remaining'?'completed':id==='completed'?'remaining':null;
+     const paired=pair&&Math.abs(index-visible.indexOf(pair))===1&&visible.includes(pair);
+     const size=tiles[id]??{};
+     return <AnalyticsTile key={id} id={id} label={blockLabels[id]} items={visible}
+      move={(from,to)=>setBlockOrder(reorder(order,visible,from,to).join(','))}
+      size={{...size,span:size.span??(paired?6:12)}}
+      save={next=>{
+       const sizes={...tiles,[id]:next};
+       if(pair&&paired&&next.span!==size.span){
+        sizes[pair]={...tiles[pair],span:next.span==null?undefined:next.span<=8?12-next.span:12};
+       }
+       setTiles(JSON.stringify(sizes));
+      }}>
     {id==='remaining'&&<Remaining title={renderTitle('analytics.remaining','Осталось к выполнению')} work={data.numbers.remaining} nextLabel={nextLabel} open={open}/>}
     {id==='completed'&&<Completed title={period==='week'?renderTitle('analytics.completedWeek','Выполнено за неделю'):renderTitle('analytics.completedDay','Выполнено сегодня')}
      work={data.numbers.completed} period={period} nextLabel={nextLabel} open={open}/>}
@@ -348,10 +349,10 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
      {showAllWaiting?'Свернуть':'Показать все · '+data.waiting.length}</button>}
    </section>}
    {id==='week'&&period==='week'&&<WeekChart days={data.days} date={data.date}/>}
-   {id==='teams'&&data.rows.length>0&&<Teams key={key} rows={data.rows} breakdown={data.breakdown??data.rows} period={period} nextLabel={nextLabel} onGroup={setSelection}
+   {id==='teams'&&data.rows.length>0&&<Teams userId={userId} key={key} rows={data.rows} breakdown={data.breakdown??data.rows} period={period} nextLabel={nextLabel} onGroup={setSelection}
     widths={widths} resize={resize} title={renderTitle('analytics.teams','По подразделениям и сотрудникам')} open={open}/>}
    {id==='clients'&&data.path.length===0&&<ClientPortfolio/>}
-   </div>;})}
+   </AnalyticsTile>;})}
    </div>
    {data.rows.length===0&&data.path.length===0&&<p className="panel bi-section muted">В вашей области сейчас нет задач для этой сводки.</p>}
    {period==='week'&&data.partialHistory&&<small className="bi-coverage">История за неделю покрыта частично{data.historyFrom?' · учёт с '+dateShort.format(new Date(data.historyFrom)):''}.</small>}

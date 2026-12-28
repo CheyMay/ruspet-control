@@ -1,3 +1,4 @@
+import {DataTable} from './DataTable.js';
 import {workspaceUrl} from './api.js';
 import type {Report} from '../shared/types.js';
 import {priceLabels} from '../shared/pricing.js';
@@ -66,9 +67,7 @@ export function ReportSummaryView({report}:{report:Report}){
     {label:'Закрыты после срока',count:creator.closedLateIds.length,subset:'creator_late'}]:[]),
   ])}
   {!!summary.team.length&&<><h3>По задачам сотрудников</h3>
-   <div className="table-scroll"><table><thead><tr><th>Исполнитель</th><th>Просрочено ранее</th><th>Закрыто</th><th>Сдано</th><th>Срок изменён</th></tr></thead>
-    <tbody>{summary.team.map(person=><tr key={person.id}><th scope="row">{person.name}</th><td>{person.overdue}</td><td>{person.closed}</td><td>{person.submitted}</td><td>{person.transfers}</td></tr>)}</tbody>
-   </table></div>
+   <div className="table-scroll"><DataTable name="summary" labels={["Исполнитель","Просрочено ранее","Закрыто","Сдано","Срок изменён"]} defaults={[210,155,122,116,146]}>{summary.team.map(person=><tr key={person.id}><th scope="row">{person.name}</th><td>{person.overdue}</td><td>{person.closed}</td><td>{person.submitted}</td><td>{person.transfers}</td></tr>)}</DataTable></div>
   </>}
   {report.kind==='daily'&&!creator&&<><h3>Следующий рабочий день · {summary.tomorrow.day}</h3>
    <p>Просрочены к началу дня · {summary.tomorrow.overdue}. Срок в этот день · {summary.tomorrow.today}.</p>

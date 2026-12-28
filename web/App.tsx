@@ -1,11 +1,15 @@
 import {approvalReminderMinutes,defaultDeadlineTime,defaultLowBudgetApprovalLimit} from '../shared/task-defaults.js';
-import {OrderedItems,orderedItems} from './OrderedItems.js';
+import {orderedItems} from './OrderedItems.js';
+import {reorder} from './LayoutTools.js';
+import {LayoutUser} from './DataTable.js';
+import {HelpHint} from './HelpHint.js';
 import {groupedTaskRows,type TaskGrouping} from '../shared/task-list-grouping.js';
 import {TeamPlanFact} from './DailyPlanFact.js';
 import type {TaskChecklistItem} from '../shared/types.js';
 import {assignmentPlanLabel,planningQueueLabels,type PlanningQueues} from '../shared/personal-calendar.js';
 import {QuickTaskReview} from './QuickTaskReview.js';
 import {TaskColumnHeader} from './TaskColumnHeader.js';
+import {TaskViewBar,ToolHeading} from './TaskViewBar.js';
 import {TaskFilterPresets} from './TaskFilterPresets.js';
 import {quickReviewItems,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
@@ -74,6 +78,7 @@ import type {AnalyticsSelection} from '../shared/team-analytics.js';
 import {TaskKanban,TaskViewSwitch} from './TaskKanban.js';
 import {Login} from './Login.js';
 import {ThemeToggle} from './ThemeToggle.js';
+import {AccountMenu} from './AccountMenu.js';
 import {CapMark,WorkspaceLoading} from './CapMark.js';
 import {ActionWorkspace} from './ActionWorkspace.js';
 import {BotConversation} from './BotConversation.js';
@@ -132,7 +137,6 @@ function watchPhone(change:()=>void){phone.addEventListener('change',change);ret
 const previewSections=new Set<Page>(['overview','actions','tasks','approvals','checks','reports','people','journal','delegations','notifications','guide']);
 const date=(v:string|null,full=false)=>v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'short',...(full?{hour:'2-digit',minute:'2-digit'}:{})}):'Без срока';
 const day=(v:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(v));
-const initials=(name:string)=>name.split(' ').slice(0,2).map(s=>s[0]).join('');
 const taskColumnLabels={people:'Исполнитель и постановщик',price:'Цена',deadline:'Крайний срок',state:'Состояние',
  transfers:'Переносы',plan:'Планируемый день работы',client:'Клиент',acceptance:'Приёмка задачи',result:'Результат',latestResult:'Последний результат',reviewers:'Доп. согласующие'} as const;
 type TaskColumn=keyof typeof taskColumnLabels;
@@ -140,6 +144,8 @@ const taskColumns=Object.keys(taskColumnLabels) as TaskColumn[];
 const initialTaskColumns='people,client,price,deadline,state,transfers,latestResult';
 const sortColumnLabels={title:'Задача',...taskColumnLabels} as const;
 type SortColumn=keyof typeof sortColumnLabels;
+const defaultTaskWidths:Record<SortColumn,number>={title:275,people:205,price:140,deadline:145,state:154,
+ transfers:102,client:152,plan:150,acceptance:145,result:130,latestResult:213,reviewers:160};
 function readTaskWidths(value:string):Partial<Record<SortColumn,number>>{
  const widths:Partial<Record<SortColumn,number>>={};
  try{
@@ -156,7 +162,6 @@ const managed=(u:User)=>u.role!=='employee';
 const allowedRequest=(u:User,t:Task)=>u.id===t.assignee_id||u.id===t.creator_id||managed(u)&&(u.role!=='branch_manager'||(u.company_branch_access||branchCovers(u.branch_id,t.branch_id)));
 function Empty({children}: {children:ReactNode}){return <div className="empty"><CheckCheck size={28}/><h3>Здесь пока нет записей</h3><p>{children}</p></div>;}
 function Badge({state,children}: {state:string;children?:ReactNode}) {return <span className={`badge ${state}`}><i/>{children||stateLabels[state]||state}</span>;}
-function Avatar({user,small=false}: {user?:User;small?:boolean}){return <span className={`avatar ${small?'small':''} color-${(user?.id.length||0)%4}`}>{initials(user?.name||'—')}</span>;}
 function Tabs({items,value,onChange}: {items:{id:string;label:string;count?:number}[];value:string;onChange:(id:string)=>void}) {return <div className="tabs" role="tablist">{items.map(item=><button role="tab" aria-selected={value===item.id} key={item.id} className={value===item.id?'selected':''} onClick={()=>onChange(item.id)}>{item.label}{item.count!==undefined&&<span>{item.count}</span>}</button>)}</div>;}
 function Timeline({events,users}: {events:Event[];users:User[]}){return <div className="timeline">{events.map(e=><div className="timeline-row" key={e.id}><span className={`event-dot ${e.kind.includes('reject')?'red':''}`}/><div><strong><TaskReferences text={e.message}/></strong><p>{users.find(u=>u.id===e.actor_id)?.name||'Система'} · {date(e.created_at,true)}</p>{typeof e.data.comment==='string'&&e.data.comment&&<blockquote>{e.data.comment}</blockquote>}{e.kind==='deadline_changed'&&<p className="change-line">{date((e.data.before as Task)?.deadline,true)} <ArrowRight size={13}/> {date((e.data.after as Task)?.deadline,true)}</p>}</div></div>)}</div>;}
 export function App(){
@@ -165,7 +170,7 @@ export function App(){
  const [bulkReview,setBulkReview]=useState(false),[bulkReviewIds,setBulkReviewIds]=useState<string[]>([]);
  const [bulkReviewBusy,setBulkReviewBusy]=useState(false),[bulkReviewSummary,setBulkReviewSummary]=useState<string[]>([]);
  const [filter,setFilter]=useRememberedFilter(data?.user.id,'App.filter','all'),[search,setSearch]=useState(''),[branch,setBranch]=useRememberedFilter(data?.user.id,'App.branch','all'),[owner,setOwner]=useRememberedFilter(data?.user.id,'App.owner','all'),[creator,setCreator]=useRememberedFilter(data?.user.id,'App.creator','all'),[client,setClient]=useRememberedFilter(data?.user.id,'App.client','all'),[workDay,setWorkDay]=useState<string|null>(null),[priceFilter,setPriceFilter]=useRememberedFilter(data?.user.id,'App.priceFilter','all'),[linkedIds,setLinkedIds]=useState<string[]|null>(null),[reportOpen,setReportOpen]=useState<string|null>(null),[reportPdf,setReportPdf]=useState(false),[sort,setSort]=useRememberedFilter(data?.user.id,'App.sort','deadline'),[fromDate,setFromDate]=useRememberedFilter(data?.user.id,'App.fromDate',''),[toDate,setToDate]=useRememberedFilter(data?.user.id,'App.toDate',''),[tablePage,setTablePage]=useState(0);
- const [settingsTarget,setSettingsTarget]=useState<string>();
+ const [settingsTarget,setSettingsTarget]=useState<string|undefined>(()=>new URLSearchParams(location.search).get('section')??undefined);
  const [workspaceLabels,setWorkspaceLabels]=useState<WorkspaceLabels>({}),[editingLabels,setEditingLabels]=useState(false);
  const [analysisMissing,setAnalysisMissing]=useState(0),[analysisLoading,setAnalysisLoading]=useState(false);
  const [columnOrder,setColumnOrder]=useRememberedFilter(data?.user.id,'task-columns-order','',true);
@@ -178,10 +183,16 @@ export function App(){
  const headerSort=sort.startsWith('column:')&&Object.hasOwn(sortColumnLabels,headerColumn)&&
   (headerDirection==='asc'||headerDirection==='desc')?{column:headerColumn as SortColumn,direction:headerDirection}:null;
  const columnVisibility=new Set(shownColumns.split(','));
- const orderedColumns=orderedItems(taskColumns,columnOrder);
- const displayedColumns=orderedColumns.filter(id=>columnVisibility.has(id));
+ const savedOrder=columnOrder.split(',').includes('title')?columnOrder:'title,'+columnOrder;
+ const orderedColumns=orderedItems<SortColumn>(['title',...taskColumns],savedOrder);
+ const displayedColumns=orderedColumns.filter(id=>id==='title'||columnVisibility.has(id));
+ const columnWidth=(id:SortColumn)=>taskWidths[id]??defaultTaskWidths[id];
+ function saveColumnWidth(id:SortColumn,width?:number){
+  setTaskWidths(JSON.stringify({...taskWidths,[id]:width}));
+ }
  const [taskPresentation,setTaskPresentation]=useRememberedFilter(data?.user.id,'App.taskPresentation','list');
  const [showBoardFilters,setShowBoardFilters]=useState(false);
+ const additionalFilters=[branch,owner,creator,client,priceFilter,fromDate,toDate].filter(value=>value&&value!=='all').length;
  const [tour,setTour]=useState<{steps:TourStep[];index:number;taskId?:string}|null>(null);
  const [noticeTab,setNoticeTab]=useState('feed');
  const [overviewReminders,setOverviewReminders]=useState(false);
@@ -442,7 +453,13 @@ export function App(){
   window.addEventListener('keydown',toggle);
   return()=>window.removeEventListener('keydown',toggle);
  },[data?.user.id,tour]);
- function openSettings(target:string){go('settings');setSettingsTarget(target);}
+ function openSettings(target:string){
+  if(page==='settings'){
+   if(target)window.dispatchEvent(new CustomEvent('ruspet-settings-select',{detail:target}));
+   return;
+  }
+  go('settings');setSettingsTarget(target||undefined);
+ }
  const [canGoBack,setCanGoBack]=useState(()=>Boolean(history.state?.ruspet&&history.state.depth));
  function go(next:Page,taskFilter?:string,view?:TaskView,workBucket:'all'|WorkBucket='all',track=true,params?:Record<string,string>){if(next==='actions'&&!data?.user.root_access)next='overview';if((viewingEmployee&&!previewSections.has(next))||(data&&!canOpenWorkspacePage(data.user,next,data.analyticsAccess)))return;
  const nextTaskView=view??(next===page&&taskFilter!==undefined?taskView:defaultTaskView);
@@ -663,15 +680,17 @@ export function App(){
    {selectedReview.length>30&&<p className="calendar-warning">Выберите до 30 задач за раз.</p>}
   </div>}
   {bulkReviewSummary.length>0&&<ul aria-live="polite">{bulkReviewSummary.map((line,index)=><li key={index}>{line}</li>)}</ul>}
-  <div className="table-scroll"><table className="task-list-table">
-   <thead><tr>{(['title',...displayedColumns] as SortColumn[]).map(id=><TaskColumnHeader key={id}
-    label={sortColumnLabels[id]} width={taskWidths[id]} save={width=>setTaskWidths(JSON.stringify({...taskWidths,[id]:width}))}
+  <div className="table-scroll task-table-scroll"><table className="task-list-table layout-table"
+   style={{width:displayedColumns.reduce((sum,id)=>sum+columnWidth(id),170)}}>
+   <thead><tr>{displayedColumns.map(id=><TaskColumnHeader key={id} id={id} items={displayedColumns}
+    move={(from,to)=>setColumnOrder(reorder(orderedColumns,displayedColumns,from,to).join(','))}
+    label={sortColumnLabels[id]} width={columnWidth(id)} save={width=>saveColumnWidth(id,width)} reset={()=>saveColumnWidth(id)}
     sort={headerSort?.column===id?(headerSort.direction==='asc'?'ascending':'descending'):undefined}>
     <button type="button" className="task-column-sort" onClick={()=>{
      setSort('column:'+id+':'+(headerSort?.column===id&&headerSort.direction==='asc'?'desc':'asc'));
      setTablePage(0);
     }}>{sortColumnLabels[id]}{headerSort?.column===id&&<span aria-hidden="true">{headerSort.direction==='asc'?'↑':'↓'}</span>}</button>
-   </TaskColumnHeader>)}<th aria-label="Действия"/></tr></thead>
+   </TaskColumnHeader>)}<th className="task-actions-heading">Действия</th></tr></thead>
    <tbody>{grouped.slice(tablePage*50,tablePage*50+50).map(({task:t,group,depth},rowIndex)=>{
     const approval=data!.approvals.find(a=>activeTaskApproval(t,a));
     const next=taskNextAction(t,approval,data!.approvalScope);
@@ -680,13 +699,13 @@ export function App(){
     const showHeading=group&&group.parentId!==t.id&&
      (rowIndex===0||grouped[tablePage*50+rowIndex-1]?.group?.id!==group.id);
     return <Fragment key={t.id}>
-    {showHeading&&<tr className="task-list-group"><th colSpan={displayedColumns.length+2}>{group.name}</th></tr>}
+    {showHeading&&<tr className="task-list-group"><th colSpan={displayedColumns.length+1}>{group.name}</th></tr>}
     <tr className={group?.parentId===t.id?'task-list-parent':undefined}>
-    <td>{taskBatchOpen&&!viewingEmployee&&!tour&&batchAllowed(t)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
+    {displayedColumns.map(id=>id==='title'?<td key={id} className="task-name-cell">{taskBatchOpen&&!viewingEmployee&&!tour&&batchAllowed(t)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={taskBatchIds.includes(t.id)} onChange={event=>setTaskBatchIds(ids=>event.target.checked?[...ids,t.id]:ids.filter(id=>id!==t.id))}/>}
      {bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskId number={taskNumber(t)}/> <span>{t.code}</span></span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
-    {displayedColumns.map(id=><td key={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
+    :<td key={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
      {id==='people'&&<TaskPeople task={t} users={data!.users}/>}
      {id==='price'&&<><strong>{formatPrice(t)}</strong><small>{priceLabels[priceBand(t)]}</small></>}
      {id==='deadline'&&<>{date(t.deadline,true)}{!approval&&elapsedToday(t,now)&&<small className="red-text">Время истекло сегодня</small>}</>}
@@ -778,8 +797,16 @@ export function App(){
   branches={[...new Set(data.tasks.map(task=>task.branch_id).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'))}
   people={data.users} close={()=>setCommandOpen(false)} open={openSearchHit}/>;
  const privatePet=!viewingEmployee&&!tour&&connectionIssue!=='expired'?data.pet:undefined;
+ const accountMenu=<AccountMenu key={data.user.id} user={data.user} pet={privatePet} mobile={mobileView}
+  busy={busy} preview={viewingEmployee} logout={demo||viewingEmployee?undefined:()=>void logout()}
+  settings={section=>{
+   if(!mobileView){openSettings(section);return;}
+   location.assign(section==='account'?'/mobile?view=account':'/?'+new URLSearchParams({view:'settings',full:'1',section}));
+  }}
+  demo={demo?<label>Демонстрационная роль<select id="persona" value={data.user.id} disabled={busy}
+   onChange={event=>void login(event.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></label>:null}/>;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace accountMenu={accountMenu} key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
    {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} work={workQueue(data)} mobile obstructed={commandOpen}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('tasks',{filter:'overdue',scope:'mine'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
@@ -986,10 +1013,10 @@ export function App(){
   setTour({steps,index:0,taskId});showTourStep(steps[0],taskId);
  }
  function openGuide(){go('guide');}
- return <TaskNumbers tasks={data.tasks} current={detail?.task}><div className="app">
+ return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><div className="app">
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&unreadTaskNotices>0&&<b title="Непрочитанные события по задачам">{unreadTaskNotices}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
-  <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button><div className="user-switch"><Avatar user={data.user}/>{demo?<div><label htmlFor="persona">Демонстрационная роль</label><select id="persona" value={data.user.id} disabled={busy} onChange={e=>void login(e.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></div>:<div><strong>{data.user.name}</strong><small>{data.user.root_access?'Владелец · root':data.user.position.trim()||roles[data.user.role]}</small></div>}{!demo&&!viewingEmployee&&<button className="text-button" disabled={busy} onClick={()=>void logout()}>Выйти</button>}</div></div></header>
-  <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Правила контроля, маршруты и состояние подключений.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
+  <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button>{accountMenu}</div></header>
+  <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Личные настройки и доступные вам функции РУСПЭТ.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
    {!viewingEmployee&&!showingQuickReview&&(page==='overview'||page==='actions')&&<button type="button" className="button primary" disabled={busy}
     onClick={()=>showQuickReview()}><Layers size={17}/>Разобрать быстро{mainReviewItems.length>0&&' · '+mainReviewItems.length}{reviewDueCount>0&&<strong className="quick-review-due">Пора вернуться · {reviewDueCount}</strong>}</button>}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
   {connectionNotice}
@@ -1062,8 +1089,6 @@ export function App(){
 
   {page==='tasks'&&!viewingEmployee&&data.user.role==='admin'&&inactiveTasks.length>0&&filter!=='inactive-staff'&&<div className="source-banner"><div><strong>Нужно переназначить задачи · {inactiveTasks.length}</strong><p>Исполнитель или постановщик отмечен неактивным в справочнике.</p></div><button type="button" className="button secondary" onClick={()=>go('tasks','inactive-staff','company')}>Открыть задачи</button></div>}
   {page==='tasks'&&<>
-   {!viewingEmployee&&!tour&&<div className="calendar-actions"><button type="button" className="button secondary"
-    onClick={()=>setTaskSpreadsheet(true)}>Импорт и экспорт</button></div>}
    {showPersonalAssignments&&!linkedIds&&!viewingEmployee&&!tour&&unaccepted.length>0&&<section className="panel assignment-queue" aria-label="Новые задачи">
     <div className="panel-heading"><h2>Новые задачи · {unaccepted.length}</h2>
      {filter!=='unaccepted'&&<button type="button" className="button secondary" onClick={()=>go('tasks','unaccepted','mine')}>Показать все</button>}
@@ -1075,16 +1100,20 @@ export function App(){
       {assignmentPlanLabel(task,now)}</button>
     </li>)}</ul>}
    </section>}
-   <div className="task-view-bar"><div className="task-scope-switches" aria-label="Область задач">
+   <TaskViewBar><div className="task-scope-switches" aria-label="Область задач">
    <TaskRoleSwitch value={!linkedIds&&(currentScope==='mine'||currentScope==='created')?currentScope:undefined} change={scope=>go('tasks','all',scope)}
     all={{selected:!linkedIds&&currentScope==='personal',onClick:()=>go('tasks','all','personal')}}/>
    {canOpenTeamTasks&&<button className={'button '+(!linkedIds&&currentScope==='team'?'primary':'secondary')} onClick={()=>go('tasks','all','team')}>{data.salesTeams?teamScopeLabels.team:'Задачи команды'}</button>}
    {data.salesTeams&&<button className={'button '+(!linkedIds&&currentScope==='sales'?'primary':'secondary')} onClick={()=>go('tasks','all','sales')}>{teamScopeLabels.sales}</button>}
    {company&&<button className={'button '+(!linkedIds&&currentScope==='company'?'primary':'secondary')} onClick={()=>go('tasks','all','company')}>Вся компания</button>}
   </div>{!onlyCreatorTasks&&!viewingEmployee&&<details className="work-filters"><summary className="button secondary">Эпики</summary><div className="panel work-filter-panel">
+   <ToolHeading title="Эпики"/>
    <TaskGroupPicker value="" creationOnly onChange={async()=>{await refreshGroups();}}/>
    {data.user.role==='admin'&&<TaskGroupPicker value="" company creationOnly onChange={async()=>{await refreshGroups();}}/>}
   </div></details>}{!onlyCreatorTasks&&<TaskViewSwitch board={showKanban} change={setTaskPresentation}/>}
+  <div className="task-display-tools">
+  {!viewingEmployee&&!tour&&<button type="button" className="button secondary"
+   onClick={()=>setTaskSpreadsheet(true)}>Импорт и экспорт</button>}
   {!onlyCreatorTasks&&!linkedIds&&!viewingEmployee&&<TaskFilterPresets userId={accountUserId(data.user)}
    current={{view:currentScope,filter,search,owner,creator,client,branch,price:priceFilter,statuses:taskStatuses,group:groupFilter,
     from:fromDate,to:toDate,sort}}
@@ -1103,22 +1132,19 @@ export function App(){
    </select>
   </label>}
   {!onlyCreatorTasks&&!showKanban&&<details className="work-filters"><summary className="button secondary">Столбцы</summary>
-   <div className="panel work-filter-panel"><OrderedItems items={orderedColumns} labels={taskColumnLabels} visible={columnVisibility}
-    move={order=>setColumnOrder(order.join(','))} toggle={id=>{if(columnVisibility.has(id))columnVisibility.delete(id);else columnVisibility.add(id);setShownColumns([...columnVisibility].join(',')||'-');}}/>
-    <details className="task-column-widths"><summary>Ширина столбцов</summary>
-     {(['title',...displayedColumns] as SortColumn[]).map(id=><label key={id+':'+taskWidths[id]}>{sortColumnLabels[id]}
-      <input type="number" min={90} max={640} step={1} placeholder="Авто" aria-label={'Ширина · '+sortColumnLabels[id]}
-       defaultValue={taskWidths[id]??''} onBlur={event=>{
-        const value=event.currentTarget.valueAsNumber;
-        const next={...taskWidths};
-        if(Number.isFinite(value))next[id]=Math.min(640,Math.max(90,Math.round(value)));
-        else delete next[id];
-        setTaskWidths(JSON.stringify(next));
-       }} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur();}}}/>
-     </label>)}
-    </details>
+   <div className="panel work-filter-panel column-picker">
+    <ToolHeading title="Видимые столбцы"/>
+    <p>Порядок меняется в таблице. Потяните заголовок или его правый край.</p>
+    {orderedColumns.map(id=>id!=='title'&&<label key={id}>
+     <input type="checkbox" checked={columnVisibility.has(id)} onChange={()=>{
+      if(columnVisibility.has(id))columnVisibility.delete(id);else columnVisibility.add(id);
+      setShownColumns([...columnVisibility].join(',')||'-');
+     }}/>{taskColumnLabels[id]}
+    </label>)}
     <button type="button" className="text-button" onClick={()=>{setColumnOrder('');setShownColumns(initialTaskColumns);setTaskWidths('{}');}}>Вернуть исходный вид</button>
-   </div></details>}</div>
+   </div></details>}
+   {!onlyCreatorTasks&&<HelpHint text={showKanban?'Перетаскивайте колонки за заголовок. За правый край меняется ширина. Если перетащить саму задачу, откроется выбор нового срока.':'Потяните за заголовок, чтобы переставить столбец. Короткий щелчок сортирует задачи. Тяните за правый край для изменения ширины, дважды нажмите на него для сброса.'}/>}
+   </div></TaskViewBar>
    {currentScope==='team'&&!linkedIds&&creatorTaskViews.length>0&&<TaskCreatorViews key={data.user.id} views={creatorTaskViews} open={openTask} openFirst={onlyCreatorTasks}/>}
    {!onlyCreatorTasks&&<>{company&&currentScope==='company'&&!linkedIds&&<details className="report-more" open={showTaskMetrics} onToggle={e=>setShowTaskMetrics(e.currentTarget.open)}>
    <summary>Сводка по ценам и срокам</summary>
@@ -1131,7 +1157,7 @@ export function App(){
     onSelect={(id,f)=>{go('tasks',f,currentScope);setOwner(id);}}/>:<>{linkedIds&&<div className="source-banner">{new URLSearchParams(location.search).has('analytics-metric')?
     (analysisLoading?'Загружаем выборку из аналитики…':analysisMissing?'Выборка из аналитики · без доступа к карточке: '+analysisMissing:'Выборка из аналитики'):
     new URLSearchParams(location.search).has('person')?'Задачи сотрудника · '+(userById(new URLSearchParams(location.search).get('person')!)?.name??''):'Выборка из сохранённого отчёта · показано текущее состояние доступных задач.'}<button className="text-button" onClick={()=>go('tasks','all')}>Сбросить выборку</button></div>}<Tabs value={filter} onChange={value=>{pushSectionStep({view:'tasks',scope:currentScope,filter:value==='all'?null:value});setFilter(value);}} items={taskTabs}/>{!taskTabs.some(t=>t.id===filter)&&<div className="active-filter">Выборка: {({active:'Активные',review:'Ожидают приёмки',my_due:'Мои просрочки и сроки на сегодня',waiting:'Ждут ответа исполнителя'} as Record<string,string>)[filter]||(filter.startsWith('day:')?'Крайний срок '+filter.slice(4):filter==='risk'?'Риск потери клиента':filter)}<button className="text-button" onClick={()=>setFilter('all')}>Сбросить</button></div>}<section className="panel task-panel" data-presentation={showKanban?'board':'list'}><div className="filters"><SearchFilter label="Статус" values={statusSelection} onChange={ids=>{setTaskStatuses(ids.length?writeFilterSelection(ids):'');setTablePage(0);}} options={[{value:'active',label:'В работе'},{value:'review',label:'Ждёт приёмки'},{value:'completed',label:'Завершена'},{value:'canceled',label:'Отменена'}]} empty={{value:'all',label:'Все статусы'}}/><label className="search-input"><Search size={17}/><input aria-label="Поиск задач" placeholder="Название, номер или сотрудник" value={search} onChange={e=>setSearch(e.target.value)}/></label>{(groups.groups.length>0||groups.companyGroups.length>0)&&!viewingEmployee&&<SearchFilter label="Эпики" values={[...selectedGroups]} onChange={ids=>{setGroupFilter(ids.length?writeFilterSelection(ids):'');setTablePage(0);}}
-    empty={{value:'all',label:'Все эпики'}} options={[...groups.groups,...groups.companyGroups].map(group=>({value:group.id,label:group.name}))}/>}{showKanban&&<button type="button" className="button secondary" aria-expanded={showBoardFilters} aria-controls="task-filter-options" onClick={()=>setShowBoardFilters(value=>!value)}><Filter size={16}/> Фильтры</button>}<div id="task-filter-options" className="task-filter-options" hidden={showKanban&&!showBoardFilters}>{data.user.root_access&&<SearchFilter label="Филиалы" values={readFilterSelection(branch)} onChange={ids=>{setBranch(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все филиалы'}} placeholder="Название подразделения" options={[...new Set(data.tasks.map(t=>t.branch_id))].sort((a,b)=>a.localeCompare(b,'ru')).map(value=>({value,label:value}))}/>}<EmployeeFilter label="Постановщики" values={[...selectedCreators]} onChange={ids=>{setCreator(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все постановщики'}} people={data.users.filter(user=>scopedCreators.has(user.id)||selectedCreators.has(user.id))}/><SearchFilter label="Клиенты" values={[...selectedClients]} onChange={ids=>{setClient(writeFilterSelection(ids));setTablePage(0);}} options={clientOptions} empty={{value:'all',label:'Все клиенты'}}/>{(currentScope!=='mine'||linkedIds)&&<EmployeeFilter label="Исполнители" departments departmentTree={data.bitrixDepartments} values={ownerSelection} onChange={ids=>{setOwner(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>selectedOwners.has(u.id)||scopedOwners.has(u.id)||currentScope==='company'||currentScope==='team'&&members.has(u.id))}/>}<label className="date-filter">Крайний срок от<input aria-label="Крайний срок от" type="date" value={fromDate} onChange={e=>{setFromDate(e.target.value);setTablePage(0);}}/></label><label className="date-filter">до<input aria-label="Крайний срок до" type="date" min={fromDate} value={toDate} onChange={e=>{setToDate(e.target.value);setTablePage(0);}}/></label><SearchFilter label="Категории цены" values={readFilterSelection(priceFilter)} onChange={ids=>{setPriceFilter(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Любая цена'}} options={Object.entries(priceLabels).map(([value,label])=>({value,label}))}/><select aria-label="Сортировка" value={headerSort?'column':sort} onChange={e=>{setSort(e.target.value);setTablePage(0);}}>{headerSort&&<option value="column">По столбцу</option>}<option value="deadline">По сроку</option><option value="price_desc">По цене: сначала дороже</option><option value="work_priority">Порядок работы: просрочки и цена</option><option value="urgency">По критичности и приоритету</option><option value="title">По названию</option><option value="transfers">По переносам</option></select></div></div>{(search||(currentScope!=='mine'||linkedIds)&&!!selectedOwners.size||selectedCreators.size>0||selectedClients.size>0||(data.user.root_access&&branch!=='all')||fromDate||toDate||priceFilter!=='all'||workDay)&&<div className="active-filter"><span>{[search&&'Поиск: '+search,(currentScope!=='mine'||linkedIds)&&ownerNames,data.user.root_access&&branch!=='all'&&readFilterSelection(branch).join(', '),selectedCreators.size>0&&'Постановщиков: '+selectedCreators.size,selectedClients.size>0&&'Клиентов: '+selectedClients.size,fromDate&&'С '+fromDate,toDate&&'По '+toDate,priceFilter!=='all'&&readFilterSelection(priceFilter).map(id=>priceLabels[id as keyof typeof priceLabels]).filter(Boolean).join(', '),workDay&&'На '+workDay].filter(Boolean).join(' · ')}</span><button className="text-button" onClick={()=>go('tasks','all')}>Сбросить фильтры</button></div>}{!showKanban&&<>{renderTaskTable(visible)}{visible.length>50&&<div className="pagination"><button className="button secondary" disabled={tablePage===0} onClick={()=>setTablePage(p=>p-1)}>Назад</button><span>{tablePage+1} / {Math.ceil(visible.length/50)}</span><button className="button secondary" disabled={(tablePage+1)*50>=visible.length} onClick={()=>setTablePage(p=>p+1)}>Далее</button></div>}<div className="panel-footer"><span>Найдено {visible.length} из {scopedTasks.length}</span></div></>}</section>
+    empty={{value:'all',label:'Все эпики'}} options={[...groups.groups,...groups.companyGroups].map(group=>({value:group.id,label:group.name}))}/>}<button type="button" className="button secondary task-filter-toggle" aria-expanded={showBoardFilters} aria-controls="task-filter-options" onClick={()=>setShowBoardFilters(value=>!value)}><Filter size={16}/> Фильтры{additionalFilters>0&&' · '+additionalFilters}</button><div id="task-filter-options" className="task-filter-options" hidden={showKanban&&!showBoardFilters}>{data.user.root_access&&<SearchFilter label="Филиалы" values={readFilterSelection(branch)} onChange={ids=>{setBranch(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все филиалы'}} placeholder="Название подразделения" options={[...new Set(data.tasks.map(t=>t.branch_id))].sort((a,b)=>a.localeCompare(b,'ru')).map(value=>({value,label:value}))}/>}<EmployeeFilter label="Постановщики" values={[...selectedCreators]} onChange={ids=>{setCreator(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все постановщики'}} people={data.users.filter(user=>scopedCreators.has(user.id)||selectedCreators.has(user.id))}/><SearchFilter label="Клиенты" values={[...selectedClients]} onChange={ids=>{setClient(writeFilterSelection(ids));setTablePage(0);}} options={clientOptions} empty={{value:'all',label:'Все клиенты'}}/>{(currentScope!=='mine'||linkedIds)&&<EmployeeFilter label="Исполнители" departments departmentTree={data.bitrixDepartments} values={ownerSelection} onChange={ids=>{setOwner(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>selectedOwners.has(u.id)||scopedOwners.has(u.id)||currentScope==='company'||currentScope==='team'&&members.has(u.id))}/>}<label className="date-filter">Крайний срок от<input aria-label="Крайний срок от" type="date" value={fromDate} onChange={e=>{setFromDate(e.target.value);setTablePage(0);}}/></label><label className="date-filter">до<input aria-label="Крайний срок до" type="date" min={fromDate} value={toDate} onChange={e=>{setToDate(e.target.value);setTablePage(0);}}/></label><SearchFilter label="Категории цены" values={readFilterSelection(priceFilter)} onChange={ids=>{setPriceFilter(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Любая цена'}} options={Object.entries(priceLabels).map(([value,label])=>({value,label}))}/><select aria-label="Сортировка" value={headerSort?'column':sort} onChange={e=>{setSort(e.target.value);setTablePage(0);}}>{headerSort&&<option value="column">По столбцу</option>}<option value="deadline">По сроку</option><option value="price_desc">По цене: сначала дороже</option><option value="work_priority">Порядок работы: просрочки и цена</option><option value="urgency">По критичности и приоритету</option><option value="title">По названию</option><option value="transfers">По переносам</option></select></div></div>{(search||(currentScope!=='mine'||linkedIds)&&!!selectedOwners.size||selectedCreators.size>0||selectedClients.size>0||(data.user.root_access&&branch!=='all')||fromDate||toDate||priceFilter!=='all'||workDay)&&<div className="active-filter"><span>{[search&&'Поиск: '+search,(currentScope!=='mine'||linkedIds)&&ownerNames,data.user.root_access&&branch!=='all'&&readFilterSelection(branch).join(', '),selectedCreators.size>0&&'Постановщиков: '+selectedCreators.size,selectedClients.size>0&&'Клиентов: '+selectedClients.size,fromDate&&'С '+fromDate,toDate&&'По '+toDate,priceFilter!=='all'&&readFilterSelection(priceFilter).map(id=>priceLabels[id as keyof typeof priceLabels]).filter(Boolean).join(', '),workDay&&'На '+workDay].filter(Boolean).join(' · ')}</span><button className="text-button" onClick={()=>go('tasks','all')}>Сбросить фильтры</button></div>}{!showKanban&&<>{renderTaskTable(visible)}{visible.length>50&&<div className="pagination"><button className="button secondary" disabled={tablePage===0} onClick={()=>setTablePage(p=>p-1)}>Назад</button><span>{tablePage+1} / {Math.ceil(visible.length/50)}</span><button className="button secondary" disabled={(tablePage+1)*50>=visible.length} onClick={()=>setTablePage(p=>p+1)}>Далее</button></div>}<div className="panel-footer"><span>Найдено {visible.length} из {scopedTasks.length}</span></div></>}</section>
    {showKanban&&<TaskKanban tasks={visible} users={data.users} viewerId={data.user.id} now={now} pending={pendingTasks} filtered={filter!=='all'||visible.length!==scopedTasks.length||!!linkedIds}
     open={id=>void openTask(id)} canMove={canMoveBoardTask} move={moveBoardTask}/>}</>}</>}</>}
 
@@ -1163,7 +1189,8 @@ export function App(){
     {id:'registrations',label:'Заявки и подключение',content:<StaffOnboarding roles={roles}/>},
     ...(!viewingEmployee?[{id:'creator-views',label:'Доступ по постановщику',content:<TaskCreatorViewSettings users={data.users} refresh={refresh}/>}]:[])]:[]),
    ...(managed(data.user)?[{id:'rules',label:'Правила и согласования',content:<>{data.user.role==='admin'&&<ApprovalHierarchySettings users={data.users}/>}<Settings key={data.rulesVersion} data={data} busy={busy} act={act}/></>}]:[]),
-   {id:'notices',label:'Уведомления и Telegram',content:<><NotificationSettings userId={data.user.id}/><TelegramSettings key={accountUserId(data.user)} user={data.user} users={data.users}/>{company&&<ManagementPreference/>}</>},
+   {id:'notices',label:'Уведомления',content:<><NotificationSettings userId={data.user.id}/>{company&&<ManagementPreference/>}</>},
+   {id:'telegram',label:'Telegram',content:<TelegramSettings key={accountUserId(data.user)} user={data.user} users={data.users}/>},
    {id:'appearance',label:'Оформление',content:<Appearance/>},
    ...(!viewingEmployee&&data.user.root_access?[{id:'owner-controls',label:'Управление системой',content:<OwnerPanel navigate={openSettings} refresh={refresh}/>},
     {id:'project-documents',label:'Документы проекта',content:<ProjectDownloads/>},
@@ -1556,7 +1583,7 @@ export function App(){
   {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
- </div></TaskNumbers>;
+ </div></LayoutUser.Provider></TaskNumbers>;
 }
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 function RoleTransferDialog({task,role,busy,error,act,close}:{task:Task;role:'assignee'|'creator'|'request-assignee';busy:boolean;error:string;act:Act;close:()=>void}){

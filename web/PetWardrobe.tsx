@@ -1,22 +1,29 @@
 import {Check,LockKeyhole} from 'lucide-react';
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {PetAvatar} from './PetAvatar.js';
 import {availableSkin,countFor,petSkins,skinRule,type PetSkin,type PetStats} from './pet-work.js';
 
 export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday:boolean){
   const key='ruspet-pet-style:'+userId;
-  const [prefs,setPrefs]=useState(()=>{
+  function read(){
     try{
       const data=JSON.parse(localStorage.getItem(key)??'null');
       return {id:String(data?.id??'water'),quiet:data?.quiet===true,hideBubbles:data?.hideBubbles===true};
     }catch{return {id:'water',quiet:false,hideBubbles:false};}
-  });
+  }
+  const [prefs,setPrefs]=useState(read);
+  useEffect(()=>{
+    const sync=()=>setPrefs(read());
+    window.addEventListener('storage',sync);
+    window.addEventListener(key,sync);
+    return()=>{window.removeEventListener('storage',sync);window.removeEventListener(key,sync);};
+  },[key]);
   const canWear=(skin:PetSkin)=>availableSkin(skin,stats)||holiday&&skin.id==='santa';
   const skin=petSkins.find(item=>item.id===prefs.id&&canWear(item))??petSkins[0];
   function update(patch:Partial<typeof prefs>){
     const value={...prefs,...patch};
     setPrefs(value);
-    try{localStorage.setItem(key,JSON.stringify(value));}catch{}
+    try{localStorage.setItem(key,JSON.stringify(value));window.dispatchEvent(new Event(key));}catch{}
   }
   return {skin,canWear,update,stats,holiday,quiet:prefs.quiet,hideBubbles:prefs.hideBubbles};
 }

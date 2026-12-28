@@ -1,11 +1,11 @@
-import {ArrowUpRight,Bell,BookOpen,CalendarDays,ChartNoAxesCombined,ArrowLeft,Search,Users} from 'lucide-react';
+import {Bell,CalendarDays,ChartNoAxesCombined,ArrowLeft,Search,Users} from 'lucide-react';
 import {useState,type ReactNode} from 'react';
 import type {Notification,User} from '../shared/types.js';
 import type {AnalyticsAccess} from '../shared/team-analytics.js';
 import {canOpenWorkspacePage} from '../shared/workspace-access.js';
 import {accountUserId} from '../shared/work-user.js';
 import {BotConversation} from './BotConversation.js';
-import {CapMark} from './CapMark.js';
+import {accountName} from './AccountMenu.js';
 import {NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {AccountSettings} from './AccountSettings.js';
 import {ReminderInbox} from './ReminderInbox.js';
@@ -14,7 +14,7 @@ import {WorkspaceGuide,WorkspaceTour} from './WorkspaceGuide.js';
 import {MeetingsButton} from './Meetings.js';
 import type {TourStep} from './WorkspaceTraining.js';
 
-export function MobileWorkspace({user,refresh,items,unread,connectionNotice,calendarRefresh,analytics,onSearch}:{user:User;refresh:()=>Promise<unknown>;items:Notification[];unread:boolean;connectionNotice?:ReactNode;calendarRefresh:string;analytics?:AnalyticsAccess|null;onSearch:()=>void}){
+export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectionNotice,calendarRefresh,analytics,onSearch}:{accountMenu:ReactNode;user:User;refresh:()=>Promise<unknown>;items:Notification[];unread:boolean;connectionNotice?:ReactNode;calendarRefresh:string;analytics?:AnalyticsAccess|null;onSearch:()=>void}){
  const [screen,setScreen]=useState(()=>{const view=new URLSearchParams(location.search).get('view');return view==='notifications'||view==='calendar'||view==='guide'||view==='account'?view:'bot';});
  const [tour,setTour]=useState<{steps:TourStep[];index:number}|null>(null);
  const [reminders,setReminders]=useState(false);
@@ -24,7 +24,7 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
  const openTask=(id:string)=>location.assign('/?'+new URLSearchParams({view:'tasks',full:'1',task:id}));
  return <main className="mobile-workspace">
   <header className="mobile-workspace-header">
-   <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<CapMark/><div><strong>РУСПЭТ</strong><small>{user.name}</small></div></div>
+   <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<div><strong>РУСПЭТ</strong><small>{accountName(user.name)}</small></div></div>
    <div className="mobile-workspace-links">
     <MeetingsButton key={accountUserId(user)} ownerId={accountUserId(user)} mobile/>
     <button type="button" className="icon-button" aria-label="Команды и поиск" onClick={onSearch}><Search size={18}/></button>
@@ -32,8 +32,7 @@ export function MobileWorkspace({user,refresh,items,unread,connectionNotice,cale
     {!guide&&analytics&&<a href="/?view=analytics" className="icon-button mobile-analytics-link" aria-label="Аналитика"><ChartNoAxesCombined size={18}/></a>}
     {!calendar&&<a href={user.root_access&&!user.owner_account_id?'/time':'/mobile?view=calendar'} className="icon-button" aria-label="Мой календарь"><CalendarDays size={18}/></a>}
     <a href="/mobile?view=notifications" className="icon-button notification-button" aria-label="Уведомления"><Bell size={18}/>{unread&&<i/>}</a>
-    <a href="/mobile?view=guide" className="button secondary guide-entry" aria-current={guide?'page':undefined}><BookOpen size={16}/> Гайд</a>
-    <a href="/?view=full" className="text-button mobile-full-link" aria-label="Полная версия"><span>Полная версия</span> <ArrowUpRight size={14}/></a>
+    {accountMenu}
    </div>
   </header>
   {connectionNotice}

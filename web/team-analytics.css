@@ -84,8 +84,6 @@
 .bi-table th,.bi-table td {padding:9px 8px;text-align:right;vertical-align:middle}
 .bi-table th:first-child {text-align:left}
 .bi-table thead th {position:relative;padding-right:13px;overflow-wrap:anywhere;font-size:12px;line-height:1.4;color:var(--bi-muted);background:var(--bi-soft);text-transform:none}
-.bi-column-resizer {position:absolute;inset:0 0 0 auto;width:10px;border-right:2px solid transparent;cursor:col-resize;touch-action:none}
-.bi-column-resizer:hover,.bi-column-resizer:focus-visible {border-right-color:var(--bi-accent)}
 .bi-table tbody tr {border-bottom:1px solid var(--bi-border)}
 .bi-table tbody tr:last-child {border-bottom:0}
 .bi-team-name {display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;font-weight:600;padding:2px}
@@ -114,10 +112,6 @@
  .bi-header,.bi-summary,.bi-section,.bi-waiting {padding:12px}
 }
 
-.bi-block-order { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
-.bi-block-order > div { grid-column:1 / -1; min-width:0; }
-.bi-block-order > .bi-half-block { grid-column:auto; }
-.bi-half-block > .bi-summary { height:100%; }
 .bi-people-controls,.bi-saved-groups { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
 .bi-people-controls > label { flex:1 1 260px; }
 .bi-people label { display:grid; gap:4px; }
@@ -131,4 +125,3 @@
 .bi-group-members label { display:flex; align-items:center; gap:8px; }
 .bi-people summary { list-style:none; }
 .bi-people summary::-webkit-details-marker { display:none; }
-@media(max-width:720px){ .bi-block-order { grid-template-columns:minmax(0,1fr); } }
