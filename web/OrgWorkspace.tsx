@@ -1,4 +1,5 @@
 import {DataTable} from './DataTable.js';
+import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
 import type {DelegationIntake} from '../server/pilot-monitoring.js';
 import {TaskId} from './TaskId.js';
 import {useEffect,useState,type FormEvent} from 'react';
@@ -81,8 +82,7 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
    saved={()=>{setNotice('Должность и доступ сохранены.');setReload(n=>n+1);}}/>}
   <section className="panel automation-settings"><h2>Структура компании</h2>
    {data?.structure?.syncedAt&&<p className="muted">Подразделения Битрикс24 · обновлены {moscowTimestamp(data.structure.syncedAt)}</p>}
-   {data?.structure?.error?<p role="status" className="red-text">{data.structure.error}
-    {tree&&' Показана последняя подтверждённая структура.'}</p>:
+   {data?.structure?.error?<DepartmentSyncNotice error={data.structure.error} cached={!!tree}/>:
     data&&!tree&&<p className="muted">Ожидаем первую загрузку подразделений из Битрикс24.</p>}
    {!!tree?.length&&<nav className="org-departments" aria-label="Подразделения Битрикс24">
     <div className="calendar-actions">

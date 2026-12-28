@@ -212,7 +212,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
   </form>}
   {reminderError&&<p role="alert" className="alert error">{reminderError}</p>}
   {failure&&<div className="alert error" role="alert">{failure} <button className="text-button" onClick={()=>setAttempt(attempt+1)}>Повторить</button></div>}
-  {data&&<section className="calendar-new">
+  {data&&(data.awaiting.length>0||bulk||bulkFeedback.length>0)&&<section className="calendar-new">
    {data.awaiting.length>0&&<>
     <div className="calendar-actions"><h3>Новые задачи · {data.awaiting.length}</h3></div>
     <ul>{data.awaiting.map(task=><li key={task.id}>

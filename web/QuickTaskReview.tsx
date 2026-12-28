@@ -3,7 +3,7 @@ import {canAcceptCurrentResult} from '../shared/actions.js';
 import {ArrowLeft,Bookmark,RotateCcw} from 'lucide-react';
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {businessDay} from '../shared/queues.js';
-import {reviewIsDue,quickReviewLabels,type QuickReviewItem,type QuickReviewKind} from '../shared/quick-review.js';
+import {reviewIsDeferred,reviewIsDue,quickReviewLabels,type QuickReviewItem,type QuickReviewKind} from '../shared/quick-review.js';
 import type {Approval,TaskDetail,User} from '../shared/types.js';
 import {api} from './api.js';
 import './quick-review.css';
@@ -50,7 +50,7 @@ export function QuickTaskReview({items,until,storageKey,refreshKey,busy,dedicate
  const dates={...until};
  for(const item of available)if(local[item.key]?.version===item.task.version&&!dates[item.key])dates[item.key]=local[item.key].until;
  const due=(item:QuickReviewItem)=>reviewIsDue(item,dates,today);
- const deferred=(item:QuickReviewItem)=>!!dates[item.key]&&!due(item);
+ const deferred=(item:QuickReviewItem)=>reviewIsDeferred(item,dates,today);
  const order=new Map(skipped.map((key,i)=>[key,i+1]));
  const later=available.filter(deferred).length;
  const viewingLater=showLater&&later>0;

@@ -177,6 +177,15 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .task-card-secondary-actions { display:flex; gap:6px; flex-wrap:wrap; }
 .task-card-secondary-actions:empty,.task-card-mobile-actions { display:none; }
 .task-action-dialog .drawer-actions .button { min-height:42px; }
+.editor-grid.deadline-request-fields {
+ display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); align-items:end;
+ gap:12px; margin-block:14px;
+}
+.editor-grid.deadline-request-fields > label { display:grid; gap:6px; min-width:0; margin:0; }
+.editor-grid.deadline-request-fields input { min-width:0; width:100%; margin:0; }
+@media(max-width:360px) {
+ .editor-grid.deadline-request-fields { grid-template-columns:minmax(0,1fr); }
+}
 .deadline-route-preview { padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--theme-surface-soft); }
 .deadline-route-preview p { margin:6px 0; }
 .deadline-route-preview ol { margin:6px 0 12px; padding-inline-start:24px; }
@@ -389,13 +398,25 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .calendar-menu summary { list-style:none; font-size:1.2rem; }
 .calendar-menu summary::-webkit-details-marker { display:none; }
 .calendar-menu .task-card-more-actions { min-width:205px; }
-.task-batch-actions { padding:12px; }
+.calendar-actions.task-batch-actions { padding:14px 16px; gap:10px; align-items:flex-end; background:var(--theme-surface-soft); }
+.calendar-actions.task-batch-actions > label { margin:0; }
+.task-batch-actions > label:has(textarea) { flex:1 1 200px; }
+.calendar-actions.task-batch-actions > label textarea { height:40px; min-height:40px; margin:0; }
+.task-batch-actions > .button { min-height:40px; }
+@media(max-width:620px){
+ .calendar-actions.task-batch-actions > label { flex:1 1 100%; }
+ .calendar-actions.task-batch-actions > .button { flex:1 1 auto; }
+ .task-compose-editor .editor-grid .search-filter { margin-bottom:10px; }
+}
 .task-batch-actions>label {display:grid;min-width:0;gap:4px;max-width:100%}
 .task-batch-actions textarea {resize:vertical;min-width:0;max-width:100%;padding:7px;border-radius:6px;border:1px solid var(--line);background:var(--theme-surface);color:var(--theme-text);font:inherit}
 .task-command-preview {flex-basis:100%;padding:10px;overflow-wrap:anywhere;background:var(--theme-surface-soft)}
 .task-command-preview button {margin-left:10px}
 .task-batch-results { flex-basis:100%; max-height:190px; overflow:auto; }
 .task-spreadsheet .import-invalid :is(input,textarea) {outline:2px solid #d85555;outline-offset:1px}
+.import-summary { display:flex; flex-wrap:wrap; gap:6px 18px; margin:16px 0; padding:12px; border-radius:6px; background:var(--theme-surface-soft); }
+.import-summary strong { color:var(--theme-accent); }
+.task-spreadsheet .import-state { display:inline-block; font-weight:500; color:var(--theme-text-secondary); margin-inline-start:8px; }
 .task-spreadsheet .import-changed :is(input,textarea) {border-color:var(--theme-accent);background:var(--theme-surface-raised)}
 .task-spreadsheet :is(.import-columns,.import-changed,.import-invalid) {overflow-wrap:anywhere;min-width:0}
 .import-columns {padding:10px 12px;background:var(--theme-surface-soft);border-radius:8px}
@@ -448,6 +469,21 @@ button.task-decision-link:is(:hover,:focus-visible) { border-color:var(--theme-a
 .delegation-people label { display:flex; gap:7px; align-items:center; min-width:0; overflow-wrap:anywhere; }
 .delegation-people input { width:auto; flex:none; }
 .delegation-editor .drawer-actions { margin-top:4px; }
+.delegation-backdrop .panel-heading { align-items:flex-start; gap:16px; }
+.delegation-backdrop .panel-heading > div { min-width:0; overflow-wrap:anywhere; }
+.delegation-backdrop .panel-heading > .icon-button { flex:none; font-size:23px; }
+.delegation-backdrop .delegation-fields label.delegation-self-date {
+ display:flex; flex-direction:row; align-items:center; gap:9px; margin:4px 0 0; cursor:pointer;
+}
+.delegation-backdrop .delegation-self-date input[type="checkbox"] {
+ flex:none; width:17px; height:17px; min-height:0; margin:0; accent-color:var(--theme-accent);
+}
+.delegation-fields > small { line-height:1.45; color:var(--theme-text-secondary); }
+.delegation-editor .calendar-actions .button { white-space:normal; }
+@media(max-width:520px) {
+ .delegation-editor .calendar-actions[role=group] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+ .delegation-editor .calendar-actions[role=group] .button { padding:7px; height:auto; min-height:48px; }
+}
 .checklist-split { display:grid; gap:8px; margin-block:12px; }
 
 .task-card-summary dd .icon-button { min-width:28px; min-height:28px; margin-inline-start:4px; display:inline-grid; place-items:center; vertical-align:middle; }

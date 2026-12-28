@@ -9,12 +9,11 @@ import {accountName} from './AccountMenu.js';
 import {NotificationCenter,NotificationSettings} from './NotificationCenter.js';
 import {AccountSettings} from './AccountSettings.js';
 import {ReminderInbox} from './ReminderInbox.js';
-import {PersonalCalendar} from './PersonalCalendar.js';
 import {WorkspaceGuide,WorkspaceTour} from './WorkspaceGuide.js';
 import {MeetingsButton} from './Meetings.js';
 import type {TourStep} from './WorkspaceTraining.js';
 
-export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectionNotice,calendarRefresh,analytics,onSearch}:{accountMenu:ReactNode;user:User;refresh:()=>Promise<unknown>;items:Notification[];unread:boolean;connectionNotice?:ReactNode;calendarRefresh:string;analytics?:AnalyticsAccess|null;onSearch:()=>void}){
+export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectionNotice,calendarPanel,analytics,onSearch}:{accountMenu:ReactNode;user:User;refresh:()=>Promise<unknown>;items:Notification[];unread:boolean;connectionNotice?:ReactNode;calendarPanel:ReactNode;analytics?:AnalyticsAccess|null;onSearch:()=>void}){
  const [screen,setScreen]=useState(()=>{const view=new URLSearchParams(location.search).get('view');return view==='notifications'||view==='calendar'||view==='guide'||view==='account'?view:'bot';});
  const [tour,setTour]=useState<{steps:TourStep[];index:number}|null>(null);
  const [reminders,setReminders]=useState(false);
@@ -37,7 +36,7 @@ export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectio
   </header>
   {connectionNotice}
   {account?<AccountSettings user={user}/>:guide?<WorkspaceGuide user={user} enabled={page=>canOpenWorkspacePage(user,page,analytics)} launch={steps=>showTour(steps,0)} salesOverview={analytics==='sales'} mobile/>:
-   calendar&&(!user.root_access||user.owner_account_id)?<PersonalCalendar refreshKey={calendarRefresh}/>:notices?<>
+   calendar&&(!user.root_access||user.owner_account_id)?calendarPanel:notices?<>
    <div className="tabs mobile-notice-tabs" aria-label="Раздел уведомлений">
     <button type="button" className={!reminders?'selected':''} aria-pressed={!reminders} onClick={()=>setReminders(false)}>Лента</button>
     <button type="button" className={reminders?'selected':''} aria-pressed={reminders} onClick={()=>setReminders(true)}>Напоминания</button>

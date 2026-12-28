@@ -123,16 +123,18 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   const lastDay=draft.deadline.slice(0,10);
   return <div className="delegation-fields">
    {!!workload&&<small>В работе {workload.active} · в плане сегодня {workload.today} · просрочено {workload.overdue}</small>}
-   {task.deadline&&<label><input type="checkbox" checked={draft.chooseDeadline}
+   {task.deadline&&<label className="delegation-self-date"><input type="checkbox" checked={draft.chooseDeadline}
     onChange={e=>change({...draft,chooseDeadline:e.target.checked,deadline:limit,deadlineReason:'',proposedDay:''})}/>
     Крайний срок выбирает исполнитель</label>}
-   {draft.chooseDeadline?<small>Исполнитель сможет выбрать срок при планировании поручения. Если он выйдет за срок основной задачи, её срок тоже изменится.</small>:<>
+   {task.deadline&&<small>Срок можно продлить до {moscowTimestamp(delegatedDeadlineLimit(task.deadline))}. Для переноса больше чем на 5 дней нужна причина.</small>}
+   {draft.chooseDeadline?<small>Исполнитель укажет срок при планировании. Если выберет более позднюю дату, срок основной задачи тоже сдвинется. Постановщик получит уведомление.</small>:<>
    <label>Крайний срок поручения · МСК<input type="datetime-local" value={draft.deadline} max={maxDeadline} required={!!limit}
     onChange={e=>{const deadline=e.target.value;change({...draft,deadline,proposedDay:deadline&&draft.proposedDay>deadline.slice(0,10)?'':draft.proposedDay});}}/></label>
-   {limit&&draft.deadline>limit&&<small>Срок основной задачи тоже изменится. Постановщику придёт уведомление.</small>}
+   {maxDeadline&&draft.deadline>maxDeadline?<p className="red-text" role="alert">Срок поручения может быть позже исходного максимум на месяц.</p>:
+    limit&&draft.deadline>limit&&<small>Срок основной задачи тоже изменится. Постановщику придёт уведомление.</small>}
    {(needsReason||policy==='explanation')&&<label>Причина переноса<textarea required minLength={policy==='explanation'?12:1} maxLength={1000} value={draft.deadlineReason}
     onChange={e=>change({...draft,deadlineReason:e.target.value})}/></label>}
-   {policy==='excessive'&&<p className="red-text">Выберите срок в пределах шести месяцев.</p>}
+   {policy==='excessive'&&(!maxDeadline||draft.deadline<=maxDeadline)&&<p className="red-text">Выберите срок в пределах шести месяцев.</p>}
    </>}
    {!draft.chooseDeadline&&(workload?.days?.length?<label>Предложить планируемый день работы<select value={draft.proposedDay} onChange={e=>change({...draft,proposedDay:e.target.value})}>
     <option value="">Исполнитель сам выберет день</option>
@@ -189,7 +191,7 @@ export function TaskDelegation({task,user,users,open,onCreated,readOnly=false,wa
   {show&&available&&<div className="modal-backdrop delegation-backdrop"><form className="modal task-editor" role="dialog" aria-modal="true" aria-label="Делегировать задачу" onSubmit={submit}
    onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();if(!busy)close();}}}>
    <div className="panel-heading"><div><h2>{step?'Выдать поручение из шага':'Делегировать задачу'}</h2><p>{task.title}</p></div>
-    <button type="button" className="text-button" disabled={busy} onClick={close}>Закрыть</button></div>
+    <button type="button" className="icon-button" disabled={busy} onClick={close} aria-label="Закрыть делегирование">×</button></div>
    {error&&<p className="alert error" role="alert">{error}</p>}
    {!targets&&!error&&<p role="status">Загружаем исполнителей…</p>}
    <fieldset className="delegation-editor" disabled={busy}>

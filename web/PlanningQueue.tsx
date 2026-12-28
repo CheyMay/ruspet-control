@@ -8,11 +8,11 @@ import {planningQueueLabels,type CalendarTask,type PlanningQueues} from '../shar
 type Bucket=keyof PlanningQueues;
 const empty:PlanningQueues={unplanned:[],overdue:[],today:[]};
 
-export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,review,initial='unplanned'}:{
- refreshKey:string;compact?:boolean;open:(id:string)=>void;deadline:(id:string,day:string)=>void;changed:()=>void;
+export function PlanningQueue({queues,loadError,retry,compact=false,open,deadline,changed,review,initial='unplanned'}:{
+ queues?:PlanningQueues;loadError?:string;retry:()=>void;compact?:boolean;open:(id:string)=>void;deadline:(id:string,day:string)=>void;changed:()=>void;
  review:(bucket:Bucket)=>void;initial?:Bucket;
 }){
- const [queue,setQueue]=useState<PlanningQueues>(empty),[bucket,setBucket]=useState<Bucket>(initial);
+ const [queue,setQueue]=useState<PlanningQueues>(queues??empty),[bucket,setBucket]=useState<Bucket>(initial);
  const [multi,setMulti]=useState(false),[selected,setSelected]=useState<string[]>([]);
  const today=businessDay(new Date());
  const [day,setDay]=useState(today),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -21,12 +21,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
   setBucket(value);setSelected([]);setMessage('');setBlocked([]);
  }
  useEffect(()=>{pick(initial);},[initial]);
- useEffect(()=>{
-  let live=true;
-  void api<PlanningQueues>('/personal-calendar/queues','GET',undefined,{timeout:8000})
-   .then(value=>{if(live)setQueue(value);}).catch(e=>{if(live)setMessage(e.message);});
-  return()=>{live=false;};
- },[refreshKey]);
+ useEffect(()=>{if(queues)setQueue(queues);},[queues]);
  const due=queue.unplanned.filter(t=>t.plan.reviewOn&&t.plan.reviewOn<=today);
  const rows=queue[bucket],chosen=rows.filter(task=>selected.includes(task.id));
  const pastDeadline=(task:CalendarTask)=>!!task.deadline&&(day>businessDay(task.deadline)||Date.parse(task.deadline)<=Date.now());
@@ -50,7 +45,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
   }catch(e){setMessage(e instanceof Error?e.message:'Планируемый день работы не сохранён.');}
   finally{setBusy(false);}
  }
- if(compact&&!Object.values(queue).some(tasks=>tasks.length)&&!message)return null;
+ if(compact&&!Object.values(queue).some(tasks=>tasks.length)&&!message&&!loadError)return null;
  const link=(task:CalendarTask)=><button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title}</button>;
  return <section className="panel personal-task-plan planning-queue" aria-label="Очередь планирования">
   <div className="panel-heading"><h2>Планирование задач</h2>
@@ -58,6 +53,7 @@ export function PlanningQueue({refreshKey,compact=false,open,deadline,changed,re
     onClick={()=>{setMulti(!multi);pick(bucket);}}>
     {multi?'Отменить выбор':'Выбрать несколько'}</button>}
   </div>
+  {loadError&&<p role="alert">Не удалось обновить планирование. {loadError} <button type="button" className="text-button" onClick={retry}>Повторить</button></p>}
   <div className="calendar-actions planning-queue-tabs" role="group" aria-label="Задачи для планирования">
    {(Object.keys(planningQueueLabels) as Bucket[]).map(key=><button type="button" className={multi&&bucket===key?'button primary':'button secondary'}
     disabled={busy||!queue[key].length} key={key} aria-pressed={multi?bucket===key:undefined}

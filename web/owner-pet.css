@@ -246,4 +246,34 @@
   .pet-progress>strong { font-size:24px; }
 }
 @media(max-width:365px){ .pet-looks { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+/* Leave the work area clear until the user drags the mascot to a custom position. */
+@media(min-width:651px) and (min-height:501px){
+ .app:has(.pet-corner[data-docked]) .sidebar { padding-bottom:108px; }
+ .pet-corner[data-docked]:not([data-mobile]) .pet-corner-button .pet-avatar { width:56px; height:70px; }
+}
+.pet-corner[data-docked] { z-index:21; }
+body:has(.pet-corner[data-mobile][data-docked]) .mobile-bot-nav { padding-right:68px; }
+body:has(.mobile-bot-nav) .pet-corner[data-mobile][data-docked] { --pet-bottom:calc(3px + env(safe-area-inset-bottom)); }
+body:has(.mobile-bot-nav) .pet-corner[data-mobile][data-docked] .pet-corner-button {
+ width:60px; min-width:0; height:55px; padding:0;
+}
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-corner-button .pet-avatar { width:38px; height:48px; }
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-corner-button > span:last-child,
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-count svg { display:none; }
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-count { font-size:10px; padding:2px 3px; }
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-count.unplanned { bottom:2px; }
+body:has(.mobile-bot-nav) .pet-corner[data-docked] .pet-count.overdue { top:3px; }
+@media(max-width:370px){
+ body:has(.pet-corner[data-mobile][data-docked]) .mobile-bot-nav > button { font-size:10px; padding:1px; min-width:0; }
+}
+/* Screens without the bot navigation keep the default pet in the page footer. */
+@media(max-width:650px){
+ #root:has(.pet-corner[data-docked]):not(:has(.mobile-bot-nav)) { position:relative; }
+ #root:has(.pet-corner[data-docked]):not(:has(.mobile-bot-nav)) :is(.mobile-workspace,.workspace-main) {
+  padding-bottom:calc(112px + env(safe-area-inset-bottom));
+ }
+ #root:not(:has(.mobile-bot-nav)) .pet-corner[data-docked]:not(:has(.pet-progress-panel)) {
+  position:absolute; top:auto; bottom:max(6px,env(safe-area-inset-bottom)); height:calc(100dvh - 24px);
+ }
+}
 @media(prefers-reduced-motion:reduce){ .pet-meter::-webkit-progress-value { transition:none; } }

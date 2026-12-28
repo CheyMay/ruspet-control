@@ -62,6 +62,6 @@ export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof u
     <p>Каждая задача учитывается один раз. Задачи самому себе в зачёт не идут.</p>
     <label><input type="checkbox" checked={quiet} onChange={event=>update({quiet:event.target.checked})}/>Без анимаций</label>
     <label><input type="checkbox" checked={hideBubbles} onChange={event=>update({hideBubbles:event.target.checked})}/>Скрыть всплывающие реплики</label>
-    <button className="pet-link" type="button" onClick={reset}>Вернуть ПЭТю в правый нижний угол</button>
+    <button className="pet-link" type="button" onClick={reset}>Вернуть ПЭТю на место</button>
   </section>;
 }

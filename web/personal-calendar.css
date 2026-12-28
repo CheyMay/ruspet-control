@@ -62,6 +62,9 @@
 .assignment-queue .assignment-description { margin:4px 0 0; overflow-wrap:anywhere; }
 .personal-task-plan.awaiting-acceptance { margin-bottom:1rem; border:1px solid var(--theme-accent); }
 .planning-queue { --planning-inset:clamp(12px,2.4vw,22px); margin-block-end:16px; min-inline-size:0; }
+.panel.report-more:has(+ .planning-queue),.panel.calendar-owner-link { margin-bottom:16px; }
+.panel.report-more:has(+ .planning-queue) > summary { padding-inline:clamp(12px,2.4vw,22px); }
+.planning-queue > [role="alert"] { margin:0 var(--planning-inset) 12px; }
 .planning-queue > .panel-heading { padding-inline:var(--planning-inset); }
 .planning-queue > .panel-heading .button { white-space:normal; }
 .planning-queue-tabs { padding:0 var(--planning-inset) 12px; }

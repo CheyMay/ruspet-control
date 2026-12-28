@@ -19,6 +19,10 @@ export function reviewIsDue(item:QuickReviewItem,dates:Record<string,string>|und
  return !!item.reviewOn&&item.reviewOn<=today||!!until&&(until<=today||!!item.task.deadline&&businessDay(item.task.deadline)<=today);
 }
 
+export function reviewIsDeferred(item:QuickReviewItem,dates:Record<string,string>|undefined,today:string){
+ return !!dates?.[item.key]&&!reviewIsDue(item,dates,today);
+}
+
 export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:PlanningQueues,selected?:keyof PlanningQueues):QuickReviewItem[]{
  const items:QuickReviewItem[]=[];
  const approvals=new Map(data.approvals.filter(a=>a.state==='pending'&&!a.canceled_at).map(a=>[a.task_id,a]));
@@ -63,7 +67,12 @@ export function quickReviewItems(data:Bootstrap,queue:WorkQueue,planning?:Planni
    if(kind)items.push({key:kind+':'+task.id,kind,task,row});
   }
  }
- const dueIds=new Set(items.filter(item=>item.kind==='dueToday').map(item=>item.task.id));
- addPlanning(['unplanned','overdue'],false);
- return items.filter(item=>!dueIds.has(item.task.id)||item.kind!=='unplanned'&&item.kind!=='replan');
+ // One turn per task in the combined queue. The calendar still exposes every planning bucket.
+ const seen=new Set<string>();
+ addPlanning(['overdue','unplanned'],false);
+ return items.filter(({task})=>{
+  if(seen.has(task.id))return false;
+  seen.add(task.id);
+  return true;
+ });
 }

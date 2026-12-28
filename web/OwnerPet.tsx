@@ -283,7 +283,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   </div>;
   const daily=progress.daily;
   if(obstructed)return null;
-  return <aside ref={corner} className="pet-corner" data-mobile={mobile||undefined} aria-label="ПЭТя">
+  return <aside ref={corner} className="pet-corner" data-mobile={mobile||undefined} data-docked={position.docked||undefined} aria-label="ПЭТя">
    {open?<section className="pet-progress-panel" style={position.floatingStyle} id={panelId} aria-label="ПЭТя">
         <div className="pet-title">
           <div className="pet-tabs" onClick={event=>event.currentTarget.closest('.pet-progress-panel')?.scrollTo({top:0})}>

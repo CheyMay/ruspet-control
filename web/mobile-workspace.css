@@ -39,6 +39,12 @@
  border-radius: 9px; background: transparent; color: var(--theme-text); padding: 3px; font-size: 12px;
 }
 .mobile-bot-nav > button:disabled { opacity: .55; }
+.alert.mobile-action-error {
+ position:fixed; z-index:90; top:calc(68px + env(safe-area-inset-top)); inset-inline:10px;
+ max-width:660px; margin-inline:auto; display:flex; align-items:center; justify-content:space-between;
+ gap:8px; overflow-wrap:anywhere; box-shadow:0 6px 20px var(--theme-shadow);
+}
+.mobile-action-error button { flex:none; }
 .mobile-bot-nav > .mobile-mic { background: var(--theme-accent-solid); color: var(--theme-on-accent, white); }
 .voice-overlay {
  position: fixed; z-index: 110; inset: 0; display: grid; align-items: end; justify-items: center;

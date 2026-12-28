@@ -417,7 +417,7 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
   </div>
   {error&&<p role="alert" className="alert error">{error}</p>}
   {!error&&!index&&<p role="status">Загружаем совещания…</p>}
-  {index&&!task&&<div className="filters" onChange={()=>setPage(0)}>
+  {index&&!task&&<div className="meeting-filters" onChange={()=>setPage(0)}>
    <label>Совещание<input type="search" maxLength={250} value={query} placeholder="Поиск по названию" onChange={event=>setQuery(event.target.value)}/></label>
    <label>Дата · МСК<input type="date" value={day} onChange={event=>setDay(event.target.value)}/></label>
    <label>Участник<input type="search" maxLength={250} value={participant} placeholder="Имя или фамилия" onChange={event=>setParticipant(event.target.value)}/></label>
@@ -428,18 +428,20 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
   </div>}
   {index&&!loading&&!error&&!shown.length&&<p className="muted">{filtered?'Подходящих совещаний нет.':'Записей пока нет.'}</p>}
   {index&&loading&&<p role="status">Ищем совещания…</p>}
-  {index&&(page>0||index.hasMore)&&<div className="calendar-actions">
+  {index&&(page>0||index.hasMore)&&<div className="calendar-actions meeting-pager">
    <button className="text-button" type="button" disabled={!page||loading} onClick={()=>setPage(page-1)}>Назад</button>
    Страница {page+1}
    <button className="text-button" type="button" disabled={!index.hasMore||loading} onClick={()=>setPage(page+1)}>Дальше</button>
   </div>}
   {!loading&&!error&&!!shown.length&&<ul className="meeting-list">{shown.map(meeting=><li key={meeting.id}>
-   <button type="button" className="text-button" onClick={()=>open({meetingId:meeting.id})}>{meeting.title}</button>
-   <small>{date.format(new Date(meeting.created_at))}{meeting.has_summary?' · Есть тезисы':''}</small>
+   <button type="button" onClick={()=>open({meetingId:meeting.id})}>
+    <span><Mic size={16} aria-hidden="true"/>{meeting.title}</span>
+    <small>{meeting.has_summary&&<strong>Есть тезисы</strong>}<time dateTime={meeting.created_at}>{date.format(new Date(meeting.created_at))}</time></small>
+   </button>
   </li>)}</ul>}
  </>;
  return task?<details className="card-disclosure" data-task-section="meetings" onToggle={event=>setExpanded(event.currentTarget.open)}>
   <summary><Mic size={17} aria-hidden="true"/><span>Совещания по задаче</span></summary>
   {expanded&&<div className="card-disclosure-content">{body}</div>}
- </details>:<section className="panel bi-section">{body}</section>;
+ </details>:<section className="panel bi-section meeting-index">{body}</section>;
 }

@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {workCount,workQueue} from '../shared/work-queue.js';
 import {petWork,workMotion} from '../web/pet-work.js';
 import {quickWorkActions} from '../shared/work-actions.js';
-import {quickReviewItems} from '../shared/quick-review.js';
+import {quickReviewItems,reviewIsDeferred} from '../shared/quick-review.js';
 import {branchApprovalLead} from '../shared/branches.js';
 import type {CalendarTask,PlanningQueues} from '../shared/personal-calendar.js';
 import type {Approval,Bootstrap,ControlRequest,Task,User} from '../shared/types.js';
@@ -116,6 +116,22 @@ test('one-card review includes today assignments and linked owner actions, exclu
  assert.deepEqual(quickReviewItems(fixture,workQueue(fixture)).map(item=>[item.task.id,item.kind]),[
   ['late','deadlines'],['assigned','assignment'],['decision','decision'],['needs-answer','rework'],
  ]);
+});
+
+test('one task takes one turn in quick review even if it also lacks a plan',()=>{
+ const late=task('late','worker','2026-11-19T10:00:00+03:00');
+ const future=task('future','worker',tomorrow);
+ const fixture=data(user('worker'),{tasks:[late,future]});
+ const queues:PlanningQueues={unplanned:[late,future].map(item=>({...item,plan:{
+  epoch:1,revision:1,needsAcceptance:false,acceptedAt:null,plannedDay:null,plannedAt:null,
+ }})),today:[],overdue:[]};
+ const work=workQueue(fixture);
+ const combined=quickReviewItems(fixture,work,queues);
+ assert.deepEqual(combined.map(item=>item.key),['deadlines:late','unplanned:future']);
+ assert.equal(quickReviewItems(fixture,work,queues,'unplanned').length,2);
+ const until={'deadlines:late':'2026-11-21','unplanned:future':'2026-11-21'};
+ assert.deepEqual(combined.filter(item=>!reviewIsDeferred(item,until,'2026-11-20')).map(item=>item.task.id),['late']);
+ assert(!combined.some(item=>reviewIsDeferred(item,until,'2026-11-21')));
 });
 
 test('opening a planning queue reviews just those tasks in calendar order',()=>{

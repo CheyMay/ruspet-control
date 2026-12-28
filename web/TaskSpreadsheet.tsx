@@ -21,6 +21,8 @@ export function TaskSpreadsheet({tasks,users,user,latestResults,workDays,close,c
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[completed,setCompleted]=useState(0);
  const [rowErrors,setRowErrors]=useState<Record<string,string>>({});
  const ready=preview?.filter(row=>!row.error&&(row.change==='create'||row.fields?.length))??[];
+ const creating=ready.filter(row=>row.change==='create').length;
+ const invalid=preview?.filter(row=>!!row.error).length??0;
  const clear=()=>{setPreview(null);setError('');setRowErrors({});setCompleted(0);};
  function edit(key:string,field:keyof typeof taskSpreadsheetColumns,value:string){
   setRows(current=>current.map(row=>row.key===key?{...row,[field]:value}:row));
@@ -47,7 +49,6 @@ export function TaskSpreadsheet({tasks,users,user,latestResults,workDays,close,c
   finally{setBusy(false);}
  }
  async function apply(){
-  const invalid=preview?.filter(row=>!!row.error).length??0;
   const skipped=[invalid?'Строки с ошибками будут пропущены · '+invalid:'',
    columns?.unknown.length?'Не будут загружены столбцы · '+columns.unknown.join(', '):''].filter(Boolean);
   if(!ready.length||!window.confirm(['Сохранить изменения по '+ready.length+' строкам?',...skipped].join('\n')))return;
@@ -99,11 +100,20 @@ export function TaskSpreadsheet({tasks,users,user,latestResults,workDays,close,c
     setRows(current=>[...current,{...newRow(),assignee:user.name+' ['+user.id+']'}]);setPreview(null);
    }}>Добавить строку</button>
   </div>
+  {preview&&preview.length>0&&<div className="import-summary" role="status">
+   <strong>Создать · {creating}</strong><strong>Обновить · {ready.length-creating}</strong>
+   <span>Без изменений · {preview.length-invalid-ready.length}</span>
+   <span className={invalid?'red-text':undefined}>С ошибками · {invalid}</span>
+  </div>}
   {rows.map((row,index)=>{
    const result=preview?.find(item=>item.key===row.key);
    const problem=result?.error||rowErrors[row.key];
    return <details className="report-more" key={row.key} open={rows.length===1||!!problem?true:undefined}>
-    <summary>{index+1}. {row.number?'#'+row.number+' · ':''}{row.title||'Новая строка'}{problem?' · '+problem:''}</summary>
+    <summary>{index+1}. {row.number?'#'+row.number+' · ':''}{row.title||'Новая строка'}
+     {problem?<span className="red-text"> · {problem}</span>:result&&<span className="import-state">
+      {result.change==='create'?'Создать':result.fields?.length?'Изменятся поля · '+result.fields.map(field=>field.label).join(', '):'Без изменений'}
+     </span>}
+    </summary>
     <div className="editor-grid">{inputs(row,taskSpreadsheetMainColumns)}</div>
     <details className="report-more" open={Object.keys(result?.errors??{}).some(key=>key in taskSpreadsheetExtraColumns)||undefined}><summary>Дополнительные поля</summary>
      <div className="editor-grid">{inputs(row,taskSpreadsheetExtraColumns)}</div>

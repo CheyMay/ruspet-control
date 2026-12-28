@@ -11,7 +11,7 @@ import {QuickTaskReview} from './QuickTaskReview.js';
 import {TaskColumnHeader} from './TaskColumnHeader.js';
 import {TaskViewBar,ToolHeading} from './TaskViewBar.js';
 import {TaskFilterPresets} from './TaskFilterPresets.js';
-import {quickReviewItems,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
+import {quickReviewItems,reviewIsDeferred,reviewIsDue,type QuickReviewItem} from '../shared/quick-review.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {AdditionalReviewerPicker,FixedTaskTime,ReviewerReplacement,TaskLifecycle,TaskReviewers,lifecycleActions,lifecycleLabels,type LifecycleAction} from './TaskExecutionSettings.js';
 import {TaskCreatorViews,TaskCreatorViewSettings} from './TaskCreatorViews.js';
@@ -464,6 +464,7 @@ export function App(){
  function go(next:Page,taskFilter?:string,view?:TaskView,workBucket:'all'|WorkBucket='all',track=true,params?:Record<string,string>){if(next==='actions'&&!data?.user.root_access)next='overview';if((viewingEmployee&&!previewSections.has(next))||(data&&!canOpenWorkspacePage(data.user,next,data.analyticsAccess)))return;
  const nextTaskView=view??(next===page&&taskFilter!==undefined?taskView:defaultTaskView);
  const closingReview=new URLSearchParams(location.search).has('quick')&&params?.quick!=='1';
+ if(track&&(next!==page||closingReview||params?.quick==='1'))window.scrollTo({top:0,behavior:'instant'});
  if(track&&(params||next!==page||next==='tasks'&&(taskFilter!==undefined||view!==undefined||nextTaskView!==taskView)||
   next==='actions'&&workBucket!=='all'||closingReview)){
   const url=new URL(location.pathname,location.origin);url.searchParams.set('view',next);
@@ -704,10 +705,10 @@ export function App(){
     {displayedColumns.map(id=>id==='title'?<td key={id} className="task-name-cell">{taskBatchOpen&&!viewingEmployee&&!tour&&batchAllowed(t)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={taskBatchIds.includes(t.id)} onChange={event=>setTaskBatchIds(ids=>event.target.checked?[...ids,t.id]:ids.filter(id=>id!==t.id))}/>}
      {bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
-      checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskId number={taskNumber(t)}/> <span>{t.code}</span></span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
+      checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskId number={taskNumber(t)}/>{t.code&&taskCode(t.title).code!==t.code&&<span> {t.code}</span>}</span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
     :<td key={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
      {id==='people'&&<TaskPeople task={t} users={data!.users}/>}
-     {id==='price'&&<><strong>{formatPrice(t)}</strong><small>{priceLabels[priceBand(t)]}</small></>}
+     {id==='price'&&<><strong>{formatPrice(t)}</strong>{taskPrice(t)!==null&&<small>{priceLabels[priceBand(t)]}</small>}</>}
      {id==='deadline'&&<>{date(t.deadline,true)}{!approval&&elapsedToday(t,now)&&<small className="red-text">Время истекло сегодня</small>}</>}
      {id==='state'&&<><Badge state={taskState(t)}>{taskState(t)==='overdue'?'Просрочена':undefined}</Badge>{(approval||t.status==='review')&&next?.userId&&<small>{next.label} · {userById(next.userId)?.name??next.userId}</small>}</>}
      {id==='transfers'&&(t.transfer_count||'—')}
@@ -735,7 +736,7 @@ export function App(){
  const routeParams=new URLSearchParams(location.search);
  const planParam=routeParams.get('plan');
  const planBucket=planParam&&Object.hasOwn(planningQueueLabels,planParam)?planParam as keyof PlanningQueues:undefined;
- const quickPlanningUser=!viewingEmployee&&['overview','actions','calendar'].includes(page)&&routeParams.get('quick')==='1'?data?.user.id:undefined;
+ const quickPlanningUser=!viewingEmployee&&!/^\/mobile\/?$/.test(location.pathname)&&['overview','actions','calendar'].includes(page)?data?.user.id:undefined;
  const [quickPlanning,setQuickPlanning]=useState<{user:string;queues?:PlanningQueues;error?:string}>();
  const [quickPlanningRetry,setQuickPlanningRetry]=useState(0);
  useEffect(()=>{
@@ -805,11 +806,51 @@ export function App(){
   }}
   demo={demo?<label>Демонстрационная роль<select id="persona" value={data.user.id} disabled={busy}
    onChange={event=>void login(event.target.value)}>{users.map(u=><option key={u.id} value={u.id}>{u.name} · {roles[u.role]}</option>)}</select></label>:null}/>;
+ const taskIndex=new Map(data.tasks.map(task=>[task.id,task]));
+ const pending=data.approvals.filter(a=>{const task=taskIndex.get(a.task_id);return !!task&&activeTaskApproval(task,a);});
+ const pendingTasks=new Set(pending.map(a=>a.task_id));
+ const boardMoveTask=boardMove&&(taskIndex.get(boardMove.id)??(detail?.task.id===boardMove.id?detail.task:undefined));
+ const canMoveBoardTask=(task:Task)=>!viewingEmployee&&!task.workspace_read_only&&!busy&&task.status==='active'&&!pendingTasks.has(task.id)&&allowedRequest(data.user,task);
+ function moveBoardTask(task:Task,deadline?:string){
+  if(canMoveBoardTask(task)){setError('');setBoardMove({id:task.id,deadline});}
+ }
+ const seeCalendarTask=(id:string,tab='info')=>{
+  if(mobileView)openCommandPage('tasks',{task:id,taskTab:tab});
+  else void openTask(id,tab);
+ };
+ const calendarPanel=<PersonalCalendar open={id=>seeCalendarTask(id)} refreshKey={data.serverTime} showFact={!!data.user.root_access} deadlineTime={defaultDeadlineTime(data.rules)}
+    changed={refresh} deadlineRequest={(id,plannedDay)=>{
+     if(pending.some(item=>item.task_id===id)){seeCalendarTask(id,'approvals');return;}
+     if(taskIndex.has(id)){setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T'+defaultDeadlineTime(data.rules)});}
+    }} actions={id=>{
+     const task=taskIndex.get(id);
+     return task&&task.status==='active'&&!task.workspace_read_only&&pending.find(a=>a.task_id===task.id)?.type!=='completion'?<>
+      {!completionBlockedByAcceptance(task,task.assignment_pending,now)&&(canComplete(data.user,task,data.approvalScope)||allowedRequest(data.user,task))&&
+       <button type="button" className="button secondary" disabled={busy} onClick={()=>finishFromList(task)}>{canComplete(data.user,task,data.approvalScope)?'Завершить':'На приёмку'}</button>}
+      {canMoveBoardTask(task)&&!task.fixed_start&&<button type="button" className="button secondary" onClick={()=>moveBoardTask(task)}>Перенести крайний срок</button>}
+     </>:null;
+    }}/>;
+ const deadlineDialog=boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy}
+   error={error} close={()=>{setBoardMove(null);setError('');}} submit={async body=>{
+    if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
+   }}/>;
+ const finishDialog=completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
+   resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
+   withdrawsDeadline={completionMode!=='record'&&(detail?.task.id===completingTask.id?detail.approvals:data.approvals)
+    .some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
+   close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds,reuseResultId)=>completionMode==='accept'&&completionApproval?
+    act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
+    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:completingTask.version},'POST',completionMode==='record'?'Результат добавлен':completionMode==='submit'||additionalReviewerIds.length?'Задача передана на приёмку':completionMode==='accept'?'Задача принята':'Задача завершена')}/>;
+ const statusToast=toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace accountMenu={accountMenu} key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarRefresh={data.serverTime} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
-   {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} work={workQueue(data)} mobile obstructed={commandOpen}
+  return <TaskNumbers tasks={data.tasks}><MobileWorkspace accountMenu={accountMenu} key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarPanel={calendarPanel} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+   {error&&!boardMove&&!completingTask&&<div className="alert error mobile-action-error" role="alert">
+    <span>{error}</span><button type="button" className="icon-button" aria-label="Скрыть ошибку" onClick={()=>setError('')}><X size={16}/></button>
+   </div>}
+   {privatePet&&<OwnerPet key={'pet:'+data.user.id} userId={data.user.id} progress={privatePet} notices={data.notifications} work={workQueue(data)} mobile obstructed={!!(commandOpen||boardMove||completingTask)}
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('tasks',{filter:'overdue',scope:'mine'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
+   {deadlineDialog}{finishDialog}{statusToast}
    {commandPanel}</TaskNumbers>;
  }
  const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
@@ -831,7 +872,6 @@ export function App(){
   currentScope==='created'?data.tasks.filter(t=>personalIds.has(t.creator_id)):
   currentScope==='personal'?data.tasks.filter(t=>personalIds.has(t.assignee_id)||personalIds.has(t.creator_id)):
   scopedTeam?data.tasks.filter(t=>scopedTeam.has(t.id)):currentScope==='team'?data.tasks.filter(t=>members.has(t.assignee_id)):data.tasks;
- const taskIndex=new Map(data.tasks.map(task=>[task.id,task]));
  const ownerSelection=readFilterSelection(owner),selectedOwners=new Set(ownerSelection);
  const selectedCreators=new Set(readFilterSelection(creator)),selectedClients=new Set(readFilterSelection(client));
  const scopedCreators=new Set(scopedTasks.map(task=>task.creator_id));
@@ -843,13 +883,6 @@ export function App(){
  const ownerNames=data.users.filter(person=>selectedOwners.has(person.id)).map(person=>person.name).join(', ');
  const teamDirectory=isTeamScope(currentScope)&&(trainingStep?.scope==='team'||!showKanban&&grouping==='none'&&!linkedIds&&!selectedOwners.size&&
   filter==='all'&&!groupFilter&&!workDay&&!search.trim()&&!fromDate&&!toDate&&(!data.user.root_access||branch==='all')&&priceFilter==='all'&&!selectedCreators.size&&!selectedClients.size);
- const pending=data.approvals.filter(a=>{const task=taskIndex.get(a.task_id);return !!task&&activeTaskApproval(task,a);});
- const pendingTasks=new Set(pending.map(a=>a.task_id));
- const boardMoveTask=boardMove&&(taskIndex.get(boardMove.id)??(detail?.task.id===boardMove.id?detail.task:undefined));
- const canMoveBoardTask=(task:Task)=>!viewingEmployee&&!task.workspace_read_only&&!busy&&task.status==='active'&&!pendingTasks.has(task.id)&&allowedRequest(data.user,task);
- function moveBoardTask(task:Task,deadline?:string){
-  if(canMoveBoardTask(task)){setError('');setBoardMove({id:task.id,deadline});}
- }
  const matchingTasks=scopedTasks.filter(t=>inEpic(t)&&(priceFilter==='all'||readFilterSelection(priceFilter).includes(priceBand(t)))&&(!data.user.root_access||branch==='all'||readFilterSelection(branch).includes(t.branch_id))&&(!selectedCreators.size||selectedCreators.has(t.creator_id))&&(!selectedClients.size||taskClients(t).some(ref=>selectedClients.has(ref.id)))&&(currentScope==='mine'&&!linkedIds||!selectedOwners.size||selectedOwners.has(t.assignee_id))&&(!fromDate||!!t.deadline&&businessDay(t.deadline)>=fromDate)&&(!toDate||!!t.deadline&&businessDay(t.deadline)<=toDate)&&`${t.title} ${taskNumberAliases(t).join(' ')} ${userById(t.assignee_id)?.name}`.toLowerCase().includes(normalizeTaskNumber(search).toLowerCase()));
  const unaccepted=data.tasks.filter(task=>isWorkingUser(data.user,task.assignee_id)&&task.assignment_pending&&!onApproval(task)).sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
  const columnValue=(task:Task,column:SortColumn):string|number|null=>{
@@ -886,11 +919,12 @@ export function App(){
   return sort==='urgency'?Number(!!b.critical)-Number(!!a.critical)||Number(b.priority==='high')-Number(a.priority==='high')||byDeadline:byDeadline;
  });
  const myWork=workQueue(data),myActionCount=workCount(myWork);
- const showingQuickReview=!!quickPlanningUser;
+ const showingQuickReview=!!quickPlanningUser&&routeParams.get('quick')==='1';
+ const planning=quickPlanning?.user===data.user.id?quickPlanning:undefined;
  const reviewBucket=showingQuickReview?planBucket:undefined;
  const reviewItems=!viewingEmployee&&(page==='overview'||page==='actions'||showingQuickReview)?
-  quickReviewItems(data,myWork,quickPlanning?.user===data.user.id?quickPlanning.queues:undefined,reviewBucket):[];
- const mainReviewItems=reviewItems.filter(item=>item.kind!=='dueToday');
+  quickReviewItems(data,myWork,planning?.queues,reviewBucket):[];
+ const mainReviewItems=planning?.queues?reviewItems.filter(item=>item.kind!=='dueToday'&&!reviewIsDeferred(item,data.quickReviewUntil,businessDay(data.serverTime))):[];
  const reviewDueCount=mainReviewItems.filter(item=>reviewIsDue(item,data.quickReviewUntil,businessDay(data.serverTime))).length;
  const calendarDay=page==='calendar'?routeParams.get('date'):null;
  const showQuickReview=(bucket?:keyof PlanningQueues)=>{
@@ -1051,7 +1085,8 @@ export function App(){
    {overviewReminders&&<ReminderInbox compact userId={data.user.id} open={openTask} onChange={refresh}/>}
   </details>}
   {['overview','calendar','actions'].includes(page)&&!viewingEmployee&&!showingQuickReview&&<PlanningQueue key={data.user.id+':'+page}
-   refreshKey={data.serverTime} compact={page==='overview'} initial={planBucket} review={showQuickReview}
+   queues={planning?.queues} loadError={planning?.error} retry={()=>setQuickPlanningRetry(n=>n+1)}
+   compact={page==='overview'} initial={planBucket} review={showQuickReview}
    open={id=>void openTask(id)} changed={()=>void refresh()} deadline={(id,plannedDay)=>{
     if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
     setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T'+defaultDeadlineTime(data.rules)});
@@ -1069,19 +1104,8 @@ export function App(){
 
 
   {!viewingEmployee&&page==='calendar'&&<Activity mode={showingQuickReview?'hidden':'visible'}>
-   {data.user.root_access&&<section className="panel"><div className="panel-heading"><h2>Учёт времени</h2><a className="button secondary" href="/time">Открыть личный планер</a></div></section>}
-   <PersonalCalendar open={id=>void openTask(id)} refreshKey={data.serverTime} showFact={!!data.user.root_access} deadlineTime={defaultDeadlineTime(data.rules)}
-    changed={refresh} deadlineRequest={(id,plannedDay)=>{
-     if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
-     if(taskIndex.has(id)){setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T'+defaultDeadlineTime(data.rules)});}
-    }} actions={id=>{
-     const task=taskIndex.get(id);
-     return task&&task.status==='active'&&!task.workspace_read_only&&pending.find(a=>a.task_id===task.id)?.type!=='completion'?<>
-      {!completionBlockedByAcceptance(task,task.assignment_pending,now)&&(canComplete(data.user,task,data.approvalScope)||allowedRequest(data.user,task))&&
-       <button type="button" className="button secondary" disabled={busy} onClick={()=>finishFromList(task)}>{canComplete(data.user,task,data.approvalScope)?'Завершить':'На приёмку'}</button>}
-      {canMoveBoardTask(task)&&!task.fixed_start&&<button type="button" className="button secondary" onClick={()=>moveBoardTask(task)}>Перенести крайний срок</button>}
-     </>:null;
-    }}/>
+   {data.user.root_access&&<section className="panel calendar-owner-link"><div className="panel-heading"><h2>Учёт времени</h2><a className="button secondary" href="/time">Открыть личный планер</a></div></section>}
+   {calendarPanel}
   </Activity>}
   {page==='analytics'&&!viewingEmployee&&data.analyticsAccess&&<WorkspaceSection label="Загружаем аналитику…"><TeamAnalytics key={data.user.id} userId={accountUserId(data.user)} splitTeams={!!data.salesTeams} renderTitle={renderTitle} editButton={titleEditButton}
    onTasks={params=>{go('tasks','all',defaultTaskView,'all',true,params);linkHandler.current();}}/></WorkspaceSection>}
@@ -1569,10 +1593,7 @@ export function App(){
      }:undefined}/>
    </section>
   </div>}
-  {boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy}
-   error={error} close={()=>{setBoardMove(null);setError('');}} submit={async body=>{
-    if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
-   }}/>}
+  {deadlineDialog}
   {commandPanel}
   {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.deal?.id||editor.companyId||'new'} step={editor.step}
    task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} deal={editor.deal} canLink={canUseOkb(data.user)}
@@ -1583,14 +1604,8 @@ export function App(){
     if(saved)void refreshGroups().catch(()=>{});
     return saved;
    }} close={()=>setEditor(null)} onConditional={canOpenWorkspacePage(data.user,'processes')?draft=>{setProcessDraft(draft);setEditor(null);go('processes');}:undefined}/>}
-  {completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
-   resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
-   withdrawsDeadline={completionMode!=='record'&&(detail?.task.id===completingTask.id?detail.approvals:data.approvals)
-    .some(approval=>approval.type==='deadline'&&activeTaskApproval(completingTask,approval))}
-   close={()=>setCompletingTask(null)} save={(comment,fileIds,additionalReviewerIds,reuseResultId)=>completionMode==='accept'&&completionApproval?
-    act('/approvals/'+completionApproval.id+'/decision',{decision:'approve',comment,expectedStep:completionApproval.current_step,expectedRevision:completionApproval.action_revision},'POST','Результат принят'):
-    act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:completingTask.version},'POST',completionMode==='record'?'Результат добавлен':completionMode==='submit'||additionalReviewerIds.length?'Задача передана на приёмку':completionMode==='accept'?'Задача принята':'Задача завершена')}/>}
-  {toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>}
+  {finishDialog}
+  {statusToast}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>{showTourStep(tour.steps[index],tour.taskId);setTour({...tour,index});}}
    end={()=>{setTour(null);openGuide();window.scrollTo(0,0);}}/>}
  </div></LayoutUser.Provider></TaskNumbers>;
@@ -1952,7 +1967,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
    {!inline&&<p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>}
    {plannedDay&&<p>Запрошенный планируемый день работы · {plannedDay.split('-').reverse().join('.')}</p>}
    {task.parent_id&&task.deadline&&<label className="calendar-actions"><input type="checkbox" name="moveLinked"/>Сдвинуть также основной срок и сроки остальных подзадач</label>}
-   <div className="editor-grid"><label>Новая дата крайнего срока<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||deadlineTime} required/></label></div>
+   <div className="editor-grid deadline-request-fields"><label>Новый крайний срок<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||deadlineTime} required/></label></div>
    <section className="deadline-route-preview" aria-label="Маршрут согласования">
     <strong>Маршрут согласования</strong>
     {routeError?<p role="alert">{routeError} <button type="button" className="text-button" onClick={()=>refreshRoute(value=>value+1)}>Обновить</button></p>:

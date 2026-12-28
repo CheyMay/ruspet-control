@@ -1,4 +1,5 @@
 import {DataTable} from './DataTable.js';
+import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
 import {useEffect,useRef,useState} from 'react';
 import type {User} from '../shared/types.js';
 import {api,viewAsLink} from './api.js';
@@ -125,8 +126,7 @@ function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:Acce
    {value.lastError&&<p role="alert" className="alert error">{value.lastError}</p>}
    {value.summary&&<p>Добавлено {value.summary.created} · Сопоставлено {value.summary.linkedExisting} · Обновлено {value.summary.updated} · Нужна сверка {value.summary.needsReview} · Исключено {value.summary.excluded}</p>}
    {value.departments?.syncedAt&&<p>Подразделений {value.departments.count} · Последняя загрузка {moscowTimestamp(value.departments.syncedAt)}</p>}
-   {value.departments?.error?<p role="status" className="red-text">{value.departments.error}
-    {value.departments.syncedAt&&' Показана последняя подтверждённая структура.'}</p>:
+   {value.departments?.error?<DepartmentSyncNotice error={value.departments.error} cached={!!value.departments.syncedAt}/>:
     value.summary&&!value.summary.departmentsRead&&<p className="muted">Ожидаем подтверждённую структуру подразделений из Битрикс24.</p>}
    {owner&&<form key={JSON.stringify([value.enabled,value.intervalMinutes,value.excludedIds])} className="work-design-form"
     onSubmit={e=>{e.preventDefault();void save(e.currentTarget);}}>
