@@ -114,7 +114,9 @@ export function QuickTaskReview({items,until,storageKey,refreshKey,busy,dedicate
      <span>{quickReviewLabels[current.kind]}</span>
      {due(current)?<strong className="quick-review-due">Пора вернуться к задаче</strong>:
       deferred(current)?<span>Отложено до {dates[current.key].split('-').reverse().join('.')}</span>:
-      current.task.deadline&&businessDay(current.task.deadline)<=today?<strong className="red-text">Крайний срок сегодня или прошёл</strong>:
+      current.task.deadline&&businessDay(current.task.deadline)<=today?
+       current.kind==='deadlines'||current.kind==='dueToday'?null:
+        businessDay(current.task.deadline)===today?<strong>Крайний срок сегодня</strong>:<strong className="red-text">Крайний срок прошёл</strong>:
       <button type="button" className="button secondary" disabled={disabled} onClick={()=>void defer(current)}>
        <Bookmark size={16}/>На потом · до двух дней
       </button>}

@@ -425,7 +425,8 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
    <small>{date.format(new Date(meeting.created_at))}{meeting.has_summary?' · Есть тезисы':''}</small>
   </li>)}</ul>}
  </>;
- return task?<details className="task-card-block report-more" onToggle={event=>setExpanded(event.currentTarget.open)}>
-  <summary>Совещания по задаче</summary>{expanded&&body}
+ return task?<details className="card-disclosure" onToggle={event=>setExpanded(event.currentTarget.open)}>
+  <summary><Mic size={17} aria-hidden="true"/><span>Совещания по задаче</span></summary>
+  {expanded&&<div className="card-disclosure-content">{body}</div>}
  </details>:<section className="panel bi-section">{body}</section>;
 }

@@ -968,7 +968,7 @@ export function App(){
   else if(cardCanSubmit)cardAction={label:latestSubmission?.state==='returned'||resultFromApproval?.state==='returned'?'Сдать доработку':'Передать на приёмку',run:()=>beginCompletion(detail.task,'submit')};
  }
  const cardPlanAction=cardHasPlan&&!cardBlockedByAcceptance&&!cardApproval&&!detail?.task.fixed_start&&detail?{
-  label:detail.personalPlan?.plannedDay?'Перенести планируемый день работы':'Запланировать',
+  label:detail.personalPlan?.plannedDay?'Перенести план':'Запланировать',
   run:()=>{setError('');setPlanDialog(detail.task.id);}
  }:undefined;
  const cardDeadlineAction=cardCanMove?{
@@ -1311,7 +1311,6 @@ export function App(){
          <button type="button" className="text-button task-client-link" onClick={()=>openClient(id)}>{name}</button>:name}</span>
        ).concat(taskClients(detail.task).length?[]:[<span key="empty">—</span>])}</dd></div>
       </dl>
-      {!cardReadOnly&&<MeetingList key={detail.task.id} task={detail.task} refresh={meetingRevision} open={setMeetingRequest}/>}
       {detail.task.status==='active'&&detail.creatorHandoff&&!detail.creatorHandoff.acceptedAt&&<p className="muted">
        Передача роли постановщика · ждёт подтверждения от {detail.creatorHandoff.name}
       </p>}
@@ -1386,6 +1385,7 @@ export function App(){
         <ResultFileLinks taskId={detail.task.id} files={resultFiles}/>
         {showPortalFiles&&<BitrixTaskData id={detail.task.id} version={detail.task.version} section="files"/>}
        </TaskCardDisclosure>}
+       {!cardReadOnly&&<MeetingList key={detail.task.id} task={detail.task} refresh={meetingRevision} open={setMeetingRequest}/>}
       </div>
       {detail.task.description.trim()&&<section className="task-card-description"><h3>Описание</h3><p className="description">{detail.task.description}</p></section>}
      </section></Activity>
@@ -1648,7 +1648,9 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
   '/tasks/'+encodeURIComponent(task.id)+'/review',{action,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:task.version},'POST',
   action==='submit'||additionalReviewerIds.length?'Результат передан на приёмку':action==='complete'?'Задача завершена':action==='accept'?'Результат принят':'Задача возвращена в работу');
  return <>
-  <div className="quick-review-title">
+  <div className="quick-review-content">
+   <div className="quick-review-context">
+   <div className="quick-review-title">
    <div><TaskId number={taskNumber(task)}/> <Badge state={status}>{status==='overdue'?'Просрочена':undefined}</Badge></div>
    <h2>{task.title}</h2>
    <TaskPeople task={task} users={data.users}/>
@@ -1661,9 +1663,7 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
     <div><dt>Результат</dt><dd>{taskRequiresResult(task)?'Обязателен':'По желанию'}</dd></div>
     <div><dt>Приёмка задачи</dt><dd>{requiresTaskReview(task)?'Требуется':'Не требуется'}</dd></div>
    </dl>
-  </div>
-  <div className="quick-review-content">
-   <div className="quick-review-context">
+   </div>
     {task.description&&<section><h3>Описание</h3><p className="quick-review-text">{task.description}</p></section>}
     {(task.critical||task.priority==='high'||task.important||task.customer_risk)&&<p className="quick-review-flags">
      {[task.critical?'Критичная':null,task.priority==='high'?'Высокий приоритет':null,task.important?'Важная задача':null,
@@ -1690,9 +1690,9 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
        <PersonalTaskPlan immediate={!!mayPlan&&!plannedToday} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
         act={save} deadlineAction={mayMove?{label:'Перенести крайний срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>
       </div>}
-      {resultAction&&(!planning||plannedToday)&&<CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
+      {resultAction&&(!planning||plannedToday)&&<div hidden={!!transfer&&mayMove}><CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
-       save={(comment,fileIds,reviewers,reuseResultId)=>review(resultAction,comment,fileIds,reviewers,reuseResultId)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/>}
+       save={(comment,fileIds,reviewers,reuseResultId)=>review(resultAction,comment,fileIds,reviewers,reuseResultId)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/></div>}
       {mayMove&&(transfer?<RequestModal inline type="deadline" task={task}
        plannedDay={transfer.plannedDay} initialDeadline={transfer.plannedDay?transfer.plannedDay+'T'+defaultDeadlineTime(data.rules):undefined}
        deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={disabled} error={error} close={()=>setTransfer(null)}

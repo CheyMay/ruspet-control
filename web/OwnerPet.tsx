@@ -85,7 +85,6 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   function greet(){
     const choices:PetMotion[]=['wave','wink','stretch','celebrate'];
     const now=Date.now();
-    if(now-lastBurst.current<650)return;
     lastBurst.current=now;
     setBurst({motion:choices[greeting.current++%choices.length],at:now});
   }
@@ -98,7 +97,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   const [speechId,setSpeechId]=useState<string>();
   function react(motion:PetMotion){
     const now=Date.now();
-    if(document.hidden||now-lastBurst.current<30000)return;
+    if(document.hidden||now-lastBurst.current<1600)return;
     lastBurst.current=now;
     setBurst({motion,at:now});
   }
@@ -259,7 +258,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   },[open,obstructed]);
 
   const statusText=total===0?'План на сегодня пока пуст':remaining===0?'План на сегодня выполнен':`Осталось по плану ${remaining}`;
-  const mascot=<PetAvatar skin={preferences.skin} fill={total?completed/total:0} motion={pose}
+  const mascot=<PetAvatar animate skin={preferences.skin} fill={total?completed/total:0} motion={pose}
     burst={burst&&Date.now()-burst.at<1700?burst.motion:undefined} motionKey={String(burst?.at)}
     quiet={preferences.quiet} winter={preferences.holiday&&preferences.skin.id==='water'}/>;
   const issues=[

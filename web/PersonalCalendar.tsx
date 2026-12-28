@@ -131,6 +131,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
  const [addingReminder,setAddingReminder]=useState(false),[reminderBusy,setReminderBusy]=useState(false);
  const [reminderError,setReminderError]=useState('');
  const reminderDraft=useRef<{value:string;id:string}|null>(null);
+ const planDate=useRef<HTMLInputElement>(null);
  useEffect(()=>{
   let current=true;
   setFailure(null);
@@ -158,11 +159,14 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
   const date=businessDay(task.deadline!),previous=deadlinesByDay.get(date)??[];
   previous.push(task);deadlinesByDay.set(date,previous);
  }
+ const scheduled=scheduledByDay.get(day)??[];
+ const deadlines=deadlinesByDay.get(day)??[];
+ const separateDeadlines=deadlines.filter(task=>!scheduled.some(plan=>plan.id===task.id));
  const shift=(delta:number)=>{
   const target=new Date(Date.UTC(year,m+delta,1)).toISOString().slice(0,7);
   setDay(target===today.slice(0,7)?today:target+'-01');
  };
- const taskLink=(task:CalendarDeadline)=><><TaskId number={taskNumber(task)}/> · {open?
+ const taskLink=(task:CalendarDeadline)=><><TaskId number={taskNumber(task)}/> {open?
   <button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title}</button>:
   <a className="text-button" href={'/?view=tasks&scope=mine&full=1&task='+encodeURIComponent(task.id)}>{task.title}</a>}</>;
  return <section className="personal-calendar panel">
@@ -236,7 +240,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
      finally{setBulkBusy(false);}
     }}>
      {selected.length===1&&<>
-      <label>Планируемый день работы · МСК<input type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
+      <label>Планируемый день работы · МСК<input ref={planDate} type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
       <button type="submit" className="button primary" disabled={bulkBusy}>Сохранить день</button>
      </>}
      <button type="button" className="button secondary" disabled={bulkBusy||!selected.length||selected.length>30} onClick={async()=>{
@@ -292,26 +296,31 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
     <h3>{dayTitle.format(dateOf(day))}</h3>
     {!data&&!failure&&<p role="status" className="muted">Загружаем календарь…</p>}
     {!!data?.fixed?.some(task=>businessDay(task.start)===day)&&<><h4>Фиксированное время</h4>
-     <ul className="calendar-task-list">{data.fixed.filter(task=>businessDay(task.start)===day).map(task=><li key={task.id}>
-      <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time><div>{checkbox(task)} {taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
+     <ul className="calendar-task-list">{data.fixed.filter(task=>businessDay(task.start)===day).map(task=><li className="calendar-task-row" key={task.id}>
+      <div>{checkbox(task)} <time>{moscowClock(task.start).slice(11)}–{moscowClock(task.end).slice(11)}</time> {taskLink(task)}</div>
+      <div className="calendar-entry-actions">{actions?.(task.id)}</div>
      </li>)}</ul></>}
     {data&&<h4>Личный план</h4>}
-    {data&&!(scheduledByDay.get(day)?.length)&&<p className="muted">На этот день задач в плане пока нет.</p>}
-    <ul className="calendar-task-list">{scheduledByDay.get(day)?.map(task=><li key={task.id}
-     className={task.deadline&&businessDay(task.deadline)===day?'calendar-entry-both':'calendar-entry-plan'}>
-     {bulk&&!task.plan.needsAcceptance&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)}
-      onChange={event=>setSelected(event.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>}
-     <div>{taskLink(task)}<small>{task.deadline?(businessDay(task.deadline)===day?'План и крайний срок · ':'Крайний срок ')+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small>
-      <div className="calendar-actions">
-       {open&&!task.plan.needsAcceptance&&<button type="button" className="button secondary" onClick={()=>{setBulk(true);setSelected([task.id]);setBulkDay(day<today?today:day);setBulkFeedback([]);}}>Перенести планируемый день работы</button>}
-       {actions?.(task.id)}
-      </div>
+    {data&&!scheduled.length&&<p className="muted">На этот день задач в плане пока нет.</p>}
+    <ul className="calendar-task-list">{scheduled.map(task=><li key={task.id}
+     className={'calendar-task-row '+(task.deadline&&businessDay(task.deadline)===day?'calendar-entry-both':'calendar-entry-plan')}>
+     <div>{!task.plan.needsAcceptance&&checkbox(task)} {taskLink(task)}
+      <small>{task.deadline?(businessDay(task.deadline)===day?'План и крайний срок · ':'Крайний срок ')+planTime.format(new Date(task.deadline))+' МСК':'Без крайнего срока'}</small>
+     </div>
+     <div className="calendar-entry-actions">
+      {open&&!task.plan.needsAcceptance&&<button type="button" className="button secondary" disabled={bulkBusy}
+       title="Перенести планируемый день работы" onClick={()=>{
+        setBulk(true);setSelected([task.id]);setBulkDay(day<today?today:day);setBulkFeedback([]);
+        requestAnimationFrame(()=>planDate.current?.focus());
+       }}>Перенести план</button>}
+      {actions?.(task.id)}
      </div>
     </li>)}</ul>
-    {data&&<h4>Крайние сроки</h4>}
-    {data&&!(deadlinesByDay.get(day)?.length)&&<p className="muted">На этот день крайних сроков нет.</p>}
-    <ul className="calendar-task-list calendar-deadline-list">{deadlinesByDay.get(day)?.filter(task=>!scheduledByDay.get(day)?.some(plan=>plan.id===task.id)).map(task=><li key={task.id}>
-     <time>{moscowClock(task.deadline!).slice(11)}</time><div>{checkbox(task)} {taskLink(task)}<div className="calendar-actions">{actions?.(task.id)}</div></div>
+    {data&&(!deadlines.length||separateDeadlines.length>0)&&<h4>Крайние сроки</h4>}
+    {data&&!deadlines.length&&<p className="muted">На этот день крайних сроков нет.</p>}
+    <ul className="calendar-task-list calendar-deadline-list">{separateDeadlines.map(task=><li key={task.id} className="calendar-task-row">
+     <div>{checkbox(task)} <time>{moscowClock(task.deadline!).slice(11)}</time> {taskLink(task)}</div>
+     <div className="calendar-entry-actions">{actions?.(task.id)}</div>
     </li>)}</ul>
     {showFact&&data&&day<=today&&<><h4>План–факт</h4>
      <DailyPlanFact day={day} refreshKey={refreshKey+':'+attempt} open={open}/>

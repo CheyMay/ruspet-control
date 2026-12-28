@@ -1,4 +1,4 @@
-.personal-calendar { padding-bottom: 20px; }
+.personal-calendar { padding-bottom: 20px; container:personal-calendar / inline-size; }
 .personal-calendar-grid {
   display: grid;
   grid-template-columns: minmax(260px, 1fr) minmax(0, 1.25fr);
@@ -17,7 +17,19 @@
 .calendar-new li, .calendar-task-list li { padding: 9px 0; border-bottom: 1px solid var(--theme-border,#dce5de); }
 .calendar-new li:last-child, .calendar-task-list li:last-child { border-bottom: 0; }
 .calendar-new li small, .calendar-task-list li small { display: block; margin-top: 4px; color: var(--theme-text-secondary, #666); }
-.calendar-deadline-list li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
+.calendar-day { container-type:inline-size; }
+.calendar-task-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:start; overflow-wrap:anywhere; }
+.calendar-task-list :is(.calendar-entry-plan,.calendar-entry-both) { padding-inline-start:9px; }
+.calendar-task-row time { display:inline-block; margin-right:6px; }
+.calendar-task-row .text-button { max-width:100%; }
+.calendar-entry-actions { display:grid; gap:5px; width:176px; }
+.calendar-entry-actions:empty { display:none; }
+.calendar-entry-actions .button { width:100%; min-height:32px; height:auto; padding:6px; font-size:13px; white-space:normal; line-height:1.25; }
+@container (max-width:440px) {
+  .calendar-task-row { gap:8px; }
+  .calendar-entry-actions { width:clamp(100px,38cqi,145px); }
+  .calendar-entry-actions .button { min-height:36px; font-size:12px; padding:5px 3px; }
+}
 .calendar-task-list time { font-variant-numeric: tabular-nums; font-weight: 650; }
 .calendar-task-list .text-button, .calendar-new .text-button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .calendar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -37,8 +49,8 @@
 .personal-task-plan p { margin: 6px 0 10px; }
 .personal-task-plan h3 { display: flex; align-items: center; gap: 7px; }
 .calendar-pending-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px; margin-bottom: 14px; }
-@media (max-width: 720px) {
-  .personal-calendar-grid { grid-template-columns: 1fr; padding: 0 10px; gap: 10px; }
+@container personal-calendar (max-width: 740px) {
+  .personal-calendar-grid { grid-template-columns: minmax(0,1fr); padding: 0 10px; gap: 10px; }
   .calendar-new { margin-inline: 10px; }
   .calendar-month, .calendar-day { padding: 10px; }
 }

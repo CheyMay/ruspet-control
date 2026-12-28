@@ -131,6 +131,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
   }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
   finally{setUploading(false);onUploading?.(false);}
  }
+ const reviewerPicker=action!=='accept'&&reviewerOptions&&<AdditionalReviewerPicker people={reviewerOptions.candidates} ids={reviewers}
+  change={setReviewers} limit={reviewerOptions.remaining} disabled={busy||uploading}/>;
  const form=<form className={inline?'quick-review-form':'modal task-editor task-action-dialog'} role={inline?undefined:'dialog'}
   aria-modal={inline?undefined:true} aria-labelledby={headingId}
   onSubmit={event=>{event.preventDefault();void submit();}}>
@@ -166,8 +168,8 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    {!!files.length&&<ul className="result-files">{files.map(({id,file})=><li key={id}>{file.name} <button type="button"
     disabled={busy||uploading} className="text-button" onClick={()=>{setFiles(items=>items.filter(item=>item.id!==id));void api(filePath+id,'DELETE').catch(()=>{});}}>Убрать</button></li>)}</ul>}
   </>}
-  {action!=='accept'&&reviewerOptions&&<AdditionalReviewerPicker people={reviewerOptions.candidates} ids={reviewers}
-   change={setReviewers} limit={reviewerOptions.remaining} disabled={busy||uploading}/>}
+  {inline&&reviewerPicker&&reviewerOptions.remaining>0&&reviewerOptions.candidates.length>0?
+   <details><summary>Дополнительные согласующие{reviewers.length?' · '+reviewers.length:''}</summary>{reviewerPicker}</details>:reviewerPicker}
   {(fileError||error)&&<p className="alert error" role="alert">{fileError||error}</p>}
   <div className="drawer-actions">
    {!inline&&<button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>}
@@ -355,13 +357,9 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
  }}>
   <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={busy||companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
   <div className="task-compose-body" inert={busy||handoffBusy}>
-  {shareable&&<div className="task-draft-banner">
-   <button type="button" className="text-button" onClick={e=>{if(e.currentTarget.form)void shareDraft(e.currentTarget.form);}}>Сохранить для Telegram</button>
-   <button type="button" className="text-button" onClick={()=>void loadSharedDraft()}>Загрузить общий черновик</button>
-   {handoffMessage&&<span role="status">{handoffMessage}</span>}
-  </div>}
   {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
+  <div className="compose-toolbar">
   {!initial&&!step&&!deal&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>
    {([{id:'once',label:'Разовая'},{id:'repeat',label:'По расписанию'},
     ...(onConditional?[{id:'conditional',label:'По условию'}]:[])]).map(item=><label key={item.id}>
@@ -369,6 +367,14 @@ export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveErr
     <span>{item.label}</span>
    </label>)}
   </div></fieldset>}
+  {shareable&&<details className="compose-drafts"><summary>Черновик в Telegram</summary>
+   <div className="task-draft-banner">
+    <button type="button" className="text-button" onClick={e=>{if(e.currentTarget.form)void shareDraft(e.currentTarget.form);}}>Сохранить для Telegram</button>
+    <button type="button" className="text-button" onClick={()=>void loadSharedDraft()}>Загрузить общий черновик</button>
+   </div>
+  </details>}
+  </div>
+  {shareable&&handoffMessage&&<p role="status">{handoffMessage}</p>}
   {voice&&!initial&&<div className="task-voice-draft">
    <div className="drawer-actions"><VoiceRecorder label="Заполнить голосом" hint="Например: «Поставь мне задачу сверить договор до пятницы в 16:00. Цена 1500»." disabled={busy} onSend={async audio=>{
     const draft=await transcribeVoice(audio,'task'),values=draft.values??{};

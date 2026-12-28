@@ -5,7 +5,7 @@ const ink='#152835',cream='#fff0c8',peach='#edb985',white='#ffffed',coral='#f464
 const gold='#ffc655',yellow='#fff094',brown='#874839',blue='#4c6a9c',steel='#9dbdca';
 
 type Portrait={skin:PetSkin;motion?:PetMotion;fill?:number;winter?:boolean};
-function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=false}:Portrait,phase:number){
+function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=false}:Portrait,phase:number,seconds=0){
  const {costume:suit,body:teal,shade:deep,shine:glass}=skin;
  const box=(x:number,y:number,w:number,h:number,color:string)=>{
   ctx.fillStyle=color;
@@ -18,11 +18,12 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  const dot=(x:number,y:number,c:string)=>{box(x-1,y,3,1,c);box(x,y-1,1,3,c);};
  const moving=phase>0&&phase<1;
  const blast=motion==='pop',heat=motion==='boil'||blast,joy=motion==='celebrate';
- const t=phase*1.6,pulse=moving?Math.sin(phase*Math.PI):0;
+ const t=moving?phase*1.6:seconds*.48,pulse=moving?Math.sin(phase*Math.PI):0;
  const fly=blast?pulse:0;
  const wobble=heat?Math.round(pulse*Math.sin(t*21)):0;
  const handsUp=blast||joy||motion==='pile'||motion==='stretch';
- const bob=joy?-Math.abs(Math.round(6*Math.sin(t*4))):Math.round(pulse*(motion==='nod'||motion==='sigh'?4:-2));
+ const breath=Math.round(1.5*Math.cos(seconds*2.35)-1.5);
+ const bob=joy?-Math.abs(Math.round(6*Math.sin(t*4))):breath+Math.round(pulse*(motion==='nod'||motion==='sigh'?2:-2));
  ctx.clearRect(0,0,72,90);
  ctx.save();
  ctx.translate(36,86);
@@ -75,7 +76,8 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   }
  };
  ctx.save();
- ctx.translate(wobble,bob);
+ const lean=motion==='look'||motion==='wave'||motion==='wink'?Math.round(pulse*3):0;
+ ctx.translate(wobble+lean,bob);
  if(suit==='space'){
   for(const side of [-1,1]){
    panel(side*17-4,-28,9,24,steel);
@@ -88,7 +90,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   for(let i=0;i<14;i++)box(-12-i,-18+Math.sin(t*4+i/3)*2,2,4,coral);
  }
  for(const side of [-1,1]){
-  const y=motion==='wave'&&side===1?-31+Math.round(Math.sin(phase*Math.PI*6)*4):handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side);
+  const y=motion==='wave'&&side===1?-31+Math.round(Math.sin(phase*Math.PI*6)*5):handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side)-breath;
   box(side*17-2,Math.min(y,-21),6,Math.abs(y+21)+4,ink);box(side*18-1,Math.min(y,-20),3,Math.abs(y+20)+2,deep);
   mitten(side*20,y);
   panel(side*8-5,-5,11,7,suit==='space'?white:deep);
@@ -101,9 +103,6 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   box(-10,-37,20,5,cream);
   box(-5,-41,10,5,white);
   box(-9,-39,8,4,white);
- }
- if(skin.id==='tarhun'||skin.id==='orange'||skin.id==='lemon'){
-  box(7,-41,8,4,'#30814e');box(11,-44,7,4,'#69cc57');box(12,-43,3,2,'#b1eb62');
  }
  if(suit==='master'){
   panel(-14,-17,28,14,'#335582');box(-11,-17,4,10,blue);box(7,-17,4,10,blue);
@@ -126,8 +125,13 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
    for(let x=-12;x<10;x+=3)box(x,-11-Math.sin(x/4)*2,4,2,white);
   }else if(skin.id==='berry'){
    box(-5,-15,6,6,'#ef5989');box(0,-12,6,6,'#be2259');box(-1,-16,4,3,'#77c873');
+  }else if(skin.id==='tarhun'){
+   box(-1,-12,2,7,'#b9ed73');
+   box(-6,-14,4,3,'#b9ed73');box(-5,-12,4,3,'#83d858');
+   box(2,-13,4,3,'#d7f996');box(1,-11,4,3,'#a8e565');
   }else if(skin.id==='lemon'||skin.id==='orange'){
-   panel(-6,-16,12,11,skin.body,cream);dot(0,-11,cream);
+   panel(-6,-15,12,10,skin.body,cream);
+   box(-1,-13,2,6,cream);box(-4,-11,8,2,cream);
   }else if(skin.id==='beer'){
    box(-4,-15,9,8,gold);box(-4,-15,9,3,white);box(4,-13,4,4,cream);
   }else if(suit==='gold'){
@@ -137,9 +141,10 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  panel(-17,-33,34,18,heat?'#ffe7bc':cream);
  box(-14,-31,28,1,white);box(-14,-18,28,1,peach);
  box(-13,-23,4,2,'#ef917b');box(9,-23,4,2,'#ef917b');
- const blink=motion==='sleep'||moving&&phase>.37&&phase<.46;
+ const blink=motion==='sleep'||(moving?phase>.37&&phase<.46:seconds%3.8>3.6);
+ const glance=seconds%8;
  for(const side of [-1,1]){
-  const x=side*7;
+  const x=side*7+(moving?0:glance>2&&glance<3?-2:glance>5&&glance<6?2:0);
   if(joy||moving&&motion==='look'&&!blink){
    box(x-2,-26,5,2,ink);box(x-3,-25,2,2,ink);box(x+2,-25,2,2,ink);
   }else if(suit==='captain'&&side===-1){
@@ -158,15 +163,27 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
 
  if(motion==='clock'){
   panel(15,-26,16,16,cream);
-  box(22,-23,2,6,ink);box(22,-18,4,1,ink);box(19,-28,9,2,coral);
+  const angle=Math.floor(seconds)*Math.PI/6;
+  for(let i=0;i<6;i++)box(22+i*Math.sin(angle),-18-i*Math.cos(angle),2,2,ink);
+  box(22,-18,4,1,ink);box(19,-28,9,2,coral);
   box(-15,-31,2,4,deep);box(-16,-28,4,3,'#63d6ef');
  }
  if(heat){
   for(let i=0;i<6;i++){
-   const f=(t*1.3+i*.37)%1;
+   const f=(seconds*.85+i*.37)%1;
    const x=(i%2?1:-1)*(10+f*7);
    const y=-43-f*(blast?32:17);
    box(x,y,4,3,white);box(x-1,y+2,5,2,'#bcdde1');
+  }
+ }
+ if(moving&&(motion==='look'||motion==='stretch'||joy)){
+  for(let i=0;i<3;i++){
+   const progress=phase*1.6-i*.27;
+   if(progress<=0||progress>=1)continue;
+   const x=(i%2?1:-1)*Math.round(15+Math.sin(progress*Math.PI)*5);
+   const y=Math.round(-39-27*progress);
+   box(x-1,y-2,3,5,glass);box(x-2,y-1,5,3,glass);
+   box(x-1,y-1,3,3,teal);box(x-1,y-1,2,1,white);
   }
  }
  cap(Math.round(fly*6),Math.round(-46-fly*22));
@@ -185,7 +202,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   }
  }
  if(motion==='stamp'||motion==='mail'){
-  const y=-26+Math.round(pulse*6);
+  const y=-26+Math.round(pulse*6)-breath;
   panel(12,y,21,17,white);
   if(motion==='stamp'){
    for(let i=0;i<5;i++)box(15+i,y+7+i,3,3,deep);
@@ -207,27 +224,38 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  ctx.restore();
 }
 
-// Draw one still frame between events. Even a celebration stops after 1.6 seconds.
-export function PetAvatar({skin,fill,winter,motion='still',burst,motionKey,quiet}:Portrait&{
- burst?:PetMotion;motionKey?:string;quiet?:boolean;
+// Only the desktop companion idles. Menu portraits and swatches stay still.
+export function PetAvatar({skin,fill,winter,motion='still',burst,motionKey,quiet,animate}:Portrait&{
+ burst?:PetMotion;motionKey?:string;quiet?:boolean;animate?:boolean;
 }){
  const ref=useRef<HTMLCanvasElement>(null);
  useEffect(()=>{
   const ctx=ref.current?.getContext('2d');
   if(!ctx)return;
   const still=()=>paint(ctx,{skin,motion,fill,winter},0);
-  still();
-  if(!burst||quiet||document.hidden||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  if(quiet||(!animate&&!burst)){still();return;}
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const start=performance.now();
   let timer=0;
   const step=()=>{
-   const phase=(performance.now()-start)/1600;
-   if(document.hidden||phase>=1){still();return;}
-   paint(ctx,{skin,motion:burst,fill,winter},phase);
-   timer=window.setTimeout(step,85);
+   window.clearTimeout(timer);
+   if(document.hidden||reduced.matches){still();return;}
+   const seconds=(performance.now()-start)/1000;
+   const event=seconds<1.6?burst:undefined;
+   if(!event&&!animate){still();return;}
+   const cycle=seconds%7;
+   const phase=cycle<1.6?cycle/1.6:0;
+   paint(ctx,{skin,motion:event??motion,fill,winter},phase,seconds);
+   timer=window.setTimeout(step,phase?75:120);
   };
   step();
-  return()=>window.clearTimeout(timer);
- },[skin,motion,burst,fill,winter,motionKey,quiet]);
+  reduced.addEventListener('change',step);
+  document.addEventListener('visibilitychange',step);
+  return()=>{
+   window.clearTimeout(timer);
+   reduced.removeEventListener('change',step);
+   document.removeEventListener('visibilitychange',step);
+  };
+ },[skin,motion,burst,fill,winter,motionKey,quiet,animate]);
  return <canvas className="pet-avatar" ref={ref} width={72} height={90} aria-hidden="true"/>;
 }
