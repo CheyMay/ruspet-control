@@ -119,7 +119,8 @@ export async function deliverWebPush(now=new Date()){
     OR COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')})
    OR (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND ${topicOn('push','digests')}
    OR o.management_notice->>'kind'='calendar-reminder' AND ${topicOn('push','reminders')}
-   OR (o.management_notice IS NOT NULL AND o.management_notice->>'kind' NOT IN ('work-plan','calendar-reminder') OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
+   OR (o.management_notice IS NOT NULL AND NOT (o.management_notice ? 'workPlanDay')
+      AND o.management_notice->>'kind' NOT IN ('work-plan','calendar-reminder') OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
    AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}

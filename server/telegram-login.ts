@@ -16,8 +16,9 @@ export const sessionCookieOptions=()=>({httpOnly:true,sameSite:'strict' as const
 const browserOptions=()=>({...sessionCookieOptions(),path:'/api/auth',maxAge:10*60*1000});
 export const readCookie=(req:express.Request,name:string)=>req.headers.cookie?.split(/;\s*/).find(v=>v.startsWith(name+'='))?.slice(name.length+1);
 export async function sessionUser(token:string,allowDemo=false){
- return (await pool.query(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id JOIN ruspet_active_staff active ON active.id=u.id
+ const row=(await pool.query(`SELECT u.*,s.partner_session,s.partner_checked_at FROM sessions s JOIN users u ON u.id=s.user_id JOIN ruspet_active_staff active ON active.id=u.id
   WHERE s.token_hash=$1 AND s.expires_at>now()
+   AND (s.auth_method<>'partner' OR (NOT u.root_access AND NOT EXISTS(SELECT 1 FROM staff_directory d WHERE d.user_id=u.id AND NOT d.enabled)))
    AND (s.auth_method<>'demo' OR $2)
    AND ((NOT u.root_access AND NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id))
     OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled))
@@ -25,12 +26,18 @@ export async function sessionUser(token:string,allowDemo=false){
    (EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=u.id AND a.enabled)
    AND EXISTS(SELECT 1 FROM telegram_binding b WHERE b.id=s.telegram_binding_id AND b.user_id=u.id)
    AND EXISTS(SELECT 1 FROM telegram_settings WHERE id=1 AND enabled)))`,[digest(token),allowDemo])).rows[0];
+ if(!row)return;
+ const {partner_session,partner_checked_at,...user}=row;
+ if(partner_session&&!await (await import('./partner-sso.js')).checkPartnerSession(token,partner_session,user.id,partner_checked_at))return;
+ return user;
 }
 export async function touchSession(token:string,res:express.Response){
- const result=await pool.query('UPDATE sessions SET expires_at=now()+$2::interval WHERE token_hash=$1 AND expires_at>now()',
+ const result=await pool.query("UPDATE sessions SET expires_at=CASE WHEN auth_method='partner' THEN expires_at ELSE now()+$2::interval END WHERE token_hash=$1 AND expires_at>now() RETURNING auth_method,expires_at",
   [digest(token),sessionIdleInterval]);
  assert(result.rowCount,401,'Сессия завершена. Войдите снова.');
- res.cookie('ruspet_session',token,sessionCookieOptions());
+ const options=sessionCookieOptions();
+ if(result.rows[0].auth_method==='partner')options.maxAge=Math.max(0,new Date(result.rows[0].expires_at).getTime()-Date.now());
+ res.cookie('ruspet_session',token,options);
 }
 
 export async function clearBrowserLogin(req:express.Request,res:express.Response){

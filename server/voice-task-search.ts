@@ -1,4 +1,5 @@
 import {taskNumber} from '../shared/task-number.js';
+import {isWorkingUser} from '../shared/work-user.js';
 import type {Db} from './db.js';
 import {canManage,canRequest} from './domain.js';
 import {okbConfigured,okbPool} from './okb.js';
@@ -43,6 +44,7 @@ function companyScore(name:string,query:string[]){
 }
 function applicable(actor:User,task:Task,kind:VoiceKind,scope:ApprovalScope|null,pending?:Approval){
  const canAccept=canAcceptCurrentResult(actor,task,pending);
+ if(kind==='edit_personal_plan')return isWorkingUser(actor,task.assignee_id)&&task.status==='active'&&!task.fixed_start;
  if(kind==='deadline')return !pending&&task.status==='active'&&canRequest(actor,task);
  if(kind==='submit')return canAccept||pending?.type!=='completion'&&
   (task.status==='active'&&canRequest(actor,task)||task.status==='review'&&canComplete(actor,task,scope));

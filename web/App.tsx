@@ -1210,6 +1210,8 @@ export function App(){
    <div className="drawer task-card" role="dialog" aria-modal="true" aria-label="Карточка задачи">
     <div className="drawer-top">
      <div className="task-card-identity"><TaskId number={detail?taskNumber(detail.task):selected}/>
+      {detail?.task.bitrix_id&&/^[РЕП][ЗПОВ][БМ]\*$/.test(detail.task.code)&&!detail.task.title.startsWith(detail.task.code)&&
+       <span title="Буквенный код в РУСПЭТ">{detail.task.code}</span>}
       {detail&&<Badge state={taskState(detail.task)}>{taskState(detail.task)==='overdue'?'Просрочена':undefined}</Badge>}
       {detail?.bitrixTaskUrl&&<a href={detail.bitrixTaskUrl} target="_blank" rel="noopener noreferrer" className="text-button task-open-bitrix">
        Битрикс24 <ArrowUpRight size={14}/></a>}
@@ -1218,6 +1220,8 @@ export function App(){
       </button>}
      </div>
      <div className="task-card-toolbar">
+      {detail&&!cardReadOnly&&<button type="button" className="button secondary" title="Совещания по задаче" aria-label="Совещания по задаче"
+       onClick={()=>showTaskSection('meetings')}><MessageSquare size={16}/><span className="task-card-edit-label">Совещания</span></button>}
       {detail?.editAccess.canEdit&&!cardReadOnly&&<button type="button" className="button secondary" aria-label="Редактировать задачу" disabled={busy}
        onClick={()=>setEditor({task:detail.task})}><Pencil size={16}/><span className="task-card-edit-label">Редактировать</span></button>}
       <details key={selected} className="task-card-more" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{
@@ -1229,6 +1233,8 @@ export function App(){
         if(e.target instanceof Element&&e.target.closest('button'))e.currentTarget.parentElement?.removeAttribute('open');
        }}>
         {detail&&!cardReadOnly&&<>
+         {canSetFixedTime&&<button type="button" onClick={()=>showTaskSection('fixed-time')}><Clock3 size={15}/>Фиксированное время</button>}
+         {detail.task.status==='active'&&<button type="button" onClick={()=>showTaskSection('voice')}><MessageSquare size={15}/>Команда голосом</button>}
          {!detail.editAccess.canEdit&&(detail.editAccess.canRequest||detail.editAccess.request)&&
           <button type="button" onClick={()=>showTaskSection('edit-approval')}><Pencil size={15}/>{detail.editAccess.request?.state==='pending'?'Запрос на правку':'Запросить правку'}</button>}
          {detail.task.creator_id===data.user.id&&<button type="button" onClick={()=>showTaskSection('branch-notice')}><Bell size={15}/>Уведомить рукфила</button>}
@@ -1301,6 +1307,10 @@ export function App(){
     <div id="task-card-panel" className="drawer-body" ref={taskCardBody} key={selected}>
      {error&&<div className="alert error" role="alert">{error}</div>}
      <Activity mode={cardPage==='info'?'visible':'hidden'}><section className="task-card-page" aria-label="Задача">
+      {drawerTab==='voice'&&!cardReadOnly&&detail.task.status==='active'&&<TaskBatchActions key={detail.task.id} single tasks={[detail.task]}
+       deadlineTime={defaultDeadlineTime(data.rules)} close={()=>showTaskSection('info')} applied={async failed=>{
+        if(!failed.length){showTaskSection('info');await refresh();await refreshDetail(detail.task.id);}
+       }}/>}
       <dl className="task-card-summary task-card-dates">
        <div><dt>Крайний срок</dt><dd className={overdue(detail.task)?'red-text':''}>{date(detail.task.deadline,true)}{detail.task.deadline?' МСК':''}</dd></div>
        {detail.task.fixed_start?<div><dt>Фиксированное время</dt><dd>{date(detail.task.fixed_start,true)}{detail.task.fixed_end&&' — '+date(detail.task.fixed_end,true)} МСК</dd></div>:
@@ -1470,9 +1480,9 @@ export function App(){
       <TaskIntegration key={'exchange:'+detail.task.id} id={detail.task.id} version={detail.task.version}/>
       {detail.bitrixLinked&&<BitrixTaskData key={'bitrix-data:'+detail.task.id} id={detail.task.id} version={detail.task.version} openTask={id=>void openTask(id)}/>}
      </TaskCardDisclosure>}
+     {canSetFixedTime&&<FixedTaskTime key={'fixed:'+detail.task.id+':'+detail.task.fixed_revision} task={detail.task} busy={busy} act={act} editable/>}
      <TaskCardDisclosure section="fields" label="Параметры задачи">
        {data.findings.filter(f=>f.task_id===selected).map(f=><p key={f.id}>{f.message}</p>)}
-       {canSetFixedTime&&<FixedTaskTime key={'fixed:'+detail.task.id+':'+detail.task.fixed_revision} task={detail.task} busy={busy} act={act} editable/>}
        <TaskCardFields task={detail.task} showPlanning={!!data.rules.showPlanning} date={date} facts={<>
          <div><dt>Создана</dt><dd>{moscowTimestamp(detail.task.created_at)}</dd></div>
          {detail.assignmentReceipt&&<div><dt>Ознакомление</dt><dd>{detail.assignmentReceipt.state==='accepted'?'Исполнитель ознакомился':'Ожидается'}</dd></div>}

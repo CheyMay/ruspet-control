@@ -102,7 +102,7 @@
  border-radius:50%;width:35px;height:35px;
  background:color-mix(in srgb,var(--theme-accent) 10%,var(--theme-surface));border:1px solid var(--theme-border);
 }
-.account-face .pet-avatar {width:34px;height:42px;margin-top:-3px;image-rendering:pixelated}
+.account-face {font-size:13px;font-weight:700;color:var(--theme-text)}
 .small-face {width:17px}
 .small-face .pet-avatar {width:20px;height:23px}
 .account-dropdown {

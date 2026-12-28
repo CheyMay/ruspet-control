@@ -35,6 +35,7 @@ export const petSkins:PetSkin[]=[
   {id:'tarhun',name:'Тархун',body:'#4cb864',shade:'#156141',shine:'#beef82',costume:'plain',metric:'delivered',goal:1},
   {id:'lemon',name:'Лимонад',body:'#ffd94c',shade:'#b4621d',shine:'#fff6ac',costume:'plain',metric:'delivered',goal:3},
   {id:'cola',name:'Кола',body:'#884533',shade:'#481f29',shine:'#da8761',costume:'plain',metric:'onTime',goal:5},
+  {id:'nuka',name:'Нюка-кола',body:'#743035',shade:'#361d2c',shine:'#ffae68',costume:'plain',metric:'onTime',goal:1},
   {id:'orange',name:'Фанта',body:'#ff912b',shade:'#bb481a',shine:'#ffdf77',costume:'plain',metric:'delivered',goal:10},
   {id:'berry',name:'Морс',body:'#de5969',shade:'#72264d',shine:'#ffadb3',costume:'plain',metric:'reviewed',goal:3},
   {id:'beer',name:'Пивко',body:'#eca32b',shade:'#8d4719',shine:'#ffe587',costume:'plain',metric:'onTime',goal:15},

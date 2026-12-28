@@ -1,4 +1,5 @@
 import {makeReport} from './service.js';
+import {topicOn} from './notifications.js';
 import {reportText} from './report-content.js';
 import {reportScopes} from './reports-v5.js';
 import type {ReportLink} from '../shared/report-links.js';
@@ -104,7 +105,8 @@ export async function tickTaskReminders(now=new Date()){
   }
   if(cfg.delivery&&weekday<=5){
    const people=(await db.query(`SELECT u.*,b.paired_at FROM telegram_binding b JOIN users u ON u.id=b.user_id
-    LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE COALESCE(p.telegram_digest,true)`)).rows;
+    LEFT JOIN notification_preferences p ON p.user_id=u.id WHERE COALESCE(p.telegram_digest,true)
+    AND CASE WHEN $1::text<'12:00' THEN ${topicOn('telegram','digests')} ELSE ${topicOn('telegram','deadlines')} END`,[hhmm])).rows;
    const scope=await staffWorkIds(db);
    for(const u of people){
     if(scope&&!scope.includes(u.id))continue;
@@ -128,7 +130,8 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
   WHERE recipient_id=$1 AND task_id IS NOT NULL AND acknowledged_at IS NULL AND canceled_at IS NULL
    AND due_at<=$2 AND expires_at>$2 AND NOT (${weekendNoticeSql('due_at')})`,[u.id,due]);
  const allowed=(await visibleTasksByIds(u,rows.map(row=>row.task_id))).filter(t=>t.status==='active'||t.status==='review').map(t=>t.id);
- return (await pool.query(`SELECT a.* FROM task_alerts a CROSS JOIN (SELECT staff_work_ids() ids) scope
+ return (await pool.query(`SELECT a.* FROM task_alerts a LEFT JOIN notification_preferences p ON p.user_id=a.recipient_id
+  CROSS JOIN (SELECT staff_work_ids() ids) scope
   WHERE recipient_id=$1 AND acknowledged_at IS NULL
   AND (a.kind NOT IN ('morning','noon') OR scope.ids IS NULL OR a.recipient_id=ANY(scope.ids))
   AND canceled_at IS NULL AND due_at<=$2 AND expires_at>$2 AND (task_id IS NULL OR task_id=ANY($3))
@@ -140,9 +143,10 @@ export async function pendingAlerts(u:User,now=new Date(),limit:number|null=5,al
    WHERE r.id=a.report_id AND t.status IN ('active','review') AND ${hasPendingTaskApproval}
   ))
   AND a.personal_plan_epoch IS NULL
-  AND (a.dedupe_key NOT LIKE 'fixed-task:%' OR (${validPlanAlert} AND COALESCE(
-   (SELECT COALESCE((p.telegram_topics->>'fixed')::boolean,(p.telegram_topics->>'reminders')::boolean)
-    FROM notification_preferences p WHERE p.user_id=$1),true)))
+  AND CASE WHEN a.kind='morning' THEN ${topicOn('telegram','digests')}
+    WHEN a.kind='noon' THEN ${topicOn('telegram','deadlines')}
+    WHEN a.dedupe_key LIKE 'fixed-task:%' THEN (${validPlanAlert} AND ${topicOn('telegram','fixed')})
+    ELSE ${topicOn('telegram','reminders')} END
   AND ($6 OR a.personal_plan_epoch IS NOT NULL OR a.dedupe_key LIKE 'task-once:%' OR a.dedupe_key LIKE 'fixed-task:%' OR EXISTS(SELECT 1 FROM task_reminders r WHERE r.id=a.reminder_id AND r.enabled AND r.personal_delivery))
   AND (a.kind='task' OR COALESCE((SELECT p.telegram_digest FROM notification_preferences p WHERE p.user_id=$1),true))
   AND (SELECT count(*) FROM task_alert_deliveries d WHERE d.alert_id=a.id) < CASE WHEN a.kind='task' AND a.personal_plan_epoch IS NULL AND a.dedupe_key NOT LIKE 'fixed-task:%' THEN 2 ELSE 1 END

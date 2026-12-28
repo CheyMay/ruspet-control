@@ -344,6 +344,31 @@ test('explicit personal reminders work with general Telegram delivery disabled',
  assert.equal((await reminders.pendingAlerts(actor,new Date(once[0].due_at),5,false)).length,0);
 });
 
+test('voice planning previews a personal day in the open card and the bot confirms it without changing the deadline',async()=>{
+ const title='Уточнить дату поставки по плану';
+ const due=new Date(Date.now()+5*86400000).toISOString();
+ await db.pool.query("INSERT INTO tasks(id,title,description,branch_id,assignee_id,creator_id,deadline,status,priority,code) VALUES('875699',$1,'','Москва','anna','anna',$2,'active','normal','РЗМ*')",[title,due]);
+ let text='Запланируй на завтра';
+ globalThis.fetch=async()=>Response.json({text});
+ const response=await realFetch(site+'/api/voice/transcript?mode=command',{method:'POST',
+  headers:{Cookie:cookie,'Content-Type':'audio/wav'},body:new Uint8Array(wav)});
+ assert.equal(response.status,200);
+ const tomorrow=new Date(Date.now()+27*3600000).toISOString().slice(0,10);
+ assert.deepEqual((await response.json()).command,{type:'plan',date:tomorrow});
+ text='Запланируй задачу 875699 на завтра';
+ const draft=await audio(randomUUID());
+ assert.equal(draft.status,200);
+ const screen=await draft.json();
+ const save=screen.buttons.flat().find((button:{text:string})=>button.text==='Сохранить день');
+ assert(save,screen.text);
+ const plan=async()=>db.pool.query("SELECT planned_at FROM personal_task_plans WHERE task_id='875699'");
+ assert.equal((await plan()).rowCount,0);
+ const saved=await request('/api/bot/click?channel=mobile','POST',{token:save.token});
+ assert.equal(saved.status,200);
+ assert.equal(new Date(+new Date((await plan()).rows[0].planned_at)+3*3600000).toISOString().slice(0,10),tomorrow);
+ assert.equal(new Date((await db.pool.query("SELECT deadline FROM tasks WHERE id='875699'")).rows[0].deadline).toISOString(),due);
+});
+
 test('task composer voice draft normalizes the deadline and does not create a task',async()=>{
  const title='Проверить договор из голосового черновика';
  globalThis.fetch=async()=>Response.json({text:'Надо поставить задачу себе. Название: '+title+'. Цена 1500. Срок завтра в 16:00.'});

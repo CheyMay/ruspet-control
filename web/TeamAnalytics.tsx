@@ -135,7 +135,7 @@ function Teams({userId,rows,breakdown,period,nextLabel,onGroup,open,widths,resiz
  const shown=byPerson?roots.map(row=>({row,depth:0})):flatten(roots);
  const labels=['Сотрудник или подразделение','Осталось к выполнению','Просрочено','Срок сегодня',nextLabel,
   'Позднее','Без срока',period==='week'?'Выполнено за неделю':'Выполнено сегодня','На согласовании','Ждёт приёмки',
-  'Без планируемого дня','Планируемый день прошёл','Запланировано на сегодня'];
+  'Без планируемого дня работы','Планируемый день работы прошёл','Запланировано на сегодня'];
  const columns=ids.map(id=>{
   const index=analyticsColumns.indexOf(id);
   return {id,index,label:labels[index],width:widths[id]??defaultWidths[id]};

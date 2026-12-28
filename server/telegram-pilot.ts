@@ -229,6 +229,7 @@ export async function deliver(now=new Date()){
  const bindings=(await pool.query(`SELECT b.*,u.name,u.role,u.branch_id,u.position,u.company_branch_access,COALESCE(p.telegram_digest,true) AS telegram_digest,
   ${topicOn('telegram','updates')} AS updates_enabled,${topicOn('telegram','reminders')} AS reminders_enabled,
   ${topicOn('telegram','fixed')} AS fixed_enabled,${topicOn('telegram','digests')} AS digests_enabled,
+  ${topicOn('telegram','deadlines')} AS deadlines_enabled,
   (${topicOn('telegram','approvals')} OR ${topicOn('telegram','acceptance')} OR ${topicOn('telegram','changes')} OR ${topicOn('telegram','assignments')}) AS approvals_enabled
   FROM telegram_binding b JOIN users u ON u.id=b.user_id JOIN ruspet_active_staff s ON s.id=u.id LEFT JOIN notification_preferences p ON p.user_id=u.id
   CROSS JOIN (SELECT staff_work_ids() ids) scope
@@ -253,8 +254,7 @@ export async function deliver(now=new Date()){
  const management=binding.updates_enabled&&['branch_manager','sales_head','director','admin'].includes(user.role);
  if(management||cfg.workday_delivery&&binding.updates_enabled||binding.digests_enabled)
   await deliverManagementNotices(user,binding.chat_id,now,management,cfg.workday_delivery&&binding.updates_enabled,binding.paired_at,binding.digests_enabled);
- for(const alert of hasAlerts&&(binding.reminders_enabled||binding.fixed_enabled)?await pendingAlerts(user,now,5,cfg.delivery):[]){
-  if(alert.dedupe_key.startsWith('fixed-task:')?!binding.fixed_enabled:!binding.reminders_enabled)continue;
+ for(const alert of hasAlerts&&(binding.reminders_enabled||binding.fixed_enabled||binding.digests_enabled||binding.deadlines_enabled)?await pendingAlerts(user,now,5,cfg.delivery):[]){
   const slot=Math.floor((now.getTime()-Date.parse(alert.due_at))/1800000);
   const claimed=await pool.query("INSERT INTO task_alert_deliveries(alert_id,slot,state,created_at) VALUES($1,$2,'sending',$3) ON CONFLICT DO NOTHING",[alert.id,slot,now.toISOString()]);if(!claimed.rowCount)continue;
   try{const result=await send(binding.chat_id,await alertScreen(user,'telegram:'+binding.chat_id,alert));await pool.query("UPDATE task_alert_deliveries SET state='sent',message_id=$3 WHERE alert_id=$1 AND slot=$2",[alert.id,slot,result.message_id]);}
@@ -393,7 +393,7 @@ async function deliverManagementNotices(user:User,chatId:string,now:Date,managem
   AND o.dedupe_key NOT LIKE 'calendar-reminder:%'
   AND NOT (${weekendNoticeSql('o.created_at')})
   AND o.created_at BETWEEN $2::timestamptz-interval '24 hours' AND $2
-  AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests','work-plan')) OR ($4 AND o.management_notice->>'kind' IN ('workday','client-requests')
+  AND (($3 AND o.management_notice->>'kind' NOT IN ('workday','client-requests','work-plan')) OR ($4 AND NOT (o.management_notice ? 'workPlanDay') AND o.management_notice->>'kind' IN ('workday','client-requests')
    AND (staff_work_ids() IS NULL OR o.recipient_id=ANY(staff_work_ids()))
    AND o.dedupe_key=(o.management_notice->>'kind')||':'||$5||':'||$1 AND o.created_at>=$6::timestamptz) OR ($7 AND (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND o.created_at>=$6::timestamptz))
   AND (o.management_notice->>'kind'<>'approval-batch-ready' OR

@@ -192,7 +192,8 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
    return step;
   }):null);
   let route=next?.length?next:approval.route;
-  if(approval.type==='completion'&&!approval.cancel_task){
+  const priceReview=approval.type==='completion'&&!approval.cancel_task&&changes.some(c=>c.field==='price'&&c.before!==c.after);
+  if(approval.type==='completion'&&!approval.cancel_task&&!priceReview){
    // A change of importance or oversight cannot invalidate a decision already made.
    const acted=approval.route.slice(0,approval.current_step);
    const completed=new Set(acted.map(step=>step.userId));
@@ -205,24 +206,24 @@ export async function keepTaskApprovals(db:Db,before:Task,after:Task,fields:read
   const change:ApprovalTaskChange={source,at:new Date().toISOString(),fields:changes,routeChanged,routeIssue};
   const revision=approval.action_revision+1;
   await db.query(`UPDATE approvals SET task_change=$2,task_version=$3,action_revision=$4,route=$5,
-   current_step=CASE WHEN $6 AND (type<>'completion' OR cancel_task) THEN 0 ELSE current_step END,
+   current_step=CASE WHEN $8 OR $6 AND (type<>'completion' OR cancel_task) THEN 0 ELSE current_step END,
    deferred_until=CASE WHEN $6 OR $7 THEN NULL ELSE deferred_until END,
    approved_deadline=CASE WHEN $6 THEN NULL ELSE approved_deadline END,
    clarification_question=CASE WHEN $6 THEN NULL ELSE clarification_question END,
    clarification_answer=CASE WHEN $6 THEN NULL ELSE clarification_answer END,
    clarification_requested_at=CASE WHEN $6 THEN NULL ELSE clarification_requested_at END,
    clarification_answered_at=CASE WHEN $6 THEN NULL ELSE clarification_answered_at END WHERE id=$1`,
-   [approval.id,JSON.stringify(change),after.version,revision,JSON.stringify(route),routeChanged,routeIssue]);
-  if(routeChanged||routeIssue){
+   [approval.id,JSON.stringify(change),after.version,revision,JSON.stringify(route),routeChanged||priceReview,routeIssue,priceReview]);
+  if(routeChanged||routeIssue||priceReview){
    await db.query("UPDATE outbox SET withdrawn_at=now() WHERE dedupe_key LIKE $1 AND withdrawn_at IS NULL",['approval:'+approval.id+':%']);
   }
-  if(!routeChanged&&!routeIssue)await carryApprovalBatch(db,approval.id,approval.current_step,approval.action_revision,revision);
-  const current=route[approval.type==='completion'&&!approval.cancel_task?approval.current_step:0];
-  if(routeChanged&&!routeIssue&&current.userId!==actorId)
-   await notify(db,after.id,current.userId,'Маршрут согласования изменился. Проверьте задачу #'+after.id,
+  if(!routeChanged&&!routeIssue&&!priceReview)await carryApprovalBatch(db,approval.id,approval.current_step,approval.action_revision,revision);
+  const current=route[approval.type==='completion'&&!approval.cancel_task&&!priceReview?approval.current_step:0];
+  if((routeChanged||priceReview)&&!routeIssue&&(priceReview||current.userId!==actorId))
+   await notify(db,after.id,current.userId,(priceReview?'Цена изменилась. Повторно проверьте результат задачи #':'Маршрут согласования изменился. Проверьте задачу #')+after.id,
     `approval:${approval.id}:route:${revision}`);
   await event(db,after.id,actorId,'approval_task_changed',source==='bitrix'?'Задача обновлена в Битрикс24 во время согласования':'Задача изменена в РУСПЭТ во время согласования',
-   {approvalId:approval.id,change,previousRoute:approval.route,route});
+   {approvalId:approval.id,change,previousRoute:approval.route,route,priceReview,previousStep:approval.current_step});
  }
 }
 

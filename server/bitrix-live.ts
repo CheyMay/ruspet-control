@@ -9,6 +9,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {pool,transaction,type Db} from './db.js';
 import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
 import {fetchResultRequired,fieldValue,fullSelection,readResultRequired,readTaskControl} from './bitrix-fields.js';
+import {bitrixLocalCode} from './bitrix-local-code.js';
 import {resultSettingResource} from './bitrix-task-details.js';
 import {resultsResource} from './bitrix-results.js';
 import {businessDay} from '../shared/queues.js';
@@ -116,7 +117,7 @@ async function applyInbound(db:Db,task:Task,next:Values,raw:Record<string,unknow
  creator_id=$8,code=$9,branch_id=$10,version=version+1,updated_at=now(),
  transfer_count=transfer_count+CASE WHEN NOT $13 AND deadline IS DISTINCT FROM $4::timestamptz THEN 1 ELSE 0 END,
  completed_at=CASE WHEN $7='completed' THEN $11::timestamptz ELSE NULL END,source_status=$12,bitrix_task_control=$14 WHERE id=$1 RETURNING *`,
- [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,next.title.split(/\s/)[0],branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
+ [task.id,next.title,next.description,next.deadline,next.assignee_id,next.price,next.status,next.creator_id,bitrixLocalCode(next.title,next.creator_id===next.assignee_id,control,raw,task.code),branch,typeof closed==='string'&&Number.isFinite(Date.parse(closed))?closed:null,String(fieldValue(raw,'STATUS')),initial,control])).rows[0];
  await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
  const actorId=initial?null:await bitrixChangeAuthor(db,raw);
  const reviewActor=!initial&&changed.includes('status')?await bitrixChangeAuthor(db,raw,true,updated.status==='completed'):null;

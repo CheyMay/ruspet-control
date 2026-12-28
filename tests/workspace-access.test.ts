@@ -125,8 +125,8 @@ test('personal read state is shared with the bot and Telegram sends at most one 
   await db.pool.query('INSERT INTO outbox(id,task_id,recipient_id,body,dedupe_key,created_at) VALUES($1,$2,$3,$4,$5,$6)',[id,taskId,recipient,body,'fixture:'+id,createdAt]);
   return id;
  };
- const first=await insert('anna','Первое событие по задаче','2026-10-31T05:52:00Z',task.id);
- const other=await insert('olga','Чужое личное уведомление','2026-10-31T05:54:00Z');
+ const first=await insert('anna','Первое событие по задаче','2026-10-30T05:52:00Z',task.id);
+ const other=await insert('olga','Чужое личное уведомление','2026-10-30T05:54:00Z');
  assert.equal((await http('/notifications/read','anna','POST',{ids:[other]}).then(r=>r.json())).count,0);
  const view=await bot.botView(employee,'preview-test',{op:'notices'});
  assert.match(view.text,/Первое событие/);assert.doesNotMatch(view.text,/Чужое/);
@@ -134,9 +134,12 @@ test('personal read state is shared with the bot and Telegram sends at most one 
  await bot.botClick(employee,'preview-test',button.token);
  const rows=await http('/notifications','anna').then(r=>r.json());
  assert.ok(rows.find((item:{id:string})=>item.id===first).read_at);
- await insert('anna','Второе событие по задаче','2026-10-31T05:53:00Z',task.id);
- await insert('anna','Третье событие по задаче','2026-10-31T05:54:00Z',task.id);
+ await insert('anna','Второе событие по задаче','2026-10-30T05:53:00Z',task.id);
+ await insert('anna','Третье событие по задаче','2026-10-30T05:54:00Z',task.id);
+ // Isolate the weekday event digest from the separate 09:00 management report.
  await db.pool.query("UPDATE telegram_settings SET enabled=true,delivery=true,enabled_at='2026-10-30T00:00:00Z' WHERE id=1");
+ await db.pool.query(`INSERT INTO notification_preferences(user_id,telegram_topics) VALUES('anna','{"digests":false}')
+  ON CONFLICT(user_id) DO UPDATE SET telegram_topics=EXCLUDED.telegram_topics`);
  await db.pool.query("INSERT INTO telegram_binding(user_id,chat_id,paired_at) VALUES('anna','84001','2026-10-30T00:00:00Z')");
  process.env.TELEGRAM_BOT_TOKEN='FIXTURE_ONLY';delete process.env.TELEGRAM_PROXY_URL;
  const sent:string[]=[];
@@ -146,14 +149,17 @@ test('personal read state is shared with the bot and Telegram sends at most one 
   return new Response(JSON.stringify({ok:true,result:{message_id:100+sent.length}}));
  };
  try{
-  await pilot.deliver(new Date('2026-10-31T05:59:00Z'));assert.equal(sent.length,0);
-  await pilot.deliver(new Date('2026-10-31T06:29:00Z'));assert.equal(sent.length,1);
+  await pilot.deliver(new Date('2026-10-30T05:59:00Z'));assert.equal(sent.length,0);
+  await pilot.deliver(new Date('2026-10-30T06:29:00Z'));assert.equal(sent.length,1,sent.map(body=>body.slice(0,100)).join(' / '));
   assert.match(sent[0],/Третье событие.*ещё 1/);assert.doesNotMatch(sent[0],/Первое событие/);
-  await insert('anna','Следующее событие','2026-10-31T06:29:30Z');
-  await pilot.deliver(new Date('2026-10-31T06:30:00Z'));assert.equal(sent.length,1);
-  await pilot.deliver(new Date('2026-10-31T06:59:00Z'));assert.equal(sent.length,2);
-  await http('/notifications/preferences','anna','PUT',{telegramDigest:false});
-  await insert('anna','Только в панели','2026-10-31T07:00:00Z');
+  await insert('anna','Следующее событие','2026-10-30T06:29:30Z');
+  await pilot.deliver(new Date('2026-10-30T06:30:00Z'));assert.equal(sent.length,1);
+  await pilot.deliver(new Date('2026-10-30T06:59:00Z'));assert.equal(sent.length,2);
+  assert.equal((await http('/notifications/preferences','anna','PUT',{telegramDigest:false})).status,200);
+  await insert('anna','Только в панели','2026-10-30T07:00:00Z');
+  await pilot.deliver(new Date('2026-10-30T07:30:00Z'));assert.equal(sent.length,2);
+  await db.pool.query("UPDATE notification_preferences SET telegram_digest=true WHERE user_id='anna'");
+  await insert('anna','Событие за выходные','2026-10-31T06:00:00Z');
   await pilot.deliver(new Date('2026-10-31T07:30:00Z'));assert.equal(sent.length,2);
   assert.match(await http('/notifications?unread=true','anna').then(r=>r.text()),/Только в панели/);
  }finally{globalThis.fetch=realFetch;}

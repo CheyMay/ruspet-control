@@ -80,7 +80,7 @@ export function FixedTaskTime({task,editable,act,busy}:{task:Task;editable:boole
  return <section className="task-card-section">
   <h3>Фиксированное время</h3>
   {task.fixed_start&&task.fixed_end&&<p><strong>{moscowClock(task.fixed_start).replace('T',' ')} — {moscowClock(task.fixed_end).slice(11)} МСК</strong></p>}
-  {editable&&<details><summary>{task.fixed_start?'Изменить фиксированное время':'Закрепить время'}</summary>
+  {editable&&<details data-task-section="fixed-time"><summary>{task.fixed_start?'Изменить фиксированное время':'Закрепить время'}</summary>
    <form onSubmit={event=>{event.preventDefault();void save({start:start+':00+03:00',end:end+':00+03:00'});}}>
     <div className="calendar-actions">
      <label>Начало · МСК<input type="datetime-local" required value={start} onChange={event=>setStart(event.target.value)}/></label>

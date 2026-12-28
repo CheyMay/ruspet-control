@@ -3,6 +3,10 @@ import {useEffect,useState} from 'react';
 import {api} from './api.js';
 import type {User} from '../shared/types.js';
 import type {OwnerControls} from '../shared/owner-controls.js';
+import type {IncomingStatus} from '../shared/incoming-status.js';
+
+const receiptState={off:'Источник не подключён',invalid:'Проверьте файл настроек источника',
+ unavailable:'База данных недоступна',waiting:'Настройки загружены, событий пока нет',received:'Есть принятые события'};
 
 const controls=[
  ['web_voice','Голосовые на сайте'],
@@ -16,6 +20,9 @@ const links=[
 ] as const;
 
 export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;refresh:()=>Promise<unknown>}){
+ const [incoming,setIncoming]=useState<IncomingStatus>();
+ const [checkFailed,setCheckFailed]=useState(false);
+ const [directory,setDirectory]=useState(''),[checking,setChecking]=useState(false);
  const [settings,setSettings]=useState<OwnerControls|null>(null),[people,setPeople]=useState<User[]>([]);
  const [selected,setSelected]=useState(''),[query,setQuery]=useState('');
  const [analytics,setAnalytics]=useState<'role'|'sales'|'company'>('role'),[undo,setUndo]=useState(false);
@@ -23,6 +30,8 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
  const person=people.find(item=>item.id===selected);
  const matches=people.filter(item=>item.id===selected||item.name.toLocaleLowerCase('ru-RU').includes(query.trim().toLocaleLowerCase('ru-RU')));
  async function load(){
+  setCheckFailed(false);setIncoming(undefined);
+  void api<IncomingStatus>('/owner/incoming-status').then(setIncoming).catch(()=>setCheckFailed(true));
   const [values,profiles]=await Promise.all([api<OwnerControls>('/owner/controls'),api<User[]>('/system/access')]);
   setSettings(values);setPeople(profiles.filter(item=>!item.root_access));
  }
@@ -44,6 +53,29 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
    onClick={()=>{setSelected('');setError('');void load().catch(e=>setError(e.message));}}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
   {message&&<p role="status">{message}</p>}
+  <h3>Входящий обмен <HelpHint text="Показаны принятые события по текущему источнику. Обновление читает журнал без повторной отправки."/></h3>
+  {checkFailed&&<p role="alert">Не удалось проверить входящий обмен.</p>}
+  {incoming&&<div className="settings-fields">{(['tasks','dialogues'] as const).map(kind=>{
+   const info=incoming[kind];
+   return <div key={kind}><strong>{kind==='tasks'?'Задачи из согласований':'Диалоги с клиентами'}</strong>
+    <p>{receiptState[info.state]}</p>
+    {info.lastAt&&<p>Принято событий · {info.received} · последнее {new Date(info.lastAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</p>}
+    {!!info.pending&&<p>{kind==='tasks'?'Ждут подтверждения внешней системы':'В обработке'} · {info.pending}</p>}
+    {!!info.attention&&<p className="red-text">Требуют проверки · {info.attention}</p>}
+    {kind==='dialogues'&&!incoming.audioConfigured&&<p>Для расшифровки звонков подключите Groq.</p>}
+   </div>;
+  })}</div>}
+  {incoming&&incoming.tasks.state!=='off'&&<div className="drawer-actions">
+   <button type="button" className="button secondary" disabled={checking} onClick={async()=>{
+    setChecking(true);setDirectory('');
+    try{
+     const d=await api<{active:number;matched:number;unmapped:number}>('/owner/partner-directory');
+     setDirectory('Доступ к согласованиям · '+d.active+' · сопоставлено в РУСПЭТ · '+d.matched+' · без привязки · '+d.unmapped);
+    }catch(error){setDirectory((error as Error).message);}
+    finally{setChecking(false);}
+   }}>{checking?'Проверяем…':'Сверить сотрудников с согласованиями'}</button>
+   {directory&&<span role="status">{directory}</span>}
+  </div>}
   <h3>Перейти к настройкам</h3>
   <div className="drawer-actions">{links.map(([id,label])=><button type="button" className="button secondary" key={id}
    onClick={()=>navigate(id)}>{label}</button>)}</div>

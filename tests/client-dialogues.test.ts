@@ -180,6 +180,10 @@ test('authenticated source matches a formatted number and creates one task from 
  };
  assert.deepEqual((await Promise.all([ingest.runDialogueImportOnce(),ingest.runDialogueImportOnce()])).sort(),[false,true]);
  assert.equal((await sourceRequest('/'+receipt.id)).data.status,'done');
+ const status=await (await import('../server/incoming-status.js')).incomingStatus();
+ assert.equal(status.dialogues.state,'received');
+ assert(status.dialogues.lastAt);
+ assert(!JSON.stringify(status).includes(sourceToken));
  assert.equal((await sourceRequest('','POST',event)).data.status,'done');
  const stored=(await request(path(own,receipt.id),'anna')).data;
  assert.equal(stored.analysis?.commitments[0].at,9);

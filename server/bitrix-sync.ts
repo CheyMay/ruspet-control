@@ -1,4 +1,5 @@
 import {stripRuspetTaskReference} from './bitrix-task-reference.js';
+import {bitrixLocalCode} from './bitrix-local-code.js';
 import {keepTaskApprovals} from './approval-updates.js';
 import {randomUUID} from 'node:crypto';
 import type {Task} from '../shared/types.js';
@@ -111,7 +112,7 @@ export async function syncLinkedTask(request:BitrixRequest,taskId:string,allowWr
    const next={...task,...Object.fromEntries(plan.inbound.map(k=>[k,remote[k]]))};
    const updated=(await db.query<Task>(`UPDATE tasks SET title=$2,description=$3,deadline=$4,code=$5,
      version=version+1,updated_at=now(),transfer_count=transfer_count+CASE WHEN deadline IS DISTINCT FROM $4::timestamptz THEN 1 ELSE 0 END
-     WHERE id=$1 RETURNING *`,[taskId,next.title,next.description,next.deadline,next.title.split(/\s/)[0]])).rows[0];
+     WHERE id=$1 RETURNING *`,[taskId,next.title,next.description,next.deadline,bitrixLocalCode(next.title,next.creator_id===next.assignee_id,next.bitrix_task_control,{},task.code)])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);
    await keepTaskApprovals(db,task,updated,plan.inbound,'bitrix',null);
    await db.query("INSERT INTO task_events(id,task_id,kind,message,data) VALUES($1,$2,'bitrix_change','Поля обновлены из Битрикс24',$3)",[randomUUID(),taskId,JSON.stringify({before:task,after:updated,fields:plan.inbound})]);

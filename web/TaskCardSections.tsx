@@ -14,7 +14,7 @@ export function taskCardPage(section:string){
   case 'decisions':case 'approvals':case 'result':case 'result-review':case 'edit-approval':return 'decisions';
   case 'discussion':return 'discussion';
   case 'history':return 'history';
-  case 'details':case 'links':case 'delegate':case 'fields':case 'exchange':case 'branch-notice':return 'details';
+  case 'details':case 'fixed-time':case 'links':case 'delegate':case 'fields':case 'exchange':case 'branch-notice':return 'details';
   default:return 'info';
  }
 }

@@ -7,6 +7,7 @@ const gold='#ffc655',yellow='#fff094',brown='#874839',blue='#4c6a9c',steel='#9db
 type Portrait={skin:PetSkin;motion?:PetMotion;fill?:number;winter?:boolean};
 function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=false}:Portrait,phase:number,seconds=0){
  const {costume:suit,body:teal,shade:deep,shine:glass}=skin;
+ const nuka=skin.id==='nuka',cherry='#e63237',cherryShade='#8b172b',ice='#89faff';
  const box=(x:number,y:number,w:number,h:number,color:string)=>{
   ctx.fillStyle=color;
   ctx.fillRect(Math.round(x),Math.round(y),w,h);
@@ -47,6 +48,11 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
    box(x-6,y-11,13,6,ink);box(x-5,y-10,11,6,coral);
    box(x+3,y-9,9,4,coral);panel(x+8,y-8,7,7,white);
    panel(x-12,y-2,24,6,white);box(x-9,y+1,18,1,steel);
+  }else if(nuka){
+   panel(x-12,y-7,24,10,cherryShade);
+   box(x-10,y-5,20,5,cherry);box(x-8,y-6,16,1,cream);box(x-8,y-5,4,1,white);
+   for(let dx=-9;dx<=9;dx+=3)box(x+dx,y-2,1,4,ink);
+   box(x-10,y-3,20,1,'#ff8360');box(x-7,y+2,14,1,glass);
   }else if(suit==='gold'){
    panel(x-11,y-6,22,10,gold);
    for(const dx of [-9,0,9]){
@@ -120,6 +126,18 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   if(suit==='santa'){
    box(-16,-17,32,5,coral);box(6,-15,6,13,coral);box(6,-5,6,3,white);
    for(let x=-12;x<14;x+=8)box(x,-17,2,5,cream);
+  }else if(nuka){
+   for(const side of [-1,1]){
+    for(let i=0;i<5;i++)box(side>0?13:-(15+i),-13+i*2,2+i,2,ink);
+    for(let i=0;i<4;i++)box(side>0?14:-(15+i),-11+i*2,1+i,2,cherry);
+    for(let i=0;i<3;i++)box(side*(4+i*3)-1,-39+i*2,2,4,glass);
+    box(side*9-1,-9,2,5,glass);
+   }
+   box(-14,-15,28,8,cherryShade);box(-12,-15,24,7,cherry);
+   for(const dx of [-11,6]){box(dx,-13,6,1,cream);box(dx+1,-11,4,1,cream);}
+   // A miniature atomic badge in the label. The electron stays clear of the face.
+   for(const tilt of [-1,1])for(let i=-3;i<=3;i++)box(i,tilt*i-11,2,1,cream);
+   box(-1,-12,3,3,ice);box(0,-11,1,1,white);
   }else if(skin.id==='cola'){
    box(-14,-16,28,10,coral);
    for(let x=-12;x<10;x+=3)box(x,-11-Math.sin(x/4)*2,4,2,white);
@@ -187,6 +205,12 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   }
  }
  cap(Math.round(fly*6),Math.round(-46-fly*22));
+ if(nuka&&moving&&!blast&&motion!=='sleep'){
+  const angle=phase*Math.PI*2;
+  const x=22*Math.cos(angle),y=-51+8*Math.sin(angle);
+  for(let i=1;i<=3;i++)box(22*Math.cos(angle-i*.21),-51+8*Math.sin(angle-i*.21),2,2,i===1?ice:'#2c9da7');
+  dot(x,y,ice);box(x,y,1,1,white);
+ }
  if(suit==='santa'&&moving){
   for(let i=0;i<7;i++)dot(12*(i%2?1:-1)+Math.sin(i*12)*16,-65+(i*19+phase*52)%60,white);
  }

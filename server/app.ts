@@ -61,6 +61,7 @@ import {dialogueSourceRouter} from './dialogue-source-api.js';
 import {listDialogueImportReview,resolveDialogueImport} from './dialogue-ingestion.js';
 import {createDialogueTask,listDialogueTasks} from './client-dialogue-tasks.js';
 import {parseVoiceIntent} from './voice-intent.js';
+import {taskCommand} from './task-command.js';
 import {parseMoscowInput,resolveAssignee} from './bot-voice-actions.js';
 import {browserAudioFormat,transcribeAudio,voiceEnabled} from './transcription.js';
 import {voiceMaxBytes} from '../shared/voice.js';
@@ -98,6 +99,9 @@ import {approvalScope,approvalHierarchy,setApprovalHierarchy,setApprovalWatch} f
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
 import {taskWrite} from './task-write.js';
 import {partnerPath,partnerTaskRouter} from './partner-task-api.js';
+import {incomingStatus} from './incoming-status.js';
+import {partnerLogin} from './partner-login.js';
+import {directoryCheck,endPartnerSession,handoff,mappedId,ssoConfigured,ssoSettings} from './partner-sso.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
 import {workingUser} from './owner-work-profile.js';
@@ -156,6 +160,11 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.get('/api/health',async(_req,res)=>{await pool.query('SELECT 1');res.json({ok:true,database:'postgresql',taskProvider:'mock',telegram:(await pool.query('SELECT enabled FROM telegram_settings WHERE id=1')).rows[0]?.enabled?'personal-pilot':'disabled'});});
  app.get('/api/auth/mode',(req,res)=>res.json({demo:allowDemo(req)}));
  app.use('/api/auth/qr',telegramLoginRouter());
+ if(!managerPreview)app.use('/sso',partnerLogin());
+ app.get('/api/auth/partner',async(_req,res)=>{
+  const enabled=!managerPreview&&ssoConfigured()&&!!await ssoSettings().catch(()=>null);
+  res.json({enabled});
+ });
  app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access ORDER BY u.id')).rows);});
  app.post('/api/demo/login',async(req,res)=>{
   assert(allowDemo(req),403,'Демонстрационный вход отключён.');
@@ -193,12 +202,31 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   res.json({user:await workingUser(user)});
  });
  app.get('/api/auth/me',async(req,res)=>{const token=readCookie(req,'ruspet_session');if(!token)return res.status(401).json({error:'Войдите в систему.'});const user=await sessionUser(token,allowDemo(req));if(!user)return res.status(401).json({error:'Сессия завершена.'});res.json(await workingUser(user));});
- app.post('/api/auth/logout',async(req,res)=>{const token=req.headers.cookie?.split('; ').find(v=>v.startsWith('ruspet_session='))?.slice(15);if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[hash(token)]);await clearBrowserLogin(req,res);res.clearCookie('ruspet_session',{path:'/'});res.json({ok:true});});
+ app.post('/api/auth/logout',async(req,res)=>{
+  const token=readCookie(req,'ruspet_session');
+  if(token){
+   const deleted=await pool.query('DELETE FROM sessions WHERE token_hash=$1 RETURNING partner_session',[hash(token)]);
+   const sealed=deleted.rows[0]?.partner_session;
+   if(sealed)await endPartnerSession(token,sealed).catch(()=>console.warn('Partner logout unavailable. Local session revoked.'));
+  }
+  await clearBrowserLogin(req,res);res.clearCookie('ruspet_session',{path:'/'});res.json({ok:true});
+ });
  app.use('/api',async(req,_res,next)=>{
   if(req.actor)return next();
   const token=readCookie(req,'ruspet_session');assert(token,401,'Выберите пользователя для входа.');
   const user=await sessionUser(token,allowDemo(req));assert(user,401,'Сессия завершена. Войдите снова.');
   req.actor=workRoutes.has(req.path.split('/')[1]?.toLowerCase())?await workingUser(user):user;next();
+ });
+ app.get('/api/auth/partner/access',async(req,res)=>{
+  const settings=!req.actor.root_access&&!managerPreview&&ssoConfigured()?await ssoSettings().catch(()=>null):null;
+  res.json({enabled:!!settings&&!!mappedId(settings,req.actor.id)});
+ });
+ app.post('/api/auth/partner/handoff',async(req,res)=>{
+  assert(!managerPreview&&!req.actor.root_access,403,'Используйте личный вход сотрудника.');
+  const login=await pool.query("SELECT 1 FROM sessions WHERE token_hash=$1 AND user_id=$2 AND auth_method<>'demo' AND expires_at>now()",
+   [hash(readCookie(req,'ruspet_session')!),req.actor.id]);
+  assert(login.rowCount,403,'Войдите под своей учётной записью.');
+  res.json({url:await handoff(req.actor.id)});
  });
  app.post('/api/auth/activity',async(req,res)=>{
   await touchSession(readCookie(req,'ruspet_session')!,res);
@@ -460,13 +488,27 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const {text,inputId}=z.object({text:z.string().trim().min(1).max(4000),inputId:z.uuid()}).parse(req.body);
   res.json(await botVoiceDraft(req.actor,webBotChannel(req),text,inputId,new Date(),'text'));
  });
+ app.get('/api/owner/incoming-status',async(req,res)=>{
+  assert(req.actor.root_access,403,'Состояние входящих подключений доступно владельцу.');
+  res.setHeader('Cache-Control','no-store');
+  res.json(await incomingStatus());
+ });
+ app.get('/api/owner/partner-directory',async(req,res)=>{
+  assert(req.actor.root_access,403,'Проверка справочника доступна владельцу.');
+  res.json(await directoryCheck());
+ });
  app.get('/api/owner/controls',async(req,res)=>{
   assert(req.actor.root_access,403,'Эти настройки доступны владельцу.');res.json(await ownerControls());
  });
  app.put('/api/owner/controls',async(req,res)=>res.json(await updateOwnerControls(req.actor,req.body)));
  app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
  // Use the authenticated account here, even when root and a staff login share a working profile.
- app.get('/api/owner/meetings',async(req,res)=>res.json(await listMeetings(req.actor,z.string().trim().min(1).max(100).optional().parse(req.query.task))));
+ app.get('/api/owner/meetings',async(req,res)=>{
+  const {task,...filters}=z.object({task:z.string().trim().min(1).max(100).optional(),title:z.string().max(250).optional(),
+   participant:z.string().max(250).optional(),day:z.iso.date().optional(),summary:z.enum(['all','summary','no-summary']).optional(),
+   page:z.coerce.number().int().min(0).max(100000).optional()}).parse(req.query);
+  res.json(await listMeetings(req.actor,task,filters));
+ });
  const meetingParticipants=z.array(z.string().trim().min(1).max(100)).max(50);
  app.get('/api/owner/meetings/people',async(_req,res)=>res.json(await meetingDirectory()));
  app.put('/api/owner/meetings/:id/participants',async(req,res)=>{
@@ -514,6 +556,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   assert(Buffer.isBuffer(req.body)&&req.body.length>0,415,'Запишите голосовое или выберите аудиофайл.');
   const format=browserAudioFormat(req.get('Content-Type')||'',req.body);
   const transcript=await transcribeAudio(new Blob([new Uint8Array(req.body)]),format,req.actor.id);
+  if(req.query.mode==='command'){
+   res.json({transcript,command:taskCommand(transcript,defaultDeadlineTime((await service.config()).config))});return;
+  }
   if(req.query.mode!=='task'){res.json({transcript});return;}
   const now=new Date(),direct=parseVoiceIntent(transcript,now);
   const intent=direct?.kind==='create_task'?direct:parseVoiceIntent('Создай задачу. '+transcript,now);
@@ -670,7 +715,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.post('/api/tasks/batch',async(req,res)=>taskWrite(req,res,200,()=>applyTaskBatch(req.actor,taskBatchInput.parse(req.body))));
  app.post('/api/tasks/import/file',express.raw({type:'application/octet-stream',limit:'3mb',inflate:false}),async(req,res)=>{
   assert(Buffer.isBuffer(req.body),400,'Выберите CSV или XLSX.');
-  res.json(await readTaskSpreadsheet(req.body,req.query.format==='xlsx'));
+  const columns={recognized:[] as string[],unknown:[] as string[],reference:[] as string[]};
+  const rows=await readTaskSpreadsheet(req.body,req.query.format==='xlsx',columns);
+  res.json(req.query.report==='1'?{rows,columns}:rows);
  });
  app.post('/api/tasks/import/preview',async(req,res)=>res.json(await previewTaskImport(req.actor,taskImportInput.parse(req.body).map(item=>item.row))));
  app.post('/api/tasks/import/apply',async(req,res)=>taskWrite(req,res,200,()=>applyTaskImport(req.actor,taskImportInput.parse(req.body))));

@@ -1,6 +1,6 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -25,6 +25,109 @@ async function call(path:string,body?:object,status=200){
  return data;
 }
 const post=(body:object,status=200)=>call('/events',body,status);
+
+test('signed handoff, direct callback, state, revocation and logout use mapped employees only',async()=>{
+ const config=process.env.TASK_PARTNER_CONFIG_FILE!,path=join(folder,'sso.json'),original=await readFile(config);
+ const keys={publicKey:randomUUID(),privateKey:randomUUID(),token:randomBytes(32).toString('hex')};
+ const previousOrigin=process.env.PUBLIC_ORIGIN,oldFile=process.env.TASK_PARTNER_SSO_CONFIG_FILE;
+ const origin=new URL(base).origin,request=globalThis.fetch;
+ const callLocal=(endpoint:string,init:RequestInit={})=>request(origin+endpoint,{redirect:'manual',...init});
+ const cookie=(response:Response,name:string)=>response.headers.getSetCookie().find(s=>s.startsWith(name+'='))?.split(';')[0]??'';
+ const user={id:18,is_fired:false,is_blocked:false,has_portal_access:true};
+ let active=true,loggedOut=false,signal:Record<string,string>|undefined;
+ const remoteToken=randomUUID();
+ try{
+  const source={id:'approval-fixture',users:{'18':'anna','42':'ivan'}};
+  await writeFile(config,JSON.stringify({...source,token}));
+  await writeFile(path,JSON.stringify(keys),{mode:0o600});
+  process.env.TASK_PARTNER_SSO_CONFIG_FILE=path;
+  process.env.PUBLIC_ORIGIN='https://workspace.example';
+  globalThis.fetch=async(input,init)=>{
+   const url=new URL(String(input)),h=new Headers(init?.headers);
+   assert.equal(url.origin,'https://api.ruspet-preforma.ru');
+   assert.equal(h.get('authorization'),'Bearer '+keys.token);
+   assert.equal(h.get('x-device-id'),'task-partner');
+   assert.equal(h.get('apikey'),createHmac('sha256',keys.privateKey).update(keys.publicKey+':'+h.get('x-timestamp')).digest('hex'));
+   if(url.pathname.endsWith('/users'))return Response.json({users:[user,{...user,id:19,is_blocked:true}]});
+   const values=JSON.parse(String(init?.body));
+   if(url.pathname.endsWith('/tasks/changed')){signal=values;return new Response(null,{status:204});}
+   if(url.pathname.endsWith('/sso/token'))return Response.json({token:remoteToken,user:{...user,is_fired:values.code==='fired',id:values.code==='other'?99:18}});
+   if(url.pathname.endsWith('/handoff')){
+    assert.deepEqual(values,{user_id:18});
+    return Response.json({code:'abc',url:'https://panel.ruspet-preforma.ru/sso/enter?code=abc'});
+   }
+   assert.deepEqual(values,{token:remoteToken});
+   if(url.pathname.endsWith('/logout')){loggedOut=true;return new Response(null,{status:204});}
+   assert(url.pathname.endsWith('/auth/introspect'));
+   return Response.json({active,user});
+  };
+  assert.deepEqual(await (await import('../server/partner-sso.js')).directoryCheck(),{active:1,matched:1,unmapped:0});
+  const start=await callLocal('/sso/start'),login=new URL(start.headers.get('location')!);
+  assert.equal(login.searchParams.get('redirect_uri'),'https://workspace.example/sso/callback');
+  const state=cookie(start,'ruspet_sso_state');
+  assert.equal((await callLocal('/sso/callback?code=one&state=wrong',{headers:{cookie:state}})).status,403);
+  for(const code of ['other','fired'])assert.equal((await callLocal('/sso/callback?code='+code)).status,403);
+  const ok=await callLocal('/sso/callback?code=from-panel&state='+login.searchParams.get('state'),{headers:{cookie:state}});
+  const session=cookie(ok,'ruspet_session');
+  assert.equal(ok.status,303);assert(session&&!session.includes(remoteToken));
+  const me=await callLocal('/api/auth/me',{headers:{cookie:session}});
+  const identity=await me.json();
+  assert.equal(me.status,200,identity.error);
+  assert.equal(identity.id,'anna');assert(!('partner_session' in identity));
+  const link=await callLocal('/api/auth/partner/handoff',{method:'POST',headers:{cookie:session}});
+  assert.equal((await link.json()).url,'https://panel.ruspet-preforma.ru/sso/enter?code=abc');
+  const expires=async()=>String((await db.pool.query("SELECT expires_at FROM sessions WHERE auth_method='partner'")).rows[0].expires_at);
+  const originalExpiry=await expires();
+  assert.equal((await callLocal('/api/auth/activity',{method:'POST',headers:{cookie:session}})).status,200);
+  assert.equal(await expires(),originalExpiry);
+  await db.pool.query("UPDATE sessions SET partner_checked_at=now()-interval '2 minutes' WHERE auth_method='partner'");
+  active=false;
+  assert.equal((await callLocal('/api/auth/me',{headers:{cookie:session}})).status,401);
+  active=true;
+  const direct=await callLocal('/sso/callback?code=from-sidebar');
+  assert(!cookie(direct,'ruspet_session'));
+  const proof=(await direct.text()).match(/name="proof" value="([a-f0-9]+)"/)?.[1];
+  assert(proof);
+  const verify=()=>callLocal('/sso/confirm',{method:'POST',body:new URLSearchParams({proof}),headers:{cookie:cookie(direct,'ruspet_sso_pending')}});
+  const approved=await verify();
+  assert.equal(approved.status,303);assert.equal((await verify()).status,403);
+  await callLocal('/api/auth/logout',{method:'POST',headers:{cookie:cookie(approved,'ruspet_session')}});
+  assert(loggedOut);
+  const {receivePartnerEvent}=await import('../server/partner-tasks.js');
+  const {deliverPartnerSignal}=await import('../server/partner-signals.js');
+  const {partnerTaskState,acknowledgePartnerChange}=await import('../server/partner-task-state.js');
+  const externalId='approval-task-15',title='Заявка #8\nТекст заявки: Сверка\n\nЗадача:\nСверить цены';
+  const draft={type:'task.created',eventId:'create-approval-task-15',externalId,actorId:'42',
+   task:{title,assigneeId:'18',description:title,acceptanceRequired:false,resultRequirementOverride:false}};
+  const created=await receivePartnerEvent(source,draft);
+  assert.deepEqual(await receivePartnerEvent(source,draft),created);
+  const initial=await partnerTaskState(source,externalId);
+  assert.equal(initial.task.assigneeId,'anna');
+  assert.equal(initial.task.creatorId,'ivan');
+  assert.equal(await deliverPartnerSignal(),false);
+  await writeFile(path,JSON.stringify({...keys,notifyFrom:new Date(Date.now()+3600000).toISOString()}));
+  assert.equal(await deliverPartnerSignal(),false);
+  await writeFile(path,JSON.stringify({...keys,notifyFrom:new Date(Date.now()-60000).toISOString()}));
+  const message=await receivePartnerEvent(source,{type:'chat.message',eventId:'chat-15-90',externalId,actorId:'42',body:'Нужны цены'});
+  assert(message.commentId);
+  const done=await receivePartnerEvent(source,{type:'task.review',eventId:'complete-15',externalId,actorId:'18',
+   expectedVersion:created.version,action:'complete',comment:'Сверка выполнена'});
+  assert.equal(done.status,'completed');
+  assert(await deliverPartnerSignal());
+  assert(signal);
+  assert.equal(signal.type,'task.changed');
+  const snapshot=await partnerTaskState(source,externalId);
+  assert.equal(signal.changeId,snapshot.changeId);
+  assert.equal(signal.revision,snapshot.revision);
+  assert.equal(await deliverPartnerSignal(),false);
+  assert.equal((await acknowledgePartnerChange(source,signal.changeId)).cleared,true);
+ }finally{
+  globalThis.fetch=request;
+  if(oldFile)process.env.TASK_PARTNER_SSO_CONFIG_FILE=oldFile;else delete process.env.TASK_PARTNER_SSO_CONFIG_FILE;
+  if(previousOrigin)process.env.PUBLIC_ORIGIN=previousOrigin;else delete process.env.PUBLIC_ORIGIN;
+  await writeFile(config,original);await unlink(path);
+ }
+});
 function connect(){
  const socket=new WebSocket(base.replace('http:','ws:')+'/ws',{headers:{authorization}});
  const received:any[]=[];
@@ -66,10 +169,14 @@ after(async()=>{
 });
 
 test('server credentials and linked task boundaries apply to HTTP and socket',async()=>{
+ const {incomingStatus}=await import('../server/incoming-status.js');
  const file=process.env.TASK_PARTNER_CONFIG_FILE!;
  delete process.env.TASK_PARTNER_CONFIG_FILE;
- try{await call('/changes',undefined,404);}
+ try{await call('/changes',undefined,404);assert.equal((await incomingStatus()).tasks.state,'off');}
  finally{process.env.TASK_PARTNER_CONFIG_FILE=file;}
+ const status=await incomingStatus();
+ assert.equal(status.tasks.state,'waiting');
+ assert(!JSON.stringify(status).includes(token));
  assert.equal((await fetch(base+'/changes')).status,401);
  const bad=new WebSocket(base.replace('http:','ws:')+'/ws');
  bad.on('error',()=>{});

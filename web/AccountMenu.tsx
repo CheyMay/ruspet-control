@@ -5,6 +5,8 @@ import {petHoliday,type OwnerPetProgress} from '../shared/owner-pet.js';
 import {PetAvatar} from './PetAvatar.js';
 import {usePetPreferences} from './PetWardrobe.js';
 import {useAppearance} from './theme-preferences.js';
+import {api} from './api.js';
+import {ExternalLink} from 'lucide-react';
 
 export function accountName(name:string){
  const [family,given]=name.trim().split(/\s+/);
@@ -17,8 +19,17 @@ export function AccountMenu({user,pet,busy,preview,logout,settings,demo,mobile}:
 }){
  const preferences=usePetPreferences(user.id,pet?.workStats,!!pet&&petHoliday(pet.day));
  const name=accountName(user.name);
+ const initials=user.name.trim().split(/\s+/).slice(0,2).map(part=>part.charAt(0)).join('').toLocaleUpperCase('ru');
  const {theme}=useAppearance();
  const [open,setOpen]=useState(false),[confirm,setConfirm]=useState(false);
+ const [partner,setPartner]=useState(false),[leaving,setLeaving]=useState(false),[partnerError,setPartnerError]=useState('');
+ useEffect(()=>{
+  setPartner(false);
+  if(preview||user.root_access)return;
+  let live=true;
+  void api<{enabled:boolean}>('/auth/partner/access').then(result=>{if(live)setPartner(result.enabled);}).catch(()=>{});
+  return ()=>{live=false;};
+ },[preview,user.id,user.root_access]);
  const id=useId(),root=useRef<HTMLDivElement>(null),toggle=useRef<HTMLButtonElement>(null);
  function close(){setOpen(false);setConfirm(false);}
  useEffect(()=>{
@@ -40,15 +51,21 @@ export function AccountMenu({user,pet,busy,preview,logout,settings,demo,mobile}:
  return <div ref={root} className="account-menu">
   <button type="button" className="account-toggle" ref={toggle} aria-expanded={open} aria-controls={open?id:undefined}
    title={name} aria-label={'Меню аккаунта · '+name} onClick={()=>open?close():setOpen(true)}>
-   <span className="account-face"><PetAvatar skin={preferences.skin}/></span>
+   <span className="account-face">{initials}</span>
    <span>{name}</span><ChevronDown size={14}/>
   </button>
   {open&&<section className="account-dropdown" id={id} aria-label="Меню аккаунта">
-   <header><strong>{name}</strong>{preview&&<small>Просмотр от лица сотрудника</small>}{demo}</header>
+   <header><strong>{user.name}</strong>{preview&&<small>Просмотр от лица сотрудника</small>}{demo}</header>
    {!preview&&<button type="button" onClick={()=>visit('account')}><UserRound/>Вход и пароль<ChevronRight/></button>}
    <button type="button" onClick={()=>visit('notices')}><Bell/>Уведомления<ChevronRight/></button>
    <button type="button" onClick={()=>visit('appearance')}><Palette/>Оформление<ChevronRight/></button>
    <button type="button" onClick={()=>visit('')}><Settings2/>Все настройки<ChevronRight/></button>
+   {partner&&!preview&&<button type="button" disabled={leaving} onClick={async()=>{
+    setLeaving(true);setPartnerError('');
+    try{const {url}=await api<{url:string}>('/auth/partner/handoff','POST',{});location.assign(url);}
+    catch(e){setPartnerError((e as Error).message);setLeaving(false);}
+   }}><ExternalLink/>{leaving?'Открываем…':'Панель согласований'}<ChevronRight/></button>}
+   {partnerError&&<small role="alert">{partnerError}</small>}
    <hr/>
    <button type="button" role="switch" aria-checked={theme==='dark'}
     onClick={()=>window.ruspetAppearance.setTheme(theme==='dark'?'light':'dark')}>

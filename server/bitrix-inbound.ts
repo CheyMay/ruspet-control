@@ -11,6 +11,7 @@ import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.
 import {MockTaskProvider} from './providers.js';
 import {event,notifyTaskAssignment,refreshTaskFindings} from './service.js';
 import {fieldValue,readTaskControl} from './bitrix-fields.js';
+import {bitrixLocalCode} from './bitrix-local-code.js';
 import {bitrixChangeAuthor,excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
 import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
@@ -126,7 +127,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     original_deadline,planned_start,planned_end,status,priority,code,created_at,updated_at,completed_at,price,source_fields,source_status,bitrix_task_control)
     VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,'normal',$11,$12,coalesce($13::timestamptz,$12),$14,$15,jsonb_build_object('ID',$1::text),$16,$17)
     RETURNING *`,[id,remote.title,remote.description,branch,owner.id,people.get(remote.createdBy!),remote.deadline,
-     readDate(raw,'START_DATE_PLAN'),readDate(raw,'END_DATE_PLAN'),state,remote.title.trim().split(/\s/)[0],sourceDate,readDate(raw,'CHANGED_DATE'),
+     readDate(raw,'START_DATE_PLAN'),readDate(raw,'END_DATE_PLAN'),state,bitrixLocalCode(remote.title,owner.id===people.get(remote.createdBy!),control,raw),sourceDate,readDate(raw,'CHANGED_DATE'),
      state==='completed'?readDate(raw,'CLOSED_DATE'):null,price,remote.status,control])).rows[0];
    await db.query('INSERT INTO mock_provider_tasks(id,snapshot,revision) VALUES($1,$2,$3)',[id,JSON.stringify(created),created.version]);
    const baseline=localValues(created);
@@ -209,7 +210,7 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
     source_fields=CASE WHEN $15 THEN source_fields-'Цена задачи' ELSE source_fields END,
     transfer_count=transfer_count+CASE WHEN $16 AND deadline IS DISTINCT FROM $4::timestamptz THEN 1 ELSE 0 END
     WHERE id=$1 RETURNING *`,[id,merged.title,merged.description,merged.deadline,merged.status,merged.assignee_id,merged.creator_id,
-    merged.planned_start,merged.planned_end,merged.completed_at,merged.price,merged.title.trim().split(/\s/)[0],
+    merged.planned_start,merged.planned_end,merged.completed_at,merged.price,bitrixLocalCode(merged.title,merged.creator_id===merged.assignee_id,merged.bitrix_task_control,raw,task.code),
     task.branch_id,changed.includes('status')?remote.status:task.source_status,
     changed.includes('price')&&merged.price===null,!!link,merged.bitrix_task_control])).rows[0];
    await new MockTaskProvider().applyApprovedChange(db,updated,task.version);

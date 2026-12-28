@@ -1,5 +1,4 @@
-import {EmployeeFilter,matchesFilter} from './SearchFilter.js';
-import {businessDay} from '../shared/queues.js';
+import {EmployeeFilter} from './SearchFilter.js';
 import type {Task,User} from '../shared/types.js';
 import {Minus,Pause,Play} from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
@@ -18,7 +17,7 @@ type Capture={
  ready:number; sent:number; stopped:boolean; pausedAt?:number; busy:boolean; meeting?:Meeting;
  unsaved?:{part:number;audio:Blob};
 };
-type MeetingsIndex={items:MeetingListItem[];enabled:boolean};
+type MeetingsIndex={items:MeetingListItem[];enabled:boolean;hasMore?:boolean};
 const path='/owner/meetings';
 const mimeTypes=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'];
 const date=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
@@ -393,39 +392,53 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
  const [error,setError]=useState('');
  const [expanded,setExpanded]=useState(false);
  const [query,setQuery]=useState(''),[day,setDay]=useState(''),[type,setType]=useState('all');
+ const [participant,setParticipant]=useState('');
+ const [page,setPage]=useState(0),[loading,setLoading]=useState(false);
+ const filtered=!!(query||participant||day||type!=='all');
  const taskId=task?.id;
  useEffect(()=>{
   if(taskId&&!expanded)return;
   let live=true;
-  const query=taskId?'?'+new URLSearchParams({task:taskId}):'';
-  api<MeetingsIndex>(path+query).then(value=>{if(live){setIndex(value);setError('');}})
-   .catch(error=>{if(live)setError(error.message);});
-  return()=>{live=false;};
- },[taskId,refresh,expanded]);
- const shown=index?.items.filter(meeting=>matchesFilter(meeting.title,query)&&
-  (!day||businessDay(meeting.created_at)===day)&&(type==='all'||(type==='summary')===meeting.has_summary))??[];
+  const params=new URLSearchParams({page:String(page)});
+  if(taskId)params.set('task',taskId);
+  if(day)params.set('day',day);
+  if(query)params.set('title',query);
+  if(participant)params.set('participant',participant);
+  if(type!=='all')params.set('summary',type);
+  setLoading(true);
+  const timer=setTimeout(()=>void api<MeetingsIndex>(path+'?'+params).then(value=>{if(live){setIndex(value);setError('');}})
+   .catch(error=>{if(live)setError(error.message);}).finally(()=>{if(live)setLoading(false);}),query||participant?220:0);
+  return()=>{live=false;clearTimeout(timer);};
+ },[taskId,refresh,expanded,day,query,participant,type,page]);
+ const shown=index?.items??[];
  const body=<>
   <div className="panel-heading"><h2>{task?'Совещания по задаче':'Записи совещаний'}</h2>
    {index?.enabled&&<button type="button" className="button secondary" onClick={()=>open({task})}><Mic size={16}/> Начать совещание</button>}
   </div>
   {error&&<p role="alert" className="alert error">{error}</p>}
   {!error&&!index&&<p role="status">Загружаем совещания…</p>}
-  {index&&!index.items.length&&<p className="muted">Записей пока нет.</p>}
-  {!!index?.items.length&&!task&&<div className="filters">
-   <label>Совещание<input type="search" value={query} placeholder="Поиск по названию" onChange={event=>setQuery(event.target.value)}/></label>
+  {index&&!task&&<div className="filters" onChange={()=>setPage(0)}>
+   <label>Совещание<input type="search" maxLength={250} value={query} placeholder="Поиск по названию" onChange={event=>setQuery(event.target.value)}/></label>
    <label>Дата · МСК<input type="date" value={day} onChange={event=>setDay(event.target.value)}/></label>
+   <label>Участник<input type="search" maxLength={250} value={participant} placeholder="Имя или фамилия" onChange={event=>setParticipant(event.target.value)}/></label>
    <label>Тезисы<select value={type} onChange={event=>setType(event.target.value)}>
     <option value="all">Все записи</option><option value="summary">Есть тезисы</option><option value="no-summary">Без тезисов</option>
    </select></label>
-   {(query||day||type!=='all')&&<button type="button" className="text-button" onClick={()=>{setQuery('');setDay('');setType('all');}}>Сбросить</button>}
+   {filtered&&<button type="button" className="text-button" onClick={()=>{setPage(0);setQuery('');setParticipant('');setDay('');setType('all');}}>Сбросить</button>}
   </div>}
-  {!!index?.items.length&&!shown.length&&<p className="muted">Подходящих совещаний нет.</p>}
-  {!!shown.length&&<ul className="meeting-list">{shown.map(meeting=><li key={meeting.id}>
+  {index&&!loading&&!error&&!shown.length&&<p className="muted">{filtered?'Подходящих совещаний нет.':'Записей пока нет.'}</p>}
+  {index&&loading&&<p role="status">Ищем совещания…</p>}
+  {index&&(page>0||index.hasMore)&&<div className="calendar-actions">
+   <button className="text-button" type="button" disabled={!page||loading} onClick={()=>setPage(page-1)}>Назад</button>
+   Страница {page+1}
+   <button className="text-button" type="button" disabled={!index.hasMore||loading} onClick={()=>setPage(page+1)}>Дальше</button>
+  </div>}
+  {!loading&&!error&&!!shown.length&&<ul className="meeting-list">{shown.map(meeting=><li key={meeting.id}>
    <button type="button" className="text-button" onClick={()=>open({meetingId:meeting.id})}>{meeting.title}</button>
    <small>{date.format(new Date(meeting.created_at))}{meeting.has_summary?' · Есть тезисы':''}</small>
   </li>)}</ul>}
  </>;
- return task?<details className="card-disclosure" onToggle={event=>setExpanded(event.currentTarget.open)}>
+ return task?<details className="card-disclosure" data-task-section="meetings" onToggle={event=>setExpanded(event.currentTarget.open)}>
   <summary><Mic size={17} aria-hidden="true"/><span>Совещания по задаче</span></summary>
   {expanded&&<div className="card-disclosure-content">{body}</div>}
  </details>:<section className="panel bi-section">{body}</section>;

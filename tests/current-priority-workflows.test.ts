@@ -824,6 +824,10 @@ test('meeting guests can read the finished transcript and only the owner can cha
  await assert.rejects(meetings.meetingDetail(head,id),{status:404});
  await db.pool.query('INSERT INTO owner_meeting_parts(meeting_id,part,transcript) VALUES($1,0,$2)',[id,'Готовая расшифровка']);
  await meetings.finishMeeting(worker,id,1);
+ const filters={title:'ПЛАНА обсужд',participant:head.name,day:businessDay(new Date())};
+ assert.equal((await meetings.listMeetings(head,undefined,filters)).items[0]?.id,id);
+ assert.equal((await meetings.listMeetings(other,undefined,filters)).items.length,0);
+ assert.equal((await meetings.listMeetings(head,undefined,{...filters,participant:'другой гость'})).items.length,0);
  assert.equal((await meetings.meetingDetail(head,id)).transcript,'Готовая расшифровка');
  await assert.rejects(meetings.shareMeeting(head,id,[other.id]),{status:404});
  await meetings.shareMeeting(worker,id,[other.id]);
@@ -921,6 +925,53 @@ test('assignee change takes effect after the current creator approves the exact 
  await workflow.decideAssigneeChange(director,id,proposal.revision,'approve');
  assert.equal((await task(id)).assignee_id,head.id);
  assert.equal((await service.detail(director,id)).assigneeChange,null);
+});
+
+test('import explains unknown columns and highlights all invalid cells before any writes',async()=>{
+ const transfer=await import('../server/task-import.js');
+ const columns={recognized:[] as string[],unknown:[] as string[],reference:[] as string[]};
+ const [row]=await transfer.readTaskSpreadsheet(Buffer.from('Заголовок;Контрагент;Статус;Приоритет;Цена;Дедлайн;Исполнитель;Важная\nДоговор;Клиент;Готов;!!;xx;31.02.2027;anna;может'),false,columns);
+ assert.deepEqual(columns.unknown,['Контрагент']);
+ assert.deepEqual(columns.reference,['Статус']);
+ assert.ok(columns.recognized.includes('Заголовок → Название'));
+ const [preview]=await transfer.previewTaskImport(director,[row]);
+ assert.deepEqual(Object.keys(preview.errors??{}).sort(),['deadline','important','price','priority']);
+ assert.ok((await transfer.applyTaskImport(director,[{row}])).results[0].error);
+});
+
+test('price changes restart only an open acceptance and keep the previous result',async()=>{
+ const {id}=await workflow.createTask(director,{...input(worker.id),title:'РПМ* Повторная проверка договора'});
+ await plan(worker,id);
+ await workflow.reviewTask(worker,id,'submit','Договор подготовлен',1,[],[admin.id]);
+ await workflow.reviewTask(director,id,'accept','',2);
+ const before=(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+ assert.equal(before.current_step,1);
+ await workflow.editTaskPrice(director,id,2200,2,'Изменили состав работ');
+ const approval=(await service.detail(worker,id)).approvals.find(a=>a.state==='pending')!;
+ assert.equal(approval.current_step,0);
+ assert.equal(approval.route[0].userId,director.id);
+ assert.equal(approval.id,before.id);
+ assert.ok(approval.action_revision!>before.action_revision!);
+ assert.equal(approval.plan,before.plan);
+ await assert.rejects(workflow.reviewTask(admin,id,'accept','',2));
+ await workflow.reviewTask(director,id,'accept','',3);
+ await workflow.reviewTask(admin,id,'accept','',3);
+ assert.equal((await task(id)).status,'completed');
+ await assert.rejects(workflow.editTaskPrice(director,id,5000,(await task(id)).version,'Повторная правка'));
+});
+
+test('selected commands plan and comment on explicit tasks, respecting task access and versions',async()=>{
+ const {applyTaskBatch}=await import('../server/task-batch.js');
+ const calendar=await import('../server/personal-calendar.js');
+ const rows=await Promise.all([0,1].map(async()=>({id:(await workflow.createTask(worker,input(worker.id))).id,version:1})));
+ const day=businessDay(new Date(Date.now()+86400000));
+ const planned=await applyTaskBatch(worker,{tasks:rows,action:{type:'plan',plannedDay:day}});
+ assert.deepEqual(planned.results.map(r=>r.state),['planned','planned']);
+ for(const {id} of rows)assert.equal((await calendar.taskPersonalPlan(worker,await task(id)))?.plannedDay,day);
+ const comments=await applyTaskBatch(worker,{tasks:rows,action:{type:'comment',reason:'Проверить поставку завтра'}});
+ assert.deepEqual(comments.results.map(r=>r.state),['commented','commented']);
+ const stale=await applyTaskBatch(worker,{tasks:[{id:rows[0].id,version:99}],action:{type:'plan',plannedDay:day}});
+ assert.ok(stale.results[0].error);
 });
 
 test('import previews changes, honors task versions and creates each row only once',async()=>{
@@ -1101,7 +1152,10 @@ test('adding oversight after the creator approved keeps their decision and other
  }finally{await db.pool.query('DELETE FROM approval_hierarchy WHERE id=1');}
 });
 
-test('the executor confirms a fixed time in the bot without choosing a second day',async()=>{
+test('the executor confirms a fixed time in the bot without choosing a second day',async t=>{
+ const original=(await db.pool.query('SELECT position FROM users WHERE id=$1',[worker.id])).rows[0].position;
+ await db.pool.query('UPDATE users SET position=$2 WHERE id=$1',[worker.id,'Менеджер по продажам']);
+ t.after(async()=>{await db.pool.query('UPDATE users SET position=$2 WHERE id=$1',[worker.id,original]);});
  const {saveFixedTime}=await import('../server/fixed-task-time.js');
  const bot=await import('../server/bot.js');
  const {id}=await workflow.createTask(director,input(worker.id));

@@ -1,6 +1,6 @@
 import {businessDay} from '../shared/queues.js';
 
-export type VoiceKind='create_task'|'comment'|'submit'|'deadline'|'accept'|'return'|'approve'|'reject'|'clarify'|'clarification'|'answer'
+export type VoiceKind='create_task'|'comment'|'submit'|'deadline'|'edit_personal_plan'|'accept'|'return'|'approve'|'reject'|'clarify'|'clarification'|'answer'
  |'edit_title'|'edit_description'|'edit_price'|'edit_assignee'|'delegate'|'reminder_once'|'reminder'|'reminder_cancel_voice'|'undo';
 export type VoiceIntent={id?:string;lookup?:string;kind:VoiceKind;values:Record<string,string>};
 
@@ -209,6 +209,7 @@ function recurringReminder(tail:string):Record<string,string>|null{
 }
 
 const actions:{kind:VoiceKind;pattern:string}[]=[
+ {kind:'edit_personal_plan',pattern:'(?:запланируй(?:те)?|запланировать|перепланируй(?:те)?|перенеси(?:те)? (?:план|планируемый день работы)|добавь(?:те)? в план)'},
  {kind:'reminder_cancel_voice',pattern:'(?:отмени(?:те)?|отключи(?:те)?|убери(?:те)?) (?:напоминание|напоминания)'},
  {kind:'undo',pattern:'(?:отмени(?:те)?|верни(?:те)?) последнее действие'},
  {kind:'delegate',pattern:'делегируй(?:те)?|делегировать'},
@@ -238,7 +239,7 @@ function spokenTarget(rest:string,kind:VoiceKind){
  const detail=/\s+(?=(?:причина|план|сделано|комментарий|результат|вопрос|поручение)\s*[:—–-])/iu;
  const separator=/[:;!?]|\.(?=\s|$)|,\s| \s*[—–]\s*/u;
  const breaks=[text.search(separator),text.search(detail)];
- if(kind==='deadline'||kind==='reminder_once')breaks.push(text.search(deadline));
+ if(kind==='deadline'||kind==='reminder_once'||kind==='edit_personal_plan')breaks.push(text.search(deadline));
  if(kind==='edit_assignee'||kind==='edit_title'||kind==='edit_description'||kind==='edit_price')breaks.push(text.search(/\s+на\s+/iu));
  const end=quoted?.[0].length??Math.min(...breaks.filter(index=>index>=0),text.length);
  if(!marker&&!client&&!quoted&&!(end<text.length&&/^[:—–]/u.test(text.slice(end).trim())))return null;
@@ -266,6 +267,11 @@ export function parseVoiceIntent(transcript:string,now=new Date(),currentTaskId?
   if(/^и\s+(?:задачу\s+)?[#№]?\d/iu.test(tail)&&action.kind!=='comment')return null;
   let kind=action.kind;
   const values:Record<string,string>={};
+  if(kind==='edit_personal_plan'){
+   const due=spokenDeadline(tail,now);
+   if(due&&!due.rest&&!due.stamp)values.plannedDay=due.day.split('.').reverse().join('-');
+   return {id:chosen,...(named?{lookup:named.lookup}:{}),kind,values};
+  }
   if(kind==='reminder_once'){
    const recurrence=recurringReminder(tail);
    if(recurrence){kind='reminder';Object.assign(values,recurrence);}

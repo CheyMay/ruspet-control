@@ -144,7 +144,7 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
  const monthTasks=new Map([...data?.awaiting??[],...data?.scheduled??[],...data?.deadlines??[],...data?.fixed??[]].map(task=>[task.id,task]));
  const chosen=selected.flatMap(id=>{const task=monthTasks.get(id);return task?.version?[{...task,version:task.version}]:[];});
  const checkbox=(task:CalendarDeadline)=>bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)}
-  disabled={bulkBusy} onChange={event=>setSelected(current=>event.target.checked?[...current,task.id]:current.filter(id=>id!==task.id))}/>;
+  disabled={bulkBusy||selected.length>=30&&!selected.includes(task.id)} onChange={event=>setSelected(current=>event.target.checked?[...current,task.id]:current.filter(id=>id!==task.id))}/>;
  const today=data?.today??businessDay(new Date());
  const first=dateOf(month+'-01'),year=first.getUTCFullYear(),m=first.getUTCMonth();
  const pad=(first.getUTCDay()+6)%7,days=new Date(Date.UTC(year,m+1,0)).getUTCDate();
@@ -216,13 +216,12 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
    {data.awaiting.length>0&&<>
     <div className="calendar-actions"><h3>Новые задачи · {data.awaiting.length}</h3></div>
     <ul>{data.awaiting.map(task=><li key={task.id}>
-     {bulk&&<input type="checkbox" aria-label={'Выбрать '+task.title} checked={selected.includes(task.id)} disabled={bulkBusy}
-      onChange={e=>setSelected(e.target.checked?[...selected,task.id]:selected.filter(id=>id!==task.id))}/>} {taskLink(task)}
+     {checkbox(task)} {taskLink(task)}
      {task.deadline&&<small>Крайний срок {planTime.format(new Date(task.deadline))} МСК</small>}</li>)}</ul>
    </>}
     {bulk&&<form className="calendar-actions" onSubmit={async e=>{
      e.preventDefault();
-     if(selected.length!==1)return;
+     if(!selected.length||selected.length>30||bulkBusy)return;
      setBulkBusy(true);setBulkFeedback([]);
      try {
       const row=selected.length===1?monthTasks.get(selected[0]):undefined;
@@ -239,9 +238,10 @@ export function PersonalCalendar({open,refreshKey,showFact=false,actions,changed
      }catch(error){setBulkFeedback([(error as Error).message]);}
      finally{setBulkBusy(false);}
     }}>
-     {selected.length===1&&<>
+     {selected.length>0&&<>
       <label>Планируемый день работы · МСК<input ref={planDate} type="date" min={today} required value={bulkDay} onChange={e=>setBulkDay(e.target.value)}/></label>
-      <button type="submit" className="button primary" disabled={bulkBusy}>Сохранить день</button>
+      <button type="submit" className="button primary" disabled={bulkBusy}>Сохранить день · {selected.length}</button>
+      {selected.some(id=>data.awaiting.some(t=>t.id===id))&&<small>Вы подтвердите ознакомление с выбранными новыми задачами.</small>}
      </>}
      <button type="button" className="button secondary" disabled={bulkBusy||!selected.length||selected.length>30} onClick={async()=>{
       setBulkBusy(true);setBulkFeedback([]);

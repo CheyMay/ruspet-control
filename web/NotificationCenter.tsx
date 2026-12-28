@@ -135,8 +135,10 @@ export function NotificationSettings({userId}:{userId:string}){
  }
  return <section className="panel automation-settings"><h2>Мои уведомления</h2>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  <p>Новые задачи, запросы на согласование, приёмка и фиксированное время остаются видны в РУСПЭТ.</p>
-  <p className="muted">Доставку в Telegram и push можно настроить отдельно. Уведомления за выходные приходят сводкой в понедельник с 09:00 МСК.</p>
+  <h3>Обязательные в РУСПЭТ</h3>
+  <p>Новые задачи, запросы на согласование, приёмка и фиксированное время всегда видны в системе. Отключить их здесь нельзя.</p>
+  <h3>Доставка по выбору</h3>
+  <p className="muted">Выберите, что дублировать в Telegram и push. Утренний отчёт относится к плану дня, дневная сводка просрочек — к крайним срокам. События выходных собираются в понедельник с 09:00 МСК.</p>
   {preferences&&<table className="notice-choices">
    <thead><tr><th scope="col">Событие</th>{channels.map(c=><th key={c.master} scope="col">{c.label}</th>)}</tr></thead>
    <tbody><tr><th scope="row">Получать уведомления</th>{channels.map(c=><td key={c.master}>

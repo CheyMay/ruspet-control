@@ -10,12 +10,14 @@ import type {Approval,Task,User} from '../shared/types.js';
 import {delegationTargets,newTaskAssignees,taskAssignees} from './workflow.js';
 import {lastUndo} from './undo.js';
 import {isSelfAssignee,spokenDeadline,spokenPrice,spokenTime,type VoiceIntent,type VoiceKind} from './voice-intent.js';
+import {taskPersonalPlan} from './personal-calendar.js';
 import type {Payload} from './bot-ui.js';
 import {config} from './service.js';
 import {defaultDeadlineTime} from '../shared/task-defaults.js';
 
 export type Field={key:string;label:string;min:number;max?:number};
 export const voiceLabels:Record<VoiceKind|'complete',string>={
+ edit_personal_plan:'Запланировать работу',
  create_task:'Поставить задачу',comment:'Добавить комментарий',submit:'Передать результат на приёмку',
  deadline:'Запросить перенос срока',accept:'Принять результат',return:'Вернуть на доработку',
  approve:'Согласовать запрос',reject:'Отклонить запрос',clarify:'Запросить уточнение',clarification:'Ответить на уточнение',answer:'Дать объяснение',complete:'Завершить задачу',
@@ -176,6 +178,12 @@ export async function prepareVoiceAction(actor:User,intent:VoiceIntent,db:Db){
  const approvalAction=['submit','accept','return','approve','reject','clarify'].includes(intent.kind);
  assert(task&&(canSee(actor,task)||approvalAction&&await hasTaskApprovalAccess(db,task,actor)),404,'Задача не найдена или недоступна. Проверьте номер в «Мои задачи».');
  let kind:string=intent.kind;
+ if(kind==='edit_personal_plan'){
+  const plan=await taskPersonalPlan(actor,task,db);
+  assert(plan&&task.status==='active'&&!task.fixed_start,403,'Выберите свою активную задачу без фиксированного времени.');
+  assert(!plan.needsAcceptance,409,'Сначала подтвердите ознакомление в карточке задачи и выберите день.');
+  return {payload:{op:'form',id:task.id,kind,version:plan.epoch,revision:plan.revision} as Payload,title:task.title};
+ }
  const scope=approvalScope(await approvalHierarchy(db));
  const pending=(await db.query<Approval>("SELECT * FROM approvals WHERE task_id=$1 AND state='pending' ORDER BY created_at DESC LIMIT 1",[task.id])).rows[0];
  const reviewer=canAcceptCurrentResult(actor,task,pending);

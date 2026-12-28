@@ -5,13 +5,14 @@ import {VoiceRecorder} from './VoiceRecorder.js';
 
 type Note={id:string;body:string;created_at:string;author:string};
 type NotePage={notes:Note[];more:boolean};
-export async function transcribeVoice(audio:Blob,mode?:'task'){
+export async function transcribeVoice(audio:Blob,mode?:'task'|'command'){
  const res=await fetch('/api/voice/transcript'+(mode?'?mode='+mode:''),{
   method:'POST',credentials:'same-origin',headers:{'Content-Type':audio.type},body:audio,signal:AbortSignal.timeout(45000)
  });
  const result=await res.json().catch(()=>null);
  if(!res.ok||!result)throw new Error(result?.error||'Не удалось распознать запись.');
- return result as {transcript:string;values?:Record<string,string>;assigneeId?:string;deadline?:string;fieldsToCheck?:string[]};
+ return result as {transcript:string;values?:Record<string,string>;assigneeId?:string;deadline?:string;fieldsToCheck?:string[];
+  command?:{type:'plan'|'deadline'|'complete'|'comment';date?:string;reason?:string}};
 }
 
 export function ClientNotes({id,taskId,name}:{id:string;taskId?:string;name?:string}){

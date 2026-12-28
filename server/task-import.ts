@@ -1,15 +1,17 @@
 import {createHash,randomUUID} from 'node:crypto';
 import readXlsxFile from 'read-excel-file/node';
 import {z} from 'zod';
-import {taskSpreadsheetColumns,type TaskSpreadsheetPreview,type TaskSpreadsheetRow} from '../shared/task-spreadsheet.js';
-import {accountUserId} from '../shared/work-user.js';
+import {taskSpreadsheetColumns,taskReferenceHeaders,type SpreadsheetColumns,type TaskSpreadsheetPreview,type TaskSpreadsheetRow} from '../shared/task-spreadsheet.js';
+import {accountUserId,isWorkingUser} from '../shared/work-user.js';
+import {checkPersonalPlanDay,taskPersonalPlan} from './personal-calendar.js';
+import {getCompany} from './okb.js';
 import {titleForAcceptance} from '../shared/approval-policy.js';
 import {taskPrice} from '../shared/pricing.js';
 import {batchRow,pool,transaction} from './db.js';
 import {AppError,assert,canSee} from './domain.js';
 import {resolveTaskNumber} from './task-numbers.js';
-import {customFieldsInput,taskInput,validateDeadlinePolicy,type TaskInput} from './task-input.js';
-import {createTask,editTask,newTaskAssignees} from './workflow.js';
+import {customFieldsInput,taskInput,taskPriceInput,validateDeadlinePolicy,type TaskInput} from './task-input.js';
+import {createTask,editTask,newTaskAssignees,validateTaskAssignment,resolveTaskBranch} from './workflow.js';
 import {taskEditAccess} from './task-edit-permissions.js';
 import {checkWorkbookZip} from './xlsx.js';
 import type {Task,User} from '../shared/types.js';
@@ -18,6 +20,9 @@ const taskSpreadsheetRow=z.object({key:z.uuid(),number:z.string().trim().max(100
  priority:z.string().trim().max(30).optional(),critical:z.string().trim().max(20).optional(),important:z.string().trim().max(20).optional(),
  customerRisk:z.string().trim().max(20).optional(),resultRequired:z.string().trim().max(20).optional(),
  acceptanceRequired:z.string().trim().max(20).optional(),priceRequired:z.string().trim().max(20).optional(),
+ branchId:z.string().trim().max(100).optional(),parentId:z.string().trim().max(100).optional(),companyId:z.string().trim().max(100).optional(),
+ deadlineReason:z.string().trim().max(1000).optional(),workDay:z.string().trim().max(50).optional(),
+ fixedStart:z.string().trim().max(50).optional(),fixedEnd:z.string().trim().max(50).optional(),
  plannedStart:z.string().trim().max(50).optional(),plannedEnd:z.string().trim().max(50).optional(),customFields:z.string().trim().max(10000).optional()});
 const normalized=(value:string)=>value.toLocaleLowerCase('ru').replaceAll('ё','е').trim();
 const headerAliases:Partial<Record<keyof typeof taskSpreadsheetColumns,string[]>>={
@@ -26,6 +31,8 @@ const headerAliases:Partial<Record<keyof typeof taskSpreadsheetColumns,string[]>
  description:['описание задачи','description'],price:['стоимость','цена задачи','price'],
  priority:['priority'],critical:['критичность'],important:['важность'],resultRequired:['обязательный результат'],
  plannedStart:['планируемое начало','start_date_plan'],plannedEnd:['планируемое завершение','end_date_plan'],
+ branchId:['подразделение','филиал или подразделение'],parentId:['id базовой задачи','parent_id'],companyId:['company_id'],
+ workDay:['день работы'],fixedStart:['фиксированное время начала'],fixedEnd:['фиксированное время окончания'],
 };
 
 function parseCsv(body:string){
@@ -49,7 +56,7 @@ function parseCsv(body:string){
  return rows;
 }
 
-export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean){
+export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean,report?:SpreadsheetColumns){
  assert(data.length>0&&data.length<=3*1024*1024,400,'Загрузите файл размером до 3 МБ.');
  let cells:unknown[][];
  if(xlsx){
@@ -57,7 +64,8 @@ export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean){
   try{cells=(await readXlsxFile(data))[0]?.data??[];}
   catch{throw new AppError(400,'Не удалось прочитать первый лист XLSX.');}
  }else cells=parseCsv(data.toString('utf8'));
- const header=cells.shift()?.map(value=>normalized(String(value??'')))??[];
+ const labels=cells.shift()?.map(value=>String(value??'').trim())??[];
+ const header=labels.map(normalized);
  const columns=Object.entries(taskSpreadsheetColumns).map(([field,label])=>{
   const known=[normalized(label),...headerAliases[field as keyof typeof taskSpreadsheetColumns]??[]];
   const positions=header.flatMap((heading,index)=>known.includes(heading)?[index]:[]);
@@ -66,12 +74,18 @@ export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean){
  });
  assert(columns.some(([field,index])=>(field==='title'||field==='number')&&index>=0),400,
   'Добавьте строку заголовков с колонкой «Название» или «Номер».');
+ if(report)labels.forEach((label,index)=>{
+  const field=columns.find(([,position])=>position===index)?.[0] as keyof typeof taskSpreadsheetColumns|undefined;
+  if(field)report.recognized.push(label===taskSpreadsheetColumns[field]?label:label+' → '+taskSpreadsheetColumns[field]);
+  else if(taskReferenceHeaders.some(value=>normalized(value)===header[index]))report.reference.push(label);
+  else if(label||cells.some(row=>row[index]!=null&&String(row[index]).trim()))report.unknown.push(label||'Столбец '+(index+1));
+ });
  const rows=cells.filter(row=>row.some(value=>value!==null&&String(value).trim()));
  assert(rows.length>0&&rows.length<=30,400,'В файле должно быть от 1 до 30 строк с задачами.');
  return rows.map(row=>{
   const values=Object.fromEntries(columns.map(([field,index])=>{
    const value=row[index];
-   return [field,value instanceof Date?value.toISOString().slice(0,16).replace('T',' '):String(value??'').trim()];
+   return [field,value instanceof Date?value.toISOString().slice(0,field==='workDay'?10:16).replace('T',' '):String(value??'').trim()];
   }));
   return taskSpreadsheetRow.parse({key:randomUUID(),...values});
  });
@@ -81,7 +95,7 @@ const rowPreview=z.object({row:taskSpreadsheetRow,version:z.number().int().posit
 export const taskImportInput=z.array(rowPreview).min(1).max(30).refine(rows=>new Set(rows.map(item=>item.row.key)).size===rows.length);
 function readDate(value:string,time='18:00'){
  if(!value)return null;
- const local=value.replace(' ','T');
+ const local=value.replace(/^(\d{2})\.(\d{2})\.(\d{4})/,'$3-$2-$1').replace(' ','T');
  const iso=/^\d{4}-\d{2}-\d{2}$/.test(local)?local+'T'+time+':00+03:00':
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)?local+':00+03:00':
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?$/.test(local)?local+'+03:00':local;
@@ -113,7 +127,37 @@ function readCustomFields(value:string|undefined){
  return result.data;
 }
 
+const money=(value:string)=>Number(value.replaceAll(/[\s\u00a0]/g,'').replace(',','.'));
+type Column=keyof typeof taskSpreadsheetColumns;
+function formatErrors(row:TaskSpreadsheetRow){
+ const errors:Partial<Record<Column,string>>={};
+ for(const field of Object.keys(taskSpreadsheetColumns) as Column[]){
+  const value=row[field];
+  if(!value)continue;
+  try{
+   if(['deadline','plannedStart','plannedEnd','fixedStart','fixedEnd'].includes(field))readDate(value);
+   if(field==='workDay')z.iso.date().parse(value);
+   if(field==='companyId')z.uuid().parse(value);
+   if(field==='price'){
+    assert(/^\d+(?:[,.]\d{1,2})?$/.test(value.replaceAll(/\s/g,'')),400,'Укажите сумму в рублях, например 2500,50.');
+    taskPriceInput.parse(money(value));
+   }
+   if(field==='priority')readPriority(value);
+   if(field==='customFields')readCustomFields(value);
+   if(['critical','important','customerRisk','resultRequired','acceptanceRequired','priceRequired'].includes(field))readFlag(value,taskSpreadsheetColumns[field]);
+  }catch(error){
+   errors[field]=error instanceof AppError?error.message:field==='companyId'?'Укажите ID компании из ОКБ.':
+    field==='price'?'Проверьте сумму.':field==='workDay'?'Укажите дату в формате ГГГГ-ММ-ДД.':'Проверьте дату и время. Например, 25.12.2026 18:00.';
+  }
+ }
+ if(!row.number&&!row.title)errors.title='Укажите название.';
+ if(!row.number&&!row.assignee)errors.assignee='Укажите исполнителя.';
+ if(!!row.fixedStart!==!!row.fixedEnd)errors[row.fixedStart?'fixedEnd':'fixedStart']='Укажите обе границы интервала.';
+ return errors;
+}
 async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<string>){
+ const errors=formatErrors(row);
+ assert(!Object.keys(errors).length,400,Object.values(errors).join(' '));
  const id=row.number?await resolveTaskNumber(row.number):null;
  const task=id?(await pool.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1',[id])).rows[0]:undefined;
  if(id){
@@ -129,7 +173,19 @@ async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<s
  assert(assigneeId,400,'Укажите исполнителя.');
  const deadline=row.deadline?readDate(row.deadline):task?.deadline??null;
  if(task)assert((deadline?Date.parse(deadline):null)===(task.deadline?Date.parse(task.deadline):null),400,'Для изменения крайнего срока отправьте запрос на перенос.');
- if(!task)validateDeadlinePolicy(deadline);
+ if(!task)validateDeadlinePolicy(deadline,row.deadlineReason);
+ const fixedTime=row.fixedStart&&row.fixedEnd?{start:readDate(row.fixedStart)!,end:readDate(row.fixedEnd)!}:undefined;
+ if(task){
+  if(fixedTime)assert(Date.parse(fixedTime.start)===Date.parse(task.fixed_start??'')&&Date.parse(fixedTime.end)===Date.parse(task.fixed_end??''),
+   400,'Фиксированное время действующей задачи меняется через «Ещё».');
+  if(row.workDay)assert((await taskPersonalPlan(actor,task))?.plannedDay===row.workDay,400,'Планируемый день работы измените в календаре.');
+ }else{
+  assert(!row.workDay||!fixedTime,400,'Выберите планируемый день работы или фиксированное время.');
+  if(row.workDay||fixedTime)assert(isWorkingUser(actor,assigneeId),403,'При создании запланировать можно только свою задачу.');
+  if(row.workDay)checkPersonalPlanDay(row.workDay,deadline);
+  if(fixedTime)assert(fixedTime.start<fixedTime.end&&(!deadline||fixedTime.end<=deadline),400,'Проверьте фиксированное время и крайний срок.');
+ }
+ if(row.companyId&&row.companyId!==task?.company_id)await getCompany(actor,row.companyId);
  const flag=(key:'important'|'critical'|'customerRisk'|'resultRequired'|'acceptanceRequired'|'priceRequired')=>readFlag(row[key],taskSpreadsheetColumns[key]);
  const required=flag('resultRequired');
  const acceptance=flag('acceptanceRequired'),priceRequired=flag('priceRequired');
@@ -139,10 +195,15 @@ async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<s
   plannedStart:row.plannedStart?readDate(row.plannedStart,'09:00'):task?.planned_start??null,
   plannedEnd:row.plannedEnd?readDate(row.plannedEnd):task?.planned_end??null,
   important:flag('important')??task?.important??null,customerRisk:flag('customerRisk')??task?.customer_risk??null,
-  critical:flag('critical'),priority:readPriority(row.priority),parentId:task?.parent_id??null,
+  critical:flag('critical'),priority:readPriority(row.priority),parentId:row.parentId?await resolveTaskNumber(row.parentId):task?.parent_id??null,
+  branchId:row.branchId||undefined,companyId:row.companyId||undefined,deadlineReason:row.deadlineReason||undefined,
+  fixedTime:task?undefined:fixedTime,workDay:task?undefined:row.workDay||undefined,
   resultRequirementOverride:required===task?.result_required?undefined:required,
   acceptanceRequired:acceptance===task?.acceptance_required?undefined:acceptance,priceRequired,customFields:readCustomFields(row.customFields),
-  price:row.price?Number(row.price.replaceAll(/[\s\u00a0]/g,'').replace(',','.')):undefined});
+  price:row.price?money(row.price):undefined});
+ if(!task&&priceRequired)assert(input.price!=null,400,'Укажите обязательную цену.');
+ const owner=await validateTaskAssignment(pool,actor,input,task?.id,task?.assignee_id,task?.creator_id);
+ const branch=await resolveTaskBranch(pool,actor,owner,input.branchId,task);
  const assignee=matches[0]?.name??assigneeId;
  const boolText=(value:boolean|null|undefined)=>value==null?'':value?'Да':'Нет';
  const priorityText=(value:'normal'|'high')=>value==='high'?'Высокий':'Обычный';
@@ -151,6 +212,9 @@ async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<s
   titleForAcceptance(input.title,input.acceptanceRequired):input.title;
  const fields=task?[
   {label:'Название',before:task.title,after:title},
+  {label:taskSpreadsheetColumns.branchId,before:task.branch_id,after:branch},
+  {label:taskSpreadsheetColumns.parentId,before:task.parent_id??'',after:input.parentId??''},
+  {label:taskSpreadsheetColumns.companyId,before:task.company_id??'',after:input.companyId??task.company_id??''},
   {label:'Исполнитель',before:people.find(person=>person.id===task.assignee_id)?.name??task.assignee_id,after:assignee},
   {label:'Описание',before:task.description,after:input.description},
   {label:'Цена',before:String(taskPrice(task)??''),after:String(input.price??taskPrice(task)??'')},
@@ -182,7 +246,18 @@ export async function previewTaskImport(actor:User,rows:TaskSpreadsheetRow[]){
   try{
    const {task,assignee,fields}=await prepare(actor,row,people,ids);
    result.push({...base,id:task?.id,version:task?.version,assignee,fields});
-  }catch(error){result.push({...base,error:problem(error)});}
+  }catch(error){
+   const message=problem(error),errors=formatErrors(row);
+   if(!Object.keys(errors).length){
+    const column:Column=/исполнител|сотрудник/i.test(message)?'assignee':/назван/i.test(message)?'title':
+     /родител|подзадач/i.test(message)?'parentId':/цен/i.test(message)?'price':/филиал|подраздел/i.test(message)?'branchId':
+     /ОКБ|компани|клиент/i.test(message)?'companyId':/фиксирован/i.test(message)?'fixedStart':
+     /планируемый день|запланировать/i.test(message)?'workDay':/срок/i.test(message)?'deadline':
+     /окончание/i.test(message)?'plannedEnd':'number';
+    errors[column]=message;
+   }
+   result.push({...base,error:message,errors});
+  }
  }
  return result;
 }

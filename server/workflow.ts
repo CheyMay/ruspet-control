@@ -1,6 +1,7 @@
 import {saveFixedTime} from './fixed-task-time.js';
 import {dealForNewTask,retainedClientDeal} from './client-deals.js';
 import {formattedTaskCode,titleWithTaskCode,taskCode} from '../shared/queues.js';
+import {bitrixLocalCode} from './bitrix-local-code.js';
 import {linkedTaskNumber} from './task-numbers.js';
 import {taskNumber} from '../shared/task-number.js';
 import {linkChecklistAction} from './task-checklist.js';
@@ -63,7 +64,7 @@ export async function validateTaskAssignment(db:Db,u:User,input:TaskInput,id?:st
  const chain=(await db.query('WITH RECURSIVE tree AS (SELECT id,parent_id,ARRAY[id] path FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,tree.path||t.id FROM tasks t JOIN tree ON t.id=tree.parent_id WHERE NOT(t.id=ANY(tree.path))) SELECT id FROM tree',[input.parentId])).rows;assert(!chain.some(t=>t.id===id),400,'Возникнет цикл родительских задач.');}
  return owner!;
 }
-async function resolveTaskBranch(db:Db,actor:User,owner:User,branchId?:string,source?:Task|null){
+export async function resolveTaskBranch(db:Db,actor:User,owner:User,branchId?:string,source?:Task|null){
  const fallback=source?.assignee_id===owner.id?source.branch_id:owner.branch_id;
  if(branchId===undefined||branchId===fallback)return fallback;
  assert(globalAccess(actor),403,'Филиал задачи указывает руководство.');
@@ -387,7 +388,7 @@ async function editTaskCore(u:User,id:string,input:TaskInput,version:number,reas
  const dealId=companyId===(before.company_id??null)?before.client_deal_id??null:
   await retainedClientDeal(db,before.client_deal_id,companyId);
  const branch=await resolveTaskBranch(db,u,owner,input.branchId,before);
- const after=(await db.query('UPDATE tasks SET title=$2,description=$3,assignee_id=$4,branch_id=$5,planned_start=$6,planned_end=$7,important=$8,customer_risk=$9,parent_id=$10,code=$11,price=COALESCE($12,price),custom_fields=COALESCE($13,custom_fields),company_id=$14,result_required=COALESCE($15,result_required),priority=COALESCE($16,priority),critical=COALESCE($17,critical),client_deal_id=$18,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.title,input.description,owner.id,branch,input.plannedStart,input.plannedEnd,input.important,input.customerRisk,input.parentId,input.title.split(/\s/)[0],input.price??null,input.customFields===undefined?null:JSON.stringify(input.customFields),companyId,resultRequiredByCode(input.title)??input.resultRequired??null,input.priority??null,input.critical??null,dealId])).rows[0];
+ const after=(await db.query('UPDATE tasks SET title=$2,description=$3,assignee_id=$4,branch_id=$5,planned_start=$6,planned_end=$7,important=$8,customer_risk=$9,parent_id=$10,code=$11,price=COALESCE($12,price),custom_fields=COALESCE($13,custom_fields),company_id=$14,result_required=COALESCE($15,result_required),priority=COALESCE($16,priority),critical=COALESCE($17,critical),client_deal_id=$18,version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,input.title,input.description,owner.id,branch,input.plannedStart,input.plannedEnd,input.important,input.customerRisk,input.parentId,before.source_fields?.ID||before.bitrix_id?bitrixLocalCode(input.title,before.creator_id===owner.id,input.acceptanceRequired??before.bitrix_task_control,{},before.code):input.title.split(/\s/)[0],input.price??null,input.customFields===undefined?null:JSON.stringify(input.customFields),companyId,resultRequiredByCode(input.title)??input.resultRequired??null,input.priority??null,input.critical??null,dealId])).rows[0];
  if(input.acceptanceRequired!==undefined){
   await db.query('UPDATE tasks SET acceptance_required=$2 WHERE id=$1',[id,input.acceptanceRequired]);
   after.acceptance_required=input.acceptanceRequired;
