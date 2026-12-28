@@ -1,5 +1,5 @@
 export type IncomingChannel={
- state:'off'|'invalid'|'unavailable'|'waiting'|'received';
+ state:'off'|'setup'|'invalid'|'unavailable'|'waiting'|'received';
  lastAt?:string|null;
  received?:number;
  attention?:number;

@@ -13,7 +13,11 @@ async function incoming(kind:'tasks'|'dialogues'):Promise<IncomingChannel>{
  let id:string;
  try{
   const json=JSON.parse(await readFile(file,'utf8'));
-  id=(kind==='tasks'?partnerConfig:dialogueSourceConfig).parse(json).id;
+  if(kind==='tasks'){
+   const config=partnerConfig.parse(json);
+   if(config.setup)return {state:'setup'};
+   id=config.id;
+  }else id=dialogueSourceConfig.parse(json).id;
  }catch{return {state:'invalid'};}
  try{
   if(kind==='dialogues'&&!okbConfigured())return {state:'unavailable'};

@@ -17,8 +17,10 @@ import {hasTaskApprovalAccess} from './approval-access.js';
 export const externalKey=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,149}$/);
 export const partnerConfig=z.strictObject({
  id:externalKey, token:z.string().regex(/^[!-~]{32,256}$/),
+ setup:z.literal(true).optional(),
  users:z.record(externalKey,z.string().trim().min(1).max(100))
-}).refine(({users})=>Object.keys(users).length>0&&new Set(Object.values(users)).size===Object.keys(users).length);
+}).refine(({users,setup})=>setup?Object.keys(users).length===0:
+ Object.keys(users).length>0&&new Set(Object.values(users)).size===Object.keys(users).length);
 export type Partner=Pick<z.output<typeof partnerConfig>,'id'|'users'>;
 
 const version=z.number().int().positive();

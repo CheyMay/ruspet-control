@@ -128,6 +128,34 @@ test('signed handoff, direct callback, state, revocation and logout use mapped e
   await writeFile(config,original);await unlink(path);
  }
 });
+test('setup authenticates HTTP and WS but never accepts actions or enables login',async()=>{
+ const file=process.env.TASK_PARTNER_CONFIG_FILE!,original=await readFile(file);
+ const old=process.env.TASK_PARTNER_SSO_CONFIG_FILE,origin=process.env.PUBLIC_ORIGIN;
+ const path=join(folder,'setup-sso.json');
+ await writeFile(path,JSON.stringify({token,publicKey:'public',privateKey:'private'}));
+ try{
+  process.env.TASK_PARTNER_SSO_CONFIG_FILE=path;process.env.PUBLIC_ORIGIN='https://workspace.example';
+  await writeFile(file,JSON.stringify({id:'partner',users:{},setup:true,token}));
+  assert.equal((await fetch(base+'/changes')).status,401);
+  assert.deepEqual(await call('/changes'),{changes:[]});
+  const root=new URL(base).origin;
+  assert.deepEqual(await (await fetch(root+'/api/auth/partner')).json(),{enabled:false});
+  assert.equal((await fetch(root+'/sso/start',{redirect:'manual'})).status,503);
+  const event=create('pending-setup');
+  await post(event,503);
+  const {socket,next}=connect();
+  try{
+   await once(socket,'open');socket.send(JSON.stringify(event));
+   const error=await next('error');
+   assert.equal(error.status,503);assert.equal(error.eventId,event.eventId);
+  }finally{socket.close();}
+  assert.equal((await db.pool.query("SELECT 1 FROM partner_tasks WHERE external_id='pending-setup'")).rowCount,0);
+ }finally{
+  if(old)process.env.TASK_PARTNER_SSO_CONFIG_FILE=old;else delete process.env.TASK_PARTNER_SSO_CONFIG_FILE;
+  if(origin)process.env.PUBLIC_ORIGIN=origin;else delete process.env.PUBLIC_ORIGIN;
+  await writeFile(file,original);await unlink(path);
+ }
+});
 function connect(){
  const socket=new WebSocket(base.replace('http:','ws:')+'/ws',{headers:{authorization}});
  const received:any[]=[];

@@ -7,6 +7,7 @@ const gold='#ffc655',yellow='#fff094',brown='#874839',blue='#4c6a9c',steel='#9db
 type Portrait={skin:PetSkin;motion?:PetMotion;fill?:number;winter?:boolean};
 function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=false}:Portrait,phase:number,seconds=0){
  const {costume:suit,body:teal,shade:deep,shine:glass}=skin;
+ const sprout=skin.id==='sprout';
  const nuka=skin.id==='nuka',cherry='#e63237',cherryShade='#8b172b',ice='#89faff';
  const box=(x:number,y:number,w:number,h:number,color:string)=>{
   ctx.fillStyle=color;
@@ -84,6 +85,41 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  ctx.save();
  const lean=motion==='look'||motion==='wave'||motion==='wink'?Math.round(pulse*3):0;
  ctx.translate(wobble+lean,bob);
+ if(sprout){
+  // The ribbed cap is the planter. The trunk bends independently of its base.
+  ctx.save();ctx.translate(-wobble-lean,-bob);
+  panel(-14,-16,28,17,'#20767b');
+  box(-11,-13,19,11,'#3ab5a5');
+  for(let i=-9;i<11;i+=4)box(i,-10,2,7,i>6?'#185664':'#218b8a');
+  panel(-17,-18,34,8,'#54dfbc');box(-13,-16,19,2,'#acffdb');
+  box(-4,-9,8,6,cream);box(-2,-8,4,4,'#308779');
+  ctx.restore();
+  for(const side of [-1,1]){
+   const wave=motion==='wave'&&side===1;
+   const lift=wave?-33+Math.round(Math.sin(phase*Math.PI*6)*4):handsUp?-34:-21;
+   for(const [w,color] of [[7,ink],[3,deep]] as const){
+    for(let i=0;i<=14;i++){
+     const x=side*(5+i),y=-21+(lift+21)*i/14+Math.sin(i*.22)*3;
+     box(x-(w-1)/2,y-(w-1)/2,w,w,color);
+    }
+   }
+   panel(side*20-4,lift-4,9,9,teal);
+   box(side*20-2,lift-2,3,2,glass);
+   box(side*20-1,lift-6,3,4,deep);
+   box(side*20+side*2-1,lift-8,4,3,'#9bda49');
+  }
+  panel(-8,-34,16,19-bob,deep);box(-5,-28,8,11-bob,teal);
+  box(-4,-23,2,5-bob,glass);box(1,-26,2,6,deep);
+  ctx.translate(0,-14);
+  panel(-17,-36,34,22,deep);
+  for(const [x,y,w] of [[-16,-39,8],[-10,-36,9],[-4,-43,10],[4,-38,8],[9,-41,7]]){
+   box(x,y,w,-29-y,ink);box(x+1,y+2,w-2,-30-y,teal);
+   box(x+1,y+2,w-2,2,glass);box(x+2,y+5,1,3,deep);
+  }
+  box(-15,-32,29,14,teal);box(-12,-19,23,3,teal);
+  box(-14,-30,2,6,glass);box(11,-28,2,5,deep);box(6,-35,1,5,deep);
+  box(-13,-23,4,2,coral);box(9,-23,4,2,coral);
+ }else{
  if(suit==='space'){
   for(const side of [-1,1]){
    panel(side*17-4,-28,9,24,steel);
@@ -159,6 +195,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  panel(-17,-33,34,18,heat?'#ffe7bc':cream);
  box(-14,-31,28,1,white);box(-14,-18,28,1,peach);
  box(-13,-23,4,2,'#ef917b');box(9,-23,4,2,'#ef917b');
+ }
  const blink=motion==='sleep'||(moving?phase>.37&&phase<.46:seconds%3.8>3.6);
  const glance=seconds%8;
  for(const side of [-1,1]){
@@ -190,7 +227,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   for(let i=0;i<6;i++){
    const f=(seconds*.85+i*.37)%1;
    const x=(i%2?1:-1)*(10+f*7);
-   const y=-43-f*(blast?32:17);
+   const y=-43-f*(blast?(sprout?21:32):17);
    box(x,y,4,3,white);box(x-1,y+2,5,2,'#bcdde1');
   }
  }
@@ -204,7 +241,16 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
    box(x-1,y-1,3,3,teal);box(x-1,y-1,2,1,white);
   }
  }
- cap(Math.round(fly*6),Math.round(-46-fly*22));
+ if(sprout){
+  const sway=Math.round(2*Math.sin(t*5)),y=-43-Math.round(10*fly);
+  box(sway-1,y-6,4,8,'#337b49');
+  for(const side of [-1,1]){
+   const x=sway+(side<0?-11:2),top=y-(side<0?10:13);
+   panel(x,top,11,8,'#61b449');box(x+2,top+2,6,2,'#c0f464');
+   box(sway+side*3-1,top+6,3,4,'#378852');
+  }
+  if(joy||motion==='wave'){dot(sway+1,y-8,white);box(sway,y-9,3,3,gold);}
+ }else cap(Math.round(fly*6),Math.round(-46-fly*22));
  if(nuka&&moving&&!blast&&motion!=='sleep'){
   const angle=phase*Math.PI*2;
   const x=22*Math.cos(angle),y=-51+8*Math.sin(angle);

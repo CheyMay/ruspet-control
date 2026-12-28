@@ -26,6 +26,12 @@ async function authenticate(header:string|undefined):Promise<Partner>{
  return {id:config.id,users:config.users};
 }
 
+// During setup only the authenticated transport handshake is available. The peer
+// retries 503 with the same eventId, but permanently discards 4xx responses.
+function requireDirectory(source:Partner){
+ assert(Object.keys(source.users).length>0,503,'Сотрудники ещё не сопоставлены. Повторите отправку позже.');
+}
+
 function failure(error:unknown){
  if(error instanceof AppError)return {status:error.status,error:error.message};
  if(error instanceof z.ZodError)return {status:400,error:'Проверьте поля события.',fields:error.issues.map(i=>i.path.join('.'))};
@@ -42,6 +48,10 @@ export function partnerTaskRouter(){
  router.use(async(req,res,next)=>{
   res.setHeader('Cache-Control','no-store');
   res.locals.partner=await authenticate(req.get('authorization'));
+  if(!Object.keys(res.locals.partner.users).length){
+   if(req.method==='GET'&&req.path==='/changes'){res.json({changes:[]});return;}
+   requireDirectory(res.locals.partner);
+  }
   next();
  });
  router.post('/events',express.json({limit:maxPayload,inflate:false}),async(req,res)=>{
@@ -112,7 +122,9 @@ function serveConnection(ws:WebSocket,id:string,header:string|undefined){
   try{
    const now=Date.now();
    for(const [key,at] of sent)if(now-at>=30_000)sent.delete(key);
-   const changes=await partnerChanges(await currentSource(),[...sent.keys()]);
+   const source=await currentSource();
+   if(!Object.keys(source.users).length)return;
+   const changes=await partnerChanges(source,[...sent.keys()]);
    for(const change of changes){
     send(change);
     sent.set(change.changeId,now);
@@ -127,6 +139,7 @@ function serveConnection(ws:WebSocket,id:string,header:string|undefined){
   try{
    const source=await currentSource();
    payload=JSON.parse(data);
+   requireDirectory(source);
    const receipt=ack.safeParse(payload);
    if(receipt.success)send(await acknowledgePartnerChange(source,receipt.data.changeId));
    else send(await receivePartnerEvent(source,payload));

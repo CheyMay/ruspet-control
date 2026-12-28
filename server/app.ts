@@ -162,7 +162,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.use('/api/auth/qr',telegramLoginRouter());
  if(!managerPreview)app.use('/sso',partnerLogin());
  app.get('/api/auth/partner',async(_req,res)=>{
-  const enabled=!managerPreview&&ssoConfigured()&&!!await ssoSettings().catch(()=>null);
+  const enabled=!managerPreview&&ssoConfigured()&&await ssoSettings().then(s=>!s.source.setup).catch(()=>false);
   res.json({enabled});
  });
  app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access ORDER BY u.id')).rows);});

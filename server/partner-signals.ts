@@ -5,7 +5,7 @@ import {partnerRequest,ssoConfigured,ssoSettings} from './partner-sso.js';
 // Only the partner can acknowledge the exact revision after reading /state.
 export async function deliverPartnerSignal(){
  const settings=await ssoSettings(),from=settings.auth.notifyFrom;
- if(!from)return false;
+ if(!from||settings.source.setup)return false;
  const {rows:[change]}=await pool.query(`WITH ready AS (
   SELECT task_id,change_id FROM partner_tasks
   WHERE source=$1 AND change_id IS NOT NULL AND changed_at>=$2

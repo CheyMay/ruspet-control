@@ -6,6 +6,7 @@ import type {OwnerControls} from '../shared/owner-controls.js';
 import type {IncomingStatus} from '../shared/incoming-status.js';
 
 const receiptState={off:'Источник не подключён',invalid:'Проверьте файл настроек источника',
+ setup:'Ожидаем сверку сотрудников. Вход и приём задач пока выключены.',
  unavailable:'База данных недоступна',waiting:'Настройки загружены, событий пока нет',received:'Есть принятые события'};
 
 const controls=[

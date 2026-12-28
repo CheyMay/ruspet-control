@@ -35,6 +35,8 @@ export async function partnerRequest({auth}:Settings,path:'/sso/token'|'/sso/han
   const result=await fetch(endpoint+path,{method:body?'POST':'GET',headers:{
    ApiKey:signature,'X-Timestamp':stamp,'x-device-id':auth.deviceId,Authorization:'Bearer '+auth.token,'Content-Type':'application/json'
   },body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(6000)});
+  if(path==='/users'&&(result.status===401||result.status===403))
+   throw new AppError(502,'Система согласований отклонила доступ к сотрудникам (HTTP '+result.status+'). Проверьте ключи интеграции.');
   if(!result.ok)throw new AppError(result.status===401||result.status===403||result.status===400?401:503,'Система согласований не приняла запрос.');
   if(path==='/auth/logout'||path==='/tasks/changed'){await result.body?.cancel();return;}
   return await result.json();
