@@ -1,6 +1,6 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {readFile,stat} from 'node:fs/promises';
-import {pool,transaction,type Db} from './db.js';
+import {pool,releaseSessionLock,transaction,type Db} from './db.js';
 import {assert} from './domain.js';
 import {bitrixId} from './bitrix-sync.js';
 import {resultsResource} from './bitrix-results.js';
@@ -148,5 +148,5 @@ export async function pullOfflineEvents(request:BitrixRequest){
   const cleared=await request('event.offline.clear',{process_id:batch.process_id,message_id:batch.message_ids});
   assert(cleared===true,502,'Битрикс24 не подтвердил очистку пакета. Локальная копия сохранена.');
   await pool.query("UPDATE bitrix_offline_batches SET state='acked' WHERE process_id=$1",[batch.process_id]);return {saved:batch.message_ids.length};
- }finally{if(acquired)await lock.query('SELECT pg_advisory_unlock(431042)');lock.release();}
+ }finally{await releaseSessionLock(lock,431042,acquired);}
 }

@@ -6,7 +6,7 @@ import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updat
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {pool,transaction,type Db} from './db.js';
+import {pool,releaseSessionLock,transaction,type Db} from './db.js';
 import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
 import {fetchResultRequired,fieldValue,fullSelection,readResultRequired,readTaskControl} from './bitrix-fields.js';
 import {bitrixLocalCode} from './bitrix-local-code.js';
@@ -555,7 +555,7 @@ export async function tickLiveSync(request:BitrixRequest,options:{taskIds?:strin
    }
   }
   return {sent,paused:false};
- }finally{if(acquired)await lock.query('SELECT pg_advisory_unlock(431025)');lock.release();}
+ }finally{await releaseSessionLock(lock,431025,acquired);}
 }
 
 export async function retryBitrixOperation(id:string){

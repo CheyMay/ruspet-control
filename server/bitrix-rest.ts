@@ -15,9 +15,10 @@ export class BitrixError extends Error {
   public retryAt:string|null=null,public http?:{status:number;layer:'bitrix'|'balancer'}){super(message);}
 }
 
+export const bitrixTaskNotVisible='Битрикс24 не показывает эту задачу вебхуку. Проверьте доступ и наличие задачи в портале.';
 export function requireBitrixTask<T extends Record<string,unknown>>(result:{task?:T}|[]){
  if(Array.isArray(result)&&result.length===0){
-  throw new BitrixError('Битрикс24 не показывает эту задачу вебхуку. Проверьте доступ и наличие задачи в портале.','rejected','TASK_NOT_VISIBLE');
+  throw new BitrixError(bitrixTaskNotVisible,'rejected','TASK_NOT_VISIBLE');
  }
  return Array.isArray(result)?undefined:result?.task;
 }

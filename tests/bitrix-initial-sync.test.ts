@@ -1,11 +1,11 @@
-import {before,after,beforeEach,mock,test} from 'node:test';
+import {before,after,beforeEach,afterEach,mock,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {readFile,writeFile,mkdtemp,rm,stat} from 'node:fs/promises';
 import fsPromises from 'node:fs/promises';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,sep} from 'node:path';
 import pg from 'pg';
 import type {Server} from 'node:http';
 import type {User} from '../shared/types.js';
@@ -66,16 +66,10 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
  const send=async(auth:Record<string,string>,taskId=id,ts='1793872800')=>api(admin,'/bitrix/events',{
   event:'ONTASKUPDATE',data:{FIELDS_AFTER:{ID:taskId}},ts,auth});
  const auth={domain:portal,member_id:member,application_token:'fixture-event-token-only'};
- const nativeStat=fsPromises.stat;
- const tokenStat=process.platform==='win32'?mock.method(fsPromises,'stat',async(path:string)=>{
-  const result=await nativeStat(path);
-  if(path===process.env.BITRIX_EVENT_TOKEN_FILE)result.mode=0o100600;
-  return result;
- }):null;
- if(tokenStat)syncBuiltinESMExports();
  const methods:BitrixMethod[]=[];
  let reassigned=false;
  let responsibleId='202';
+ let visible=true,listStatus='5';
  let revisedDeadline:string|null=null;
  const inboundRequest:BitrixRequest=Object.assign(async<T>(method:BitrixMethod,params:any):Promise<T>=>{
   methods.push(method);
@@ -83,7 +77,7 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
   if(method==='im.dialog.messages.get')return {messages:[{id:1234,date:baseline.created_at,text:'Обсуждение переназначенной задачи'}],users:[]} as T;
   if(method==='tasks.task.list'){
    if(params.filter.ID?.includes('9007'))return {tasks:[{...task('9007'),status:'2',createdDate:baseline.created_at}]} as T;
-   if(params.filter.ID)return {tasks:[{id,changedDate:baseline.created_at,deadline:revisedDeadline,responsibleId,createdBy:'201'}]} as T;
+   if(params.filter.ID)return {tasks:visible?[{id,changedDate:baseline.created_at,deadline:revisedDeadline,responsibleId,createdBy:'201',status:listStatus}]:[]} as T;
    if(params.filter['>=CHANGED_DATE']){
     assert.equal(params.filter['>=CHANGED_DATE'],'2026-11-02T00:00:00Z');
     return {tasks:[{id:'9006',responsibleId:'202',createdDate:baseline.created_at,changedDate:'2026-11-03T10:00:00Z'}]} as T;
@@ -151,11 +145,17 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
   assert.equal((await api(employee,statusPath)).status,403);
   responsibleId='999999';
   assert.equal((await api(admin,statusPath,{})).status,202);
-  assert.deepEqual((await api(admin,statusPath)).body,{state:'pending',error:null});
+  const {checkedAt:pendingAt,...pendingStatus}=(await api(admin,statusPath)).body;
+  assert(Number.isFinite(Date.parse(pendingAt)));
+  assert.deepEqual(pendingStatus,{state:'pending',error:null});
   await inbound.tickInboundTasks(inboundRequest,id);
   const blocked=(await api(admin,statusPath)).body;
   assert.equal(blocked.state,'blocked');
   assert.match(blocked.error,/#999999/);
+  const queueInfo=async()=>(await db.pool.query("SELECT generation,state,updated_at FROM bitrix_refresh_queue WHERE portal=$1 AND resource='task_inbound' AND external_id=$2",[portal,id])).rows[0];
+  const beforeRecheck=await queueInfo();
+  assert.deepEqual(await inbound.reconcileInboundTasks(inboundRequest),{tracked:1,queued:0});
+  assert.deepEqual(await queueInfo(),beforeRecheck);
   await db.pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id,state,error)
    VALUES($1,'task_inbound_comments',$2,'failed','Тестовая ошибка комментариев')`,[portal,id]);
   const failureReport=(await api(admin,'/pilot/monitoring/exchange?queue=inboundErrors')).body.failures;
@@ -164,9 +164,36 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
   assert(failureReport.reasons.some((reason:{error:string})=>reason.error===blocked.error));
   await db.pool.query("DELETE FROM bitrix_refresh_queue WHERE portal=$1 AND resource='task_inbound_comments' AND external_id=$2",[portal,id]);
   responsibleId='202';
+  // Even if the task matches its old snapshot again, the blocker is gone.
+  assert.deepEqual(await inbound.reconcileInboundTasks(inboundRequest),{tracked:1,queued:1});
   assert.equal((await api(admin,statusPath,{})).status,202);
   await inbound.tickInboundTasks(inboundRequest,id);
-  assert.deepEqual((await api(admin,statusPath)).body,{state:'done',error:null});
+  const {checkedAt:doneAt,...doneStatus}=(await api(admin,statusPath)).body;
+  assert(Number.isFinite(Date.parse(doneAt)));
+  assert.deepEqual(doneStatus,{state:'done',error:null});
+  const {bitrixTaskNotVisible}=await import('../server/bitrix-rest.js');
+  const block=async(reason:string)=>db.pool.query(`UPDATE bitrix_refresh_queue SET state='blocked',error=$3,
+   generation=generation+1,updated_at=now() WHERE portal=$1 AND resource='task_inbound' AND external_id=$2`,[portal,id,reason]);
+  await block(bitrixTaskNotVisible);
+  visible=false;
+  assert.equal((await inbound.reconcileInboundTasks(inboundRequest)).queued,0);
+  visible=true;
+  assert.equal((await inbound.reconcileInboundTasks(inboundRequest)).queued,1);
+  await inbound.tickInboundTasks(inboundRequest,id);
+  await block('Статус задачи Битрикс24 требует отдельного сопоставления.');
+  listStatus='7';
+  assert.equal((await inbound.reconcileInboundTasks(inboundRequest)).queued,0);
+  await db.pool.query("UPDATE bitrix_refresh_queue SET updated_at=now()-interval '25 hours' WHERE portal=$1 AND external_id=$2",[portal,id]);
+  assert.equal((await inbound.reconcileInboundTasks(inboundRequest)).queued,1);
+  await block('Статус задачи Битрикс24 требует отдельного сопоставления.');
+  listStatus='5';
+  assert.equal((await inbound.reconcileInboundTasks(inboundRequest)).queued,1);
+  await inbound.tickInboundTasks(inboundRequest,id);
+  const stopped=new AbortController();
+  stopped.abort();
+  const callsBeforeStop=methods.length;
+  await assert.rejects(inbound.reconcileInboundTasks(inboundRequest,undefined,stopped.signal),{name:'AbortError'});
+  assert.equal(methods.length,callsBeforeStop);
   process.env.BITRIX_INBOUND_NEW_TASKS='true';
   assert.deepEqual(await inbound.discoverInboundTasks(inboundRequest,'2026-11-01T00:00:00Z'),{owners:2,queued:1});
   assert.equal((await inbound.tickInboundTasks(inboundRequest))?.id,'9002');
@@ -222,7 +249,6 @@ test('outgoing webhook refreshes exported tasks one way and preserves concurrent
    [{generation:'2',state:'pending'}]);
   assert.equal((await api(employee,'/tasks/'+id)).body.bitrixCommentCount,1);
  }finally{
-  if(tokenStat){tokenStat.mock.restore();syncBuiltinESMExports();}
   delete process.env.BITRIX_INBOUND_TASKS;
   delete process.env.BITRIX_INBOUND_AUTHORITATIVE;
   delete process.env.BITRIX_INBOUND_NEW_TASKS;
@@ -246,6 +272,21 @@ before(async()=>{
  server=(await import('../server/app.js')).createApp().listen(0,'127.0.0.1');await new Promise<void>(r=>server.once('listening',r));base='http://127.0.0.1:'+(server.address() as {port:number}).port;
  for(const actor of [admin,employee]){const response=await fetch(base+'/api/demo/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:actor.id})});cookies.set(actor.id,response.headers.get('set-cookie')!.split(';')[0]);}
 });
+// Windows does not expose POSIX permission bits. Only emulate them inside this suite's temporary directory.
+if(process.platform==='win32'){
+ const nativeStat=fsPromises.stat;
+ let restore:()=>void;
+ beforeEach(()=>{
+  const fixtureStat=mock.method(fsPromises,'stat',async(path:string)=>{
+   const result=await nativeStat(path);
+   if(typeof path==='string'&&path.startsWith(directory+sep))result.mode&=~0o077;
+   return result;
+  });
+  restore=()=>fixtureStat.mock.restore();
+  syncBuiltinESMExports();
+ });
+ afterEach(()=>{restore();syncBuiltinESMExports();});
+}
 beforeEach(async()=>{
  await db.pool.query('TRUNCATE bitrix_archive_runs CASCADE');await db.pool.query('TRUNCATE bitrix_event_inbox,bitrix_refresh_queue,bitrix_offline_batches,bitrix_method_budget,bitrix_archive_blobs');await db.pool.query("UPDATE bitrix_event_capture SET enabled=false,verified_at=NULL,started_at=NULL,project_companies=false WHERE id=1");await db.pool.query("UPDATE bitrix_rest_gate SET portal=$1,next_at='epoch' WHERE id=1",[portal]);calls.length=0;failMethod=null;inject=null;missingTask=false;forbiddenTask=false;companyMissing=false;
 });
@@ -790,6 +831,10 @@ test('owner can queue Bitrix employee refresh and resolve a duplicate name while
   const job=await tickBitrixStaffSync(request);
   assert.equal(job?.error,null);
   assert.equal(job?.summary?.departmentsRead,false);
+  const {missingBitrixStaff}=await import('../server/bitrix-people.js');
+  await db.pool.query(`INSERT INTO bitrix_refresh_queue(portal,resource,external_id,state,error)
+   VALUES($1,'task_inbound','7022','blocked',$2),($1,'task_inbound_new','7022','blocked',$2),
+   ($1,'task_inbound','7023','blocked','Ошибка доступа')`,[portal,missingBitrixStaff('7004')]);
   const refreshed=await bitrixStaffSettings(owner);
   assert.equal(refreshed.requestedAt,null);
   assert(refreshed.lastSuccessAt);
@@ -799,6 +844,7 @@ test('owner can queue Bitrix employee refresh and resolve a duplicate name while
   assert.equal((await db.pool.query("SELECT in_staff_roster FROM bitrix_work_profiles WHERE external_id=7002")).rows[0].in_staff_roster,false);
   assert.equal((await db.pool.query("SELECT 1 FROM ruspet_active_staff WHERE id='staff-directory-fixture'")).rowCount,1);
   assert.deepEqual(refreshed.review.map(person=>person.id),['7004']);
+  assert.equal(refreshed.review[0].blockedTasks,1);
   await assert.rejects(linkBitrixStaffProfile(owner,'7004','staff-linked-fixture'),/без привязки/);
   assert.equal((await linkBitrixStaffProfile(owner,'7004','staff-homonym-fixture')).review.length,0);
   assert.equal((await tickBitrixStaffSync(request))?.summary?.existing,2);

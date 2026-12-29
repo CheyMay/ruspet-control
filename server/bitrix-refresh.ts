@@ -1,4 +1,4 @@
-import {pool,transaction} from './db.js';
+import {pool,releaseSessionLock,transaction} from './db.js';
 import {assert,AppError} from './domain.js';
 import {BitrixError,type BitrixRequest} from './bitrix-rest.js';
 import {canonicalResource,runArchiveJob} from './bitrix-archive.js';
@@ -79,5 +79,5 @@ export async function tickEventRefresh(request:BitrixRequest,maxRequests=1,actor
    AND NOT EXISTS(SELECT 1 FROM bitrix_archive_jobs WHERE run_id=$1 AND state<>'done')
    AND NOT EXISTS(SELECT 1 FROM bitrix_refresh_queue WHERE portal=$2 AND (generation>done_generation OR state<>'done'))`,[run.id,run.portal]);
   return {processed};
- }finally{if(acquired)await lock.query('SELECT pg_advisory_unlock(431043)');lock.release();}
+ }finally{await releaseSessionLock(lock,431043,acquired);}
 }

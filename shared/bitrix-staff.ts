@@ -10,7 +10,7 @@ export type BitrixStaffSyncSummary={
  existing:number;created:number;linkedExisting:number;updated:number;needsReview:number;
  skipped:number;requeued:number;excluded:number;departmentsRead:boolean;
 };
-export type BitrixStaffReviewItem={id:string;name:string;reason:string};
+export type BitrixStaffReviewItem={id:string;name:string;reason:string;blockedTasks?:number};
 export type BitrixStaffSyncSettings={
  enabled:boolean;intervalMinutes:number;excludedIds:string[];profileCount:number;
  requestedAt:string|null;lastFinishedAt:string|null;lastSuccessAt:string|null;lastError:string|null;summary:BitrixStaffSyncSummary|null;

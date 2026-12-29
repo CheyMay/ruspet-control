@@ -143,7 +143,8 @@ function BitrixRosterSettings({owner,people,onSynced}:{owner:boolean;people:Acce
    {!!value.review.length&&<details className="report-more"><summary>Проверить совпадения · {value.review.length}</summary>
     <ul className="bitrix-staff-review">
      {value.review.map(item=><li key={item.id}>
-      <div><strong>{item.name} · #{item.id}</strong><small>{item.reason}</small></div>
+      <div><strong>{item.name} · #{item.id}</strong><small>{item.reason}</small>
+       {!!item.blockedTasks&&<small>Задач в ожидании привязки · {item.blockedTasks}</small>}</div>
       {owner&&<button type="button" className="text-button" disabled={saving} onClick={()=>{setPending(item);setMatched('');}}>Сопоставить</button>}
      </li>)}
     </ul>

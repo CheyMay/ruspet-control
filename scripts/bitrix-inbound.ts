@@ -15,7 +15,8 @@ import {syncBitrixStaff} from '../server/bitrix-staff.js';
 import {configureBitrixStaffExclusions} from '../server/bitrix-people.js';
 
 let stopped=false;
-for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;});
+const shutdown=new AbortController();
+for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{stopped=true;shutdown.abort();});
 try{
  const {positionals,values}=parseArgs({allowPositionals:true,options:{id:{type:'string'},ids:{type:'string'},since:{type:'string'},comments:{type:'boolean'},owner:{type:'string'},changed:{type:'boolean'},apply:{type:'boolean'}}});
  const [command]=positionals;
@@ -79,32 +80,46 @@ try{
    console.log(JSON.stringify(await backfillInboundTasks(request,values.ids.split(','))));
   }else if(command==='watch'){
    let nextSnapshot=Date.now()+10*60*1000;
+   let failures=0;
    while(!stopped){
     try{
      const staff=await tickBitrixStaffSync(request);
      if(staff?.error)console.error(staff.error);
      else if(staff?.summary)console.log(JSON.stringify({staffSync:staff.summary}));
     }catch{console.error('Не удалось проверить очередь сотрудников Битрикс24.');}
+    if(stopped)break;
     if(Date.now()>=nextSnapshot){
      try{
       console.log(JSON.stringify({reconciliation:await reconcileInboundTasks(request,async()=>{
        if(stopped)return;
        const result=await tickInboundTasks(request);
        if(result)console.log(JSON.stringify(result));
-      })}));
+      },shutdown.signal)}));
+      if(stopped)break;
       if(process.env.BITRIX_INBOUND_NEW_TASKS==='true'){
        const since=new Date(Date.now()-2*86400000).toISOString();
-       console.log(JSON.stringify({discovery:await discoverInboundTasks(request,since,undefined,'changed')}));
+       console.log(JSON.stringify({discovery:await discoverInboundTasks(request,since,undefined,'changed',shutdown.signal)}));
       }
       nextSnapshot=Date.now()+60*60*1000;
      }catch(error){
+      if(stopped)break;
       console.error(error instanceof AppError||error instanceof BitrixError?error.message:'Не удалось сверить список задач Битрикс24.');
       nextSnapshot=Date.now()+5*60*1000;
      }
     }
-    const result=await tickInboundTasks(request);
-    if(result)console.log(JSON.stringify(result));
-    if(!stopped&&(!result||'transient' in result&&result.transient))await delay(result?15000:4000);
+    if(stopped)break;
+    let pause=0;
+    try{
+     const result=await tickInboundTasks(request);
+     failures=0;
+     if(result)console.log(JSON.stringify(result));
+     if(!result||'transient' in result&&result.transient)pause=result?15000:4000;
+    }catch(error){
+     if(++failures>=3)throw error;
+     console.error('Очередь входящих задач временно недоступна. Повторим проверку.');
+     pause=failures*5000;
+    }
+    if(!stopped&&pause)await delay(pause,undefined,{signal:shutdown.signal}).catch(error=>{if(!stopped)throw error;});
    }
   }else throw new AppError(400,'Неизвестная команда.');
  }

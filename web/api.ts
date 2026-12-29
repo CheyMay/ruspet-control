@@ -14,7 +14,34 @@ export class ApiError extends Error {
 
 type Snapshot={data:Bootstrap;version:string|null};
 type RequestOptions={timeout?:number;key?:string;version?:string|null};
+// Only these read endpoints can be retried across a short backend restart.
+const recoverableReads=new Set(['/bootstrap?view=workspace','/system/status','/system/bitrix-staff']);
+const retryDelays=[550,1250,2350,3200];
+function pause(ms:number,signal:AbortSignal){
+ return new Promise<void>((resolve,reject)=>{
+  const cancel=()=>{clearTimeout(timer);reject(signal.reason);};
+  const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},ms);
+  signal.addEventListener('abort',cancel,{once:true});
+ });
+}
+async function fetchRead(path:string,options:RequestInit,signal:AbortSignal){
+ for(let attempt=0;;attempt++){
+  signal.throwIfAborted();
+  try{
+   const response=await fetch(path,options);
+   if(attempt>=retryDelays.length||![502,503,504].includes(response.status)||
+     response.headers.get('Content-Type')?.includes('application/json')||response.headers.has('Retry-After'))return response;
+   await response.body?.cancel().catch(()=>{});
+  }catch(error){
+   if(!(error instanceof TypeError)||attempt>=retryDelays.length)throw error;
+  }
+  signal.throwIfAborted();
+  await pause(retryDelays[attempt]+Math.floor(Math.random()*225),signal);
+ }
+}
 async function request<T>(path:string,method:string,body:unknown,{timeout,key,version}:RequestOptions={}){
+ const recover=method==='GET'&&body===undefined&&recoverableReads.has(path);
+ if(recover)timeout=timeout||12000;
  const controller=timeout?new AbortController():undefined;
  const timer=controller?setTimeout(()=>controller.abort(),timeout):undefined;
  const headers:Record<string,string>={};
@@ -24,8 +51,9 @@ async function request<T>(path:string,method:string,body:unknown,{timeout,key,ve
  if(key)headers['Idempotency-Key']=key;
  if(version)headers['X-Ruspet-Workspace-Version']=version;
  try{
-  const response=await fetch('/api'+path,{method,credentials:'same-origin',headers,signal:controller?.signal,
-   body:file??(body===undefined?undefined:JSON.stringify(body))});
+  const options:RequestInit={method,credentials:'same-origin',headers,signal:controller?.signal,
+   body:file??(body===undefined?undefined:JSON.stringify(body))};
+  const response=recover?await fetchRead('/api'+path,options,controller!.signal):await fetch('/api'+path,options);
   if(response.status===204&&version)return {response,data:undefined};
   const json=response.headers.get('Content-Type')?.includes('application/json');
   if(!response.ok){

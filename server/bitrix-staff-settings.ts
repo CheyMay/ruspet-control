@@ -26,6 +26,14 @@ export async function bitrixStaffSettings(actor:User){
     (d.bitrix_id IS NOT NULL AND d.bitrix_id<>p.external_id::text OR lower(trim(d.name))<>lower(trim(p.profile->>'name')))))
    ORDER BY u.name LIMIT 100) AS "identityDifferences"
   FROM bitrix_staff_sync_settings WHERE id=1`);
+ if(settings.review.length){
+  const {rows}=await pool.query<{error:string;count:number}>(`SELECT error,count(DISTINCT external_id)::int AS count
+   FROM bitrix_refresh_queue WHERE state='blocked' AND resource IN ('task_inbound','task_inbound_new')
+   AND error=ANY($1::text[]) GROUP BY error`,[settings.review.map(person=>missingBitrixStaff(person.id))]);
+  const counts=new Map(rows.map(row=>[row.error,row.count]));
+  settings.review=settings.review.map(person=>({...person,blockedTasks:counts.get(missingBitrixStaff(person.id))??0}))
+   .sort((a,b)=>b.blockedTasks-a.blockedTasks);
+ }
  return settings;
 }
 

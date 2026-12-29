@@ -5,7 +5,7 @@ import {linkCreatedTaskFromEvent} from './bitrix-create-task.js';
 import {writeFields} from './bitrix-live.js';
 import {cancelMismatchedBitrixDeadline,keepTaskApprovals} from './approval-updates.js';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {pool,transaction,type Db} from './db.js';
+import {pool,releaseSessionLock,transaction,type Db} from './db.js';
 import {assert,AppError} from './domain.js';
 import {lockDelegationChain,requireAcceptedDelegations} from './delegation-lock.js';
 import {MockTaskProvider} from './providers.js';
@@ -14,7 +14,7 @@ import {fieldValue,readTaskControl} from './bitrix-fields.js';
 import {bitrixLocalCode} from './bitrix-local-code.js';
 import {bitrixChangeAuthor,excludedBitrixIds,excludedBitrixStaff,missingBitrixStaff,retainOwnerTaskParties} from './bitrix-people.js';
 import {bitrixId,remoteTask,stage,syncActivity} from './bitrix-sync.js';
-import {BitrixError,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
+import {BitrixError,bitrixTaskNotVisible,requireBitrixTask,type BitrixRequest} from './bitrix-rest.js';
 import {refreshBitrixResults,resultsResource} from './bitrix-results.js';
 import {checklistResource,preferencesResource,refreshBitrixChecklist,refreshBitrixPreferences,refreshBitrixResultSetting,resultSettingResource} from './bitrix-task-details.js';
 import {refreshTaskBitrixFile,taskFileResource} from './bitrix-task-files.js';
@@ -24,6 +24,7 @@ import {unassignedBranch} from '../shared/branches.js';
 import type {Task,User} from '../shared/types.js';
 
 const statuses:Record<string,Task['status']>={'2':'active','3':'active','4':'review','5':'completed'};
+const unknownStatus='Статус задачи Битрикс24 требует отдельного сопоставления.';
 const properties=['title','description','deadline','status','assignee_id','creator_id','planned_start','planned_end','completed_at','price','bitrix_task_control'] as const;
 type Property=typeof properties[number];
 type Values=Pick<Task,Property>;
@@ -91,8 +92,8 @@ async function applyTask(request:BitrixRequest,raw:Record<string,unknown>,adopt=
   }
  }
  const control=readTaskControl(raw);
- const state=statuses[remote.status??''];
- assert(state,409,'Статус задачи Битрикс24 требует отдельного сопоставления.');
+ const state=Object.hasOwn(statuses,remote.status??'')?statuses[remote.status!]:undefined;
+ assert(state,409,unknownStatus);
  const people=await peopleFor(request,raw);
  const field=process.env.BITRIX_INBOUND_PRICE_FIELD;
  const amount=field?fieldValue(raw,field):undefined;
@@ -288,10 +289,21 @@ export async function backfillInboundTasks(request:BitrixRequest,taskIds:string[
  return {restored,alreadyPresent,ignored,inaccessible,failed};
 }
 
-export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches?:()=>Promise<void>){
+export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches?:()=>Promise<void>,signal?:AbortSignal){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal,409,'Нужен входящий вебхук Битрикс24.');
  const excluded=await excludedBitrixIds();
+ // Recheck the blocker against the list response before spending a separate GET.
+ // Webhooks and manual refreshes still go straight to the queue.
+ const blocked=new Map((await pool.query<{external_id:string;error:string;probe:boolean}>(`SELECT external_id,error,
+  updated_at<=now()-interval '24 hours' AS probe FROM bitrix_refresh_queue
+  WHERE portal=$1 AND resource=$2 AND state='blocked' AND error IS NOT NULL`,
+  [portal,taskResource])).rows.map(row=>[row.external_id,row]));
+ const known=new Set(blocked.size?(await pool.query<{id:string}>(`SELECT external_id::text AS id FROM bitrix_user_links
+  UNION SELECT d.bitrix_id::text FROM staff_directory d JOIN users u ON d.user_id=u.id
+   WHERE d.enabled AND NOT u.root_access AND d.bitrix_id IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM bitrix_user_links b WHERE b.user_id=d.user_id)
+   GROUP BY d.bitrix_id HAVING count(DISTINCT d.user_id)=1`)).rows.map(row=>row.id):[]);
  const tracked=(await pool.query<{id:string;raw:Record<string,unknown>|null}>(`SELECT coalesce(l.external_id::text,t.id) id,s.raw FROM tasks t
   LEFT JOIN bitrix_task_links l ON l.task_id=t.id
   LEFT JOIN bitrix_task_snapshots s ON s.external_id=l.external_id
@@ -302,9 +314,10 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
   ORDER BY t.id`)).rows;
  let queued=0;
  for(let offset=0;offset<tracked.length;offset+=40){
+  signal?.throwIfAborted();
   const batch=tracked.slice(offset,offset+40),ids=batch.map(task=>task.id);
   const result=await request<{tasks:Record<string,unknown>[]}>('tasks.task.list',{
-   filter:{ID:ids},select:['ID','CHANGED_DATE','DEADLINE','RESPONSIBLE_ID','CREATED_BY'],order:{ID:'asc'}
+   filter:{ID:ids},select:['ID','CHANGED_DATE','DEADLINE','RESPONSIBLE_ID','CREATED_BY','STATUS'],order:{ID:'asc'}
   });
   assert(Array.isArray(result.tasks),502,'Битрикс24 не вернул список задач для сверки.');
   const seen=new Map<string,Record<string,unknown>>();
@@ -316,6 +329,16 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
   const changed=batch.filter(task=>{
    const remote=seen.get(task.id);
    if(remote&&['RESPONSIBLE_ID','CREATED_BY'].some(field=>excluded.has(bitrixId(fieldValue(remote,field))??'')))return false;
+   const {error:reason,probe=false}=blocked.get(task.id)??{};
+   if(reason===bitrixTaskNotVisible)return probe||!!remote;
+   if(reason===unknownStatus&&remote){
+    const status=fieldValue(remote,'STATUS');
+    return probe||status==null||Object.hasOwn(statuses,String(status));
+   }
+   const employee=reason?.match(/#(\d+)/)?.[1];
+   if(employee&&reason===missingBitrixStaff(employee)){
+    return probe||!remote||known.has(employee)||!['RESPONSIBLE_ID','CREATED_BY'].some(field=>bitrixId(fieldValue(remote,field))===employee);
+   }
    if(!task.raw||!remote)return true;
    const snapshot=task.raw;
    const observed=readDate(remote,'CHANGED_DATE');
@@ -337,7 +360,7 @@ export async function reconcileInboundTasks(request:BitrixRequest,betweenBatches
  return {tracked:tracked.length,queued};
 }
 
-export async function discoverInboundTasks(request:BitrixRequest,since:string,ownerId?:string,by:'created'|'changed'='created'){
+export async function discoverInboundTasks(request:BitrixRequest,since:string,ownerId?:string,by:'created'|'changed'='created',signal?:AbortSignal){
  const portal=request.portal;
  assert(request.mode==='webhook'&&portal&&Number.isFinite(Date.parse(since)),400,'Укажите дату начала сверки и входящий вебхук.');
  const people=(await pool.query<{id:string}>(`SELECT id FROM (
@@ -352,6 +375,7 @@ export async function discoverInboundTasks(request:BitrixRequest,since:string,ow
   const owners=selected.slice(offset,offset+40);
   let cursor='0',complete=false;
   for(let page=0;page<20;page++){
+   signal?.throwIfAborted();
    const result=await request<{tasks:Record<string,unknown>[]}>('tasks.task.list',{
     filter:{RESPONSIBLE_ID:owners,['>='+timestampField]:since,'>ID':cursor},select:['ID','RESPONSIBLE_ID',timestampField,...(ownerId?['STATUS']:[])],order:{ID:'asc'},start:0
    });
@@ -454,7 +478,6 @@ export async function tickInboundTasks(request:BitrixRequest,id?:string){
    return {resource:item.resource,id:item.external_id,error:message,transient};
   }
  }finally{
-  if(acquired)await lock.query('SELECT pg_advisory_unlock(431043)');
-  lock.release();
+  await releaseSessionLock(lock,431043,acquired);
  }
 }

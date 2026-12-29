@@ -10,6 +10,15 @@ export const pool = new pg.Pool({connectionString,max:4,connectionTimeoutMillis:
  options:[process.env.PGOPTIONS,'-c jit=off'].filter(Boolean).join(' ')});
 pool.on('error',()=>console.error('Idle PostgreSQL connection lost'));
 export type Db = Pick<pg.PoolClient, 'query'>;
+// Session locks must not return to the pool if the connection broke during cleanup.
+export async function releaseSessionLock(client:pg.PoolClient,key:number,acquired:boolean){
+ let discard=false;
+ if(acquired){
+  try{discard=!(await client.query('SELECT pg_advisory_unlock($1::bigint) AS unlocked',[key])).rows[0].unlocked;}
+  catch{discard=true;}
+ }
+ client.release(discard);
+}
 const scope=new AsyncLocalStorage<Db>();
 export const transactionActive=()=>!!scope.getStore();
 export async function transaction<T>(run: (db: Db) => Promise<T>): Promise<T> {

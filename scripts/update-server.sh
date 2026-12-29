@@ -93,6 +93,70 @@ if [[ "$mode" == --apply ]]; then
  if ! git -C "$repo" diff --quiet "$previous" "$revision" -- server/okb-schema.sql; then migrate_okb=true; fi
 fi
 cd "$app"
+web_only=false
+if [[ "$mode" == --apply && "$new_dependencies" == false && -d "$app/dist" && ! -L "$app/dist" ]] &&
+   git -C "$repo" diff --quiet "$previous" "$revision" -- server shared scripts ops package.json package-lock.json tsconfig.json vite.config.ts; then
+ web_only=true
+fi
+
+# Preserve just the preceding bundle for tabs that haven't loaded a lazy route yet.
+# Use a manifest, so old files cannot be inherited for a second release.
+if [[ "$mode" == --apply && -d dist/assets && -d "$stage/next/dist/assets" ]]; then
+ node --input-type=module - "$stage/next/dist/assets" <<'JS'
+import {copyFileSync,existsSync,lstatSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
+const current='dist/assets',target=process.argv[2],manifest='.previous-assets';
+const inherited=new Set(existsSync(current+'/'+manifest)?readFileSync(current+'/'+manifest,'utf8').split('\n'):[]);
+const copied=[];
+for(const name of readdirSync(current)){
+ if(!/^[a-zA-Z0-9._-]+-[a-zA-Z0-9_-]{8}\.(css|js)$/.test(name)||inherited.has(name)||existsSync(target+'/'+name))continue;
+ if(!lstatSync(current+'/'+name).isFile())continue;
+ copyFileSync(current+'/'+name,target+'/'+name);
+ copied.push(name);
+}
+writeFileSync(target+'/'+manifest,copied.join('\n'));
+JS
+fi
+
+# Linux renameat2 exchanges directories atomically on the same filesystem.
+exchange_dist() {
+ python3 - "$app/dist" "$stage/next/dist" <<'PY'
+import ctypes, os, sys
+rename = ctypes.CDLL(None, use_errno=True).renameat2
+if rename(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2):
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err))
+PY
+}
+
+validate_server() {
+ runuser -u ruspet -- env PGOPTIONS='-c lock_timeout=5000' node --import tsx --input-type=module - "$migrate_main" "$migrate_okb" "$1" <<'JS'
+const [, , main, okb, source]=process.argv;
+const {pool}=await import(source+'/server/db.ts');
+const {migrate}=await import(source+'/scripts/migrate.ts');
+const {migrateOkb,okbConfigured,closeOkb}=await import(source+'/server/okb.ts');
+const {createApp}=await import(source+'/server/app.ts');
+try {
+ if((await pool.query('SELECT current_database() AS name')).rows[0].name!=='ruspet_demo')throw Error('Unexpected application database');
+ const status=(await pool.query("SELECT enabled FROM bitrix_live_config WHERE id=1")).rows[0]?.enabled;
+ if(main==='true')await migrate();
+ if(okb==='true'&&okbConfigured())await migrateOkb();
+ createApp();
+ if((await pool.query("SELECT enabled FROM bitrix_live_config WHERE id=1")).rows[0]?.enabled!==status)throw Error('Bitrix exchange switch changed during migration.');
+} finally {await closeOkb();await pool.end();}
+JS
+}
+# Load the next application while the current version still serves requests.
+prechecked=false
+if [[ "$web_only" == true ]]; then
+ old_dist=$(stat -c %i "$app/dist")
+ python3 -c 'import ctypes; ctypes.CDLL(None).renameat2'
+ echo 'Обновление интерфейса без остановки сервисов.'
+elif [[ "$migrate_main" == false && "$migrate_okb" == false && "$new_dependencies" == false ]]; then
+ chmod 0711 "$stage"
+ validate_server "$stage/next"
+ chmod 0700 "$stage"
+ prechecked=true
+fi
 while IFS= read -r -d '' path; do
  if [[ -f "$app/$path" ]]; then
   mkdir -p "$stage/previous/$(dirname "$path")"
@@ -128,6 +192,11 @@ write_release() {
 }
 restore_previous() {
  local dir
+ if [[ "$web_only" == true ]]; then
+  if [[ "$(stat -c %i "$stage/next/dist")" == "$old_dist" ]]; then exchange_dist || return 1; fi
+  copy_paths "$stage/previous" && write_release "$previous" && check_service || return 1
+  return 0
+ fi
  systemctl stop "${units[@]}" || return 1
  copy_paths "$stage/previous" || return 1
  for dir in dist node_modules; do
@@ -156,30 +225,29 @@ keep_stage=true
 trap 'rollback "$?"' ERR
 trap 'rollback 130' INT
 trap 'rollback 143' TERM
-systemctl stop "${units[@]}"
+if [[ "$web_only" == false ]]; then
+ # Wait for the Bitrix workers to finish active requests while HTTP is still available.
+ systemctl stop "${units[@]:1}"
+ systemctl stop "$panel"
+fi
 copy_paths "$stage/next"
 if [[ "$new_dependencies" == true ]]; then
  if [[ -d "$app/node_modules" ]]; then mv "$app/node_modules" "$stage/previous/node_modules"; fi
  mv "$stage/next/node_modules" "$app/node_modules"
 fi
-runuser -u ruspet -- env PGOPTIONS='-c lock_timeout=5000' node --import tsx --input-type=module - "$migrate_main" "$migrate_okb" <<'JS'
-import {pool} from './server/db.ts';
-import {migrate} from './scripts/migrate.ts';
-import {migrateOkb,okbConfigured,closeOkb} from './server/okb.ts';
-import {createApp} from './server/app.ts';
-const [, , main, okb]=process.argv;
-try {
- if((await pool.query('SELECT current_database() AS name')).rows[0].name!=='ruspet_demo')throw Error('Unexpected application database');
- const status=(await pool.query("SELECT enabled FROM bitrix_live_config WHERE id=1")).rows[0]?.enabled;
- if(main==='true')await migrate();
- if(okb==='true'&&okbConfigured())await migrateOkb();
- createApp();
- if((await pool.query("SELECT enabled FROM bitrix_live_config WHERE id=1")).rows[0]?.enabled!==status)throw Error('Bitrix exchange switch changed during migration.');
-} finally {await closeOkb();await pool.end();}
-JS
-if [[ -d "$app/dist" ]]; then mv "$app/dist" "$stage/previous/dist"; fi
-mv "$stage/next/dist" "$app/dist"
-systemctl start "${units[@]}"
+if [[ "$web_only" == true ]]; then
+ exchange_dist
+else
+ if [[ "$prechecked" == false ]]; then validate_server "$app"; fi
+ if [[ -d "$app/dist" ]]; then mv "$app/dist" "$stage/previous/dist"; fi
+ mv "$stage/next/dist" "$app/dist"
+ systemctl start "$panel"
+ for attempt in {1..10}; do
+  if curl --max-time 1 -fsS http://127.0.0.1:4310/api/health >/dev/null 2>&1; then break; fi
+  sleep 1
+ done
+ systemctl start "${units[@]:1}"
+fi
 check_service
 write_release "$revision"
 trap - ERR INT TERM

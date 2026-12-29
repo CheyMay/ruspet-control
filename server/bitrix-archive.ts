@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {pool,transaction,type Db} from './db.js';
+import {pool,releaseSessionLock,transaction,type Db} from './db.js';
 import {assert,AppError} from './domain.js';
 import {bitrixId} from './bitrix-sync.js';
 import {fieldValue} from './bitrix-fields.js';
@@ -185,5 +185,5 @@ export async function tickInitialArchive(request:BitrixRequest,id:string,maxRequ
   }
   if(!(await pool.query("SELECT 1 FROM bitrix_archive_jobs WHERE run_id=$1 AND state IN ('pending','running','failed') LIMIT 1",[id])).rowCount)await pool.query("UPDATE bitrix_archive_runs SET state='captured' WHERE id=$1 AND state='running'",[id]);
   return {processed,state:(await pool.query('SELECT state FROM bitrix_archive_runs WHERE id=$1',[id])).rows[0].state};
- }finally{if(acquired)await lock.query('SELECT pg_advisory_unlock(431041)');lock.release();}
+ }finally{await releaseSessionLock(lock,431041,acquired);}
 }
