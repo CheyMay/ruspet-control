@@ -671,6 +671,74 @@ test('an employee can assign a new task across branches from the form, chat and 
  assert.match(voiceNoOwner.text,/Имя и фамилия исполнителя/);
 });
 
+test('admin locks morning independently by channel, even for muted users, and unlock restores personal choices',async()=>{
+ const manager=(await import('../scripts/seed.js')).demoUsers.find(u=>u.id==='admin')!;
+ await login(manager);
+ const recipient={...other,id:'fixture-locked'},lockedChat='733993498';
+ await db.pool.query('INSERT INTO users(id,name,role,branch_id,position) VALUES($1,$2,$3,$4,$5)',
+  [recipient.id,recipient.name,recipient.role,recipient.branch_id,recipient.position]);
+ await login(recipient);
+ const day='2035-02-01',now=at(day,'10:10'),paired=at(day,'08:15');
+ await db.pool.query('INSERT INTO telegram_binding(id,chat_id,user_id,paired_at) VALUES(1001,$1,$2,$3)',[lockedChat,recipient.id,paired]);
+ const endpoint='https://fcm.googleapis.com/fcm/send/fixture-locked';
+ assert.equal((await api(recipient,'/notifications/push','POST',{endpoint,keys:{p256dh:keys.publicKey,auth:randomBytes(16).toString('base64url')}})).status,200);
+ await db.pool.query('UPDATE web_push_subscriptions SET created_at=$2 WHERE endpoint=$1',[endpoint,paired]);
+ const save=(morning?:boolean)=>api(recipient,'/notifications/preferences','PUT',{
+  telegramDigest:false,pushEnabled:false,telegramTopics:{digests:false,morning},pushTopics:{morning:false}
+ });
+ const rule=(actor:User,channel:string,locked:boolean,topic='morning')=>api(actor,'/notifications/locks','PUT',{channel,locked,topic});
+ assert.equal((await save()).body.telegramTopics.morning,false);
+ assert.equal((await rule(recipient,'telegram',true)).status,403);
+ assert.equal((await rule(manager,'telegram',true,'unknown')).status,400);
+ assert.equal((await rule(manager,'telegram',true)).body.locks.telegramTopics.morning,true);
+ const muted=await save(false);
+ assert.equal(muted.body.telegramTopics.morning,true);
+ assert.equal(muted.body.pushTopics.morning,false);
+ assert.equal(muted.body.canLock,false);
+ const effective=async()=>(await db.pool.query('SELECT * FROM delivery_preferences WHERE user_id=$1',[recipient.id])).rows[0];
+ const flags=await effective();
+ assert.equal(flags.telegram_digest,true);assert.equal(flags.push_enabled,false);
+ assert.deepEqual(Object.keys(flags.telegram_topics).filter(key=>flags.telegram_topics[key]),['morning']);
+ for(const slot of ['morning','evening']){
+  await db.pool.query('INSERT INTO outbox(id,recipient_id,body,dedupe_key,management_notice,created_at) VALUES($1,$2,$3,$4,$5,$6)',
+   [randomUUID(),recipient.id,'plan-'+slot,'work-plan:'+slot+':'+day+':'+recipient.id,{kind:'work-plan',day},now]);
+ }
+ const telegram=await import('../server/telegram-pilot.js');
+ const send=webpush.sendNotification,originalFetch=globalThis.fetch,token=process.env.TELEGRAM_BOT_TOKEN,proxy=process.env.TELEGRAM_PROXY_URL;
+ const messages:string[]=[],pushes:string[]=[];
+ process.env.TELEGRAM_BOT_TOKEN='fixture-locked';delete process.env.TELEGRAM_PROXY_URL;
+ globalThis.fetch=async(input,...args)=>{
+  if(String(input).startsWith(origin))return originalFetch(input,...args);
+  const payload=JSON.parse(String(args[0]?.body));
+  if(payload.chat_id===lockedChat)messages.push(payload.text);
+  return Response.json({ok:true,result:{message_id:808}});
+ };
+ webpush.sendNotification=async(subscription,payload)=>{
+  if(subscription.endpoint===endpoint)pushes.push(JSON.parse(String(payload)).body);
+  return {statusCode:201,body:'',headers:{}};
+ };
+ try{
+  await telegram.deliver(now);await push.deliverWebPush(now);
+  assert.equal(messages.length,1);assert.match(messages[0],/plan-morning/);assert.deepEqual(pushes,[]);
+  assert.equal((await rule(manager,'push',true)).status,200);
+  await push.deliverWebPush(now);
+  assert.deepEqual(pushes,['plan-morning']);
+  await save(true);
+  await rule(manager,'telegram',false);
+  assert.equal((await effective()).telegram_digest,false);
+  assert.equal((await api(recipient,'/notifications/preferences')).body.telegramTopics.morning,false);
+  assert.equal((await effective()).push_enabled,true);
+  await rule(manager,'push',false);
+  assert.equal((await effective()).push_enabled,false);
+ }finally{
+  globalThis.fetch=originalFetch;webpush.sendNotification=send;
+  if(token===undefined)delete process.env.TELEGRAM_BOT_TOKEN;else process.env.TELEGRAM_BOT_TOKEN=token;
+  if(proxy===undefined)delete process.env.TELEGRAM_PROXY_URL;else process.env.TELEGRAM_PROXY_URL=proxy;
+  await db.pool.query('DELETE FROM notification_locks');
+  await db.pool.query('DELETE FROM telegram_binding WHERE user_id=$1',[recipient.id]);
+ }
+});
+
 test('Telegram topics and push settings are independent',async()=>{
  assert.equal((await api(worker,'/notifications/preferences','PUT',{
   telegramDigest:true,telegramTopics:{assignments:false},pushEnabled:false,pushTopics:{deadlines:false}

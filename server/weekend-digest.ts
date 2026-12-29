@@ -35,7 +35,7 @@ export async function collectWeekendReminders(window:Window){
 
 export async function weekendDigestRows(db:Db,user:User,window:Window,channel:Channel,delivery:Delivery){
  const rows=(await db.query<{id:string;task_id:string|null;body:string}>(`SELECT o.id,o.task_id,o.body
-  FROM outbox o LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
+  FROM outbox o LEFT JOIN delivery_preferences p ON p.user_id=o.recipient_id
   WHERE o.recipient_id=$1 AND o.created_at>=greatest($2::timestamptz,$4::timestamptz) AND o.created_at<$3
    AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleWeekendAssignmentNotice} AND ${visiblePlanNotice}
    AND ${visibleControlNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice}
@@ -51,7 +51,8 @@ export async function weekendDigestRows(db:Db,user:User,window:Window,channel:Ch
     WHEN o.dedupe_key LIKE 'weekend-reminder:%' THEN ${topicOn(channel,'reminders')}
     WHEN o.dedupe_key LIKE 'staff-review:%' THEN $7 AND ${topicOn(channel,'updates')} AND EXISTS(
      SELECT 1 FROM telegram_registrations r WHERE r.id::text=split_part(o.dedupe_key,':',2) AND r.state='review' AND r.expires_at>now())
-    WHEN o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay' THEN ${topicOn(channel,'digests')}
+    WHEN o.management_notice->>'kind'='morning-report' THEN ($5 OR $8) AND ${topicOn(channel,'morning')}
+    WHEN o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay' THEN (CASE WHEN o.dedupe_key LIKE 'work-plan:morning:%' THEN ${topicOn(channel,'morning')} ELSE ${topicOn(channel,'digests')} END)
     WHEN o.management_notice->>'kind' IN ('workday','client-requests') THEN $9 AND ${topicOn(channel,'updates')}
     WHEN o.management_notice IS NOT NULL THEN ($5 OR $8) AND ${topicOn(channel,'updates')}
     WHEN ${approvalNoticeKind} THEN ${noticeDeliveryTopic(channel)}

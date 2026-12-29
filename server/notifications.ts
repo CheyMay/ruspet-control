@@ -14,7 +14,7 @@ import type {Notification,Task,User} from '../shared/types.js';
 export const pushInvitationPrefix='enable-push:';
 export const needsPush=(userId:string)=>`NOT EXISTS(
  SELECT 1 FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
- LEFT JOIN notification_preferences n ON n.user_id=s.user_id
+ LEFT JOIN delivery_preferences n ON n.user_id=s.user_id
  WHERE s.user_id=${userId} AND COALESCE(n.push_enabled,true))`;
 
 export async function generatePushInvitations(now:Date){
@@ -114,19 +114,35 @@ export const topicOn=(channel:'telegram'|'push',topic:keyof typeof notificationT
   `(p.${channel}_topics->>'approvals')::boolean`:topic==='fixed'||topic==='digests'?`(p.${channel}_topics->>'reminders')::boolean`:'NULL'},true)`;
 
 function normalizedTopics(value:NotificationPreferences['telegramTopics']={}){
- return {acceptance:value.approvals,changes:value.approvals,fixed:value.reminders,digests:value.reminders,...value};
+ return {morning:value.digests??value.reminders,acceptance:value.approvals,changes:value.approvals,fixed:value.reminders,digests:value.reminders,...value};
 }
 
 export async function notificationPreference(user:User):Promise<NotificationPreferences>{
  const result=await pool.query('SELECT telegram_digest,push_enabled,telegram_topics,push_topics,fixed_lead_minutes FROM notification_preferences WHERE user_id=$1',[user.id]);
  const row=result.rows[0];
- return {telegramDigest:row?.telegram_digest??true,pushEnabled:row?.push_enabled??true,telegramTopics:normalizedTopics(row?.telegram_topics),pushTopics:normalizedTopics(row?.push_topics),fixedLeadMinutes:row?.fixed_lead_minutes??30};
+ const locks:NonNullable<NotificationPreferences['locks']>={telegramTopics:{},pushTopics:{}};
+ for(const r of (await pool.query('SELECT channel,topic FROM notification_locks')).rows)
+  locks[r.channel==='telegram'?'telegramTopics':'pushTopics'][r.topic as keyof typeof notificationTopics]=true;
+ const canLock=user.role==='admin';
+ const showRules=canLock||Object.keys(locks.telegramTopics).length||Object.keys(locks.pushTopics).length;
+ return {...(showRules?{locks,canLock}:{}),telegramDigest:row?.telegram_digest??true,pushEnabled:row?.push_enabled??true,
+  telegramTopics:{...normalizedTopics(row?.telegram_topics),...locks.telegramTopics},
+  pushTopics:{...normalizedTopics(row?.push_topics),...locks.pushTopics},fixedLeadMinutes:row?.fixed_lead_minutes??30};
+}
+export async function setNotificationLock(user:User,body:unknown){
+ assert(user.role==='admin',403,'Только администратор может менять обязательные уведомления.');
+ const {channel,topic,locked}=z.object({channel:z.enum(['telegram','push']),topic:z.enum(Object.keys(notificationTopics) as [string,...string[]]),locked:z.boolean()}).parse(body);
+ if(locked)await pool.query('INSERT INTO notification_locks(channel,topic,changed_by) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[channel,topic,user.id]);
+ else await pool.query('DELETE FROM notification_locks WHERE channel=$1 AND topic=$2',[channel,topic]);
+ return notificationPreference(user);
 }
 export async function saveNotificationPreference(user:User,pref:z.infer<typeof notificationPreferenceInput>){
  await pool.query(`INSERT INTO notification_preferences AS p(user_id,telegram_digest,push_enabled,telegram_topics,push_topics,fixed_lead_minutes)
-  VALUES($1,$2,COALESCE($3,true),COALESCE($4,'{}'::jsonb),COALESCE($5,'{}'::jsonb),COALESCE($6,30))
+  VALUES($1,$2,COALESCE($3,true),personal_topics('telegram','{}',COALESCE($4,'{}'::jsonb)),
+    personal_topics('push','{}',COALESCE($5,'{}'::jsonb)),COALESCE($6,30))
   ON CONFLICT(user_id) DO UPDATE SET telegram_digest=$2,push_enabled=COALESCE($3,p.push_enabled),
-  telegram_topics=COALESCE($4,p.telegram_topics),push_topics=COALESCE($5,p.push_topics),fixed_lead_minutes=COALESCE($6,p.fixed_lead_minutes)`,
+  telegram_topics=personal_topics('telegram',p.telegram_topics,COALESCE($4,p.telegram_topics)),
+  push_topics=personal_topics('push',p.push_topics,COALESCE($5,p.push_topics)),fixed_lead_minutes=COALESCE($6,p.fixed_lead_minutes)`,
   [user.id,pref.telegramDigest,pref.pushEnabled??null,pref.telegramTopics?JSON.stringify(pref.telegramTopics):null,pref.pushTopics?JSON.stringify(pref.pushTopics):null,pref.fixedLeadMinutes??null]);
  return notificationPreference(user);
 }

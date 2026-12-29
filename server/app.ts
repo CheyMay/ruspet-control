@@ -35,7 +35,7 @@ import {defaultDeadlineTime} from '../shared/task-defaults.js';
 import {changeUserAccount,createUserAccount,ownAccounts,staffAccounts,updateOwnAccount} from './account-access.js';
 import {createEmployeeProfile,linkStaffProfile,updateEmployeeProfile} from './employee-profiles.js';
 import {setStaffRollout,setStaffWorkOverride,staffRolloutStatus} from './staff-rollout.js';
-import {notificationPreference,notificationPreferenceInput,personalNotifications,readNotifications,saveNotificationPreference} from './notifications.js';
+import {setNotificationLock,notificationPreference,notificationPreferenceInput,personalNotifications,readNotifications,saveNotificationPreference} from './notifications.js';
 import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions,employeeSkins,petRecipients} from './owner-operations.js';
 import {ownerControls} from './owner-controls.js';
 import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,meetingDirectory,shareMeeting,removeMeeting} from './meetings.js';
@@ -375,6 +375,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const {ids}=z.object({ids:z.array(z.uuid()).min(1).max(150)}).parse(req.body);
   res.json(await readNotifications(req.actor,ids));
  });
+ app.put('/api/notifications/locks',async(req,res)=>res.json(await setNotificationLock(req.actor,req.body)));
  app.get('/api/notifications/preferences',async(req,res)=>res.json(await notificationPreference(req.actor)));
  const pushSession=(req:express.Request)=>{
   const token=req.headers.cookie?.split('; ').find(value=>value.startsWith('ruspet_session='))?.slice(15);

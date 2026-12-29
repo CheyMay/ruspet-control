@@ -166,13 +166,24 @@
 .settings-section>.panel {margin:0}
 .settings-section .panel {box-shadow:none}
 .settings-section h2 {line-height:1.35}
+.notice-scope,.notice-confirm>div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.notice-scope {justify-content:space-between;margin-top:16px}
+.notice-scope h3 {margin:0}
+.notice-policy-tip,.notice-confirm {background:var(--theme-surface-soft);padding:12px;border-radius:8px}
+.notice-policy-tip svg,.notice-option svg {vertical-align:middle;color:var(--theme-accent)}
+.notice-confirm {display:grid;gap:8px}
+.notice-choices .notice-option {position:relative;display:inline-flex;align-items:center}
+.notice-option svg {position:absolute;left:100%;margin-left:2px}
+.notice-choices .notice-option:has(svg) input:checked {opacity:1}
 table.notice-choices {min-width:0;width:100%;margin:16px 0;table-layout:fixed;border-collapse:collapse}
 .notice-choices :is(th,td) {min-width:0;white-space:normal;padding:9px 10px;text-transform:none;text-align:left;font-size:14px;line-height:1.35}
 .notice-choices tbody th {font-weight:400;background:transparent}
 .notice-choices tbody tr {border-bottom:1px solid var(--theme-border)}
-.notice-choices tbody tr:first-child th {font-weight:650}
+.notice-choices thead th.notice-channel {text-align:center}
+.notice-choices .notice-master th {font-weight:650}
 .notice-choices tbody tr:hover {background:var(--theme-surface-soft)}
 .notice-choices tr>:not(:first-child) {width:clamp(90px,18%,180px);text-align:center}
+.notice-choices thead tr th.notice-channel {width:clamp(90px,18%,180px)}
 .notice-choices input[type=checkbox] {width:18px;height:18px;vertical-align:middle;accent-color:var(--theme-accent);cursor:pointer}
 .notice-choices input:disabled {opacity:.55;cursor:default}
 .mobile-workspace-links .account-toggle {padding:0;min-height:36px}
@@ -195,7 +206,7 @@ table.notice-choices {min-width:0;width:100%;margin:16px 0;table-layout:fixed;bo
  .account-toggle {padding-inline:2px;gap:3px}
  .account-toggle>:not(.account-face) {display:none}
  .topbar-right>.theme-toggle {display:none}
- .notice-choices tr>:not(:first-child) {width:69px;padding-inline:1px}
+ .notice-choices thead tr th.notice-channel,.notice-choices tr>:not(:first-child) {width:69px;padding-inline:1px}
  .notice-choices :is(th,td) {font-size:13px;padding-inline:3px;overflow-wrap:anywhere}
  .mobile-conversation .bot-buttons button {padding:7px 3px;font-size:13px;line-height:1.3}
 }

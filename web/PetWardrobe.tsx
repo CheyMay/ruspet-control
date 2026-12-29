@@ -47,7 +47,7 @@ export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof u
           <span className="pet-locked">Пока только примерка</span>}
       </div>
     </div>
-    {['Напитки','Премиум'].map((title,index)=><div key={title}>
+    {['Базовые образы','Премиум'].map((title,index)=><div key={title}>
       <h3>{title}</h3>
       <div className="pet-looks">{petSkins.filter(item=>(item.costume==='plain')===(index===0)).map(item=>
         <button type="button" key={item.id} aria-pressed={preview===item} onClick={event=>{

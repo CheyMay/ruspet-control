@@ -97,7 +97,7 @@ export async function claimTelegramTaskNotice(user:User,chatId:string,now:Date):
     (s.task_delivery AND ${topicOn('telegram','assignments')}) AS assignments,
     (s.deadline_delivery AND ${topicOn('telegram','deadlines')}) AS deadlines
    FROM telegram_binding b JOIN telegram_settings s ON s.id=1 AND s.enabled AND (s.task_delivery OR s.deadline_delivery)
-   LEFT JOIN notification_preferences p ON p.user_id=b.user_id
+   LEFT JOIN delivery_preferences p ON p.user_id=b.user_id
    WHERE b.user_id=$1 AND b.chat_id=$2 AND COALESCE(p.telegram_digest,true)
     AND (NOT EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=b.user_id)
      OR EXISTS(SELECT 1 FROM login_accounts a WHERE a.user_id=b.user_id AND a.enabled))`,[user.id,chatId])).rows[0];

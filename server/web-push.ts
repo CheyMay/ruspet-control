@@ -45,7 +45,7 @@ function vapidKeys(){
 
 export async function webPushStatus(user:User,sessionHash:string){
  const active=(await pool.query('SELECT 1 FROM web_push_subscriptions WHERE user_id=$1 AND session_hash=$2 LIMIT 1',[user.id,sessionHash])).rowCount;
- const enabled=(await pool.query('SELECT push_enabled FROM notification_preferences WHERE user_id=$1',[user.id])).rows[0]?.push_enabled??true;
+ const enabled=(await pool.query('SELECT push_enabled FROM delivery_preferences WHERE user_id=$1',[user.id])).rows[0]?.push_enabled??true;
  return {publicKey:vapidKeys()?.publicKey??null,active:!!active,enabled};
 }
 export async function saveWebPush(user:User,sessionHash:string,subscription:Subscription){
@@ -112,15 +112,17 @@ export async function deliverWebPush(now=new Date()){
   FROM outbox o JOIN web_push_subscriptions s ON s.user_id=o.recipient_id AND o.created_at>=s.created_at
   JOIN sessions live ON live.token_hash=s.session_hash AND live.expires_at>now()
   JOIN users login_user ON login_user.id=live.user_id AND (login_user.id=s.user_id OR login_user.root_access AND login_user.owner_work_profile_id=s.user_id)
-  LEFT JOIN notification_preferences p ON p.user_id=o.recipient_id
+  LEFT JOIN delivery_preferences p ON p.user_id=o.recipient_id
   WHERE COALESCE(p.push_enabled,true) AND (
    o.task_notice IS NOT NULL AND (
     COALESCE((o.task_notice->>'hasAssignments')::boolean,false) AND ${topicOn('push','assignments')}
     OR COALESCE((o.task_notice->>'hasDeadlines')::boolean,false) AND ${topicOn('push','deadlines')})
-   OR (o.management_notice->>'kind'='work-plan' OR o.management_notice ? 'workPlanDay') AND ${topicOn('push','digests')}
+   OR (o.management_notice->>'kind' IN ('work-plan','morning-report') OR o.management_notice ? 'workPlanDay') AND
+      (CASE WHEN o.dedupe_key LIKE 'work-plan:morning:%' OR o.management_notice->>'kind'='morning-report'
+       THEN ${topicOn('push','morning')} ELSE ${topicOn('push','digests')} END)
    OR o.management_notice->>'kind'='calendar-reminder' AND ${topicOn('push','reminders')}
    OR (o.management_notice IS NOT NULL AND NOT (o.management_notice ? 'workPlanDay')
-      AND o.management_notice->>'kind' NOT IN ('work-plan','calendar-reminder') OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
+      AND o.management_notice->>'kind' NOT IN ('work-plan','calendar-reminder','morning-report') OR o.dedupe_key LIKE 'staff-review:%') AND ${topicOn('push','updates')}
    OR o.dedupe_key LIKE 'fixed-plan-notice:%' AND ${topicOn('push','fixed')}
    OR (${approvalNoticeKind}) AND ${noticeDeliveryTopic('push')})
    AND o.withdrawn_at IS NULL AND o.read_at IS NULL AND ${visiblePlanNotice} AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush}
@@ -137,7 +139,7 @@ export async function deliverWebPush(now=new Date()){
   if(!pushHost(row.endpoint))continue;
   const claim=await pool.query(`INSERT INTO web_push_deliveries(notification_id,endpoint,state)
    SELECT $1,s.endpoint,'sending' FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
-   LEFT JOIN notification_preferences p ON p.user_id=s.user_id
+   LEFT JOIN delivery_preferences p ON p.user_id=s.user_id
    WHERE s.endpoint=$2 AND s.p256dh=$3 AND s.auth=$4 AND COALESCE(p.push_enabled,true)
     AND s.user_id=(SELECT o.recipient_id FROM outbox o WHERE o.id=$1 AND o.read_at IS NULL AND o.withdrawn_at IS NULL AND ${visibleOutboxTask} AND ${visibleDeadlineNotice} AND ${readyAcceptancePush})
    ON CONFLICT DO NOTHING`,[row.id,row.endpoint,row.p256dh,row.auth]);
@@ -168,7 +170,7 @@ async function weekendPushRows(window:NonNullable<ReturnType<typeof weekendNotic
   s.endpoint,s.p256dh,s.auth,s.created_at::text,row_to_json(u) AS recipient
   FROM web_push_subscriptions s JOIN sessions a ON a.token_hash=s.session_hash AND a.expires_at>now()
   JOIN users u ON u.id=s.user_id JOIN ruspet_active_staff staff ON staff.id=u.id
-  LEFT JOIN notification_preferences p ON p.user_id=u.id
+  LEFT JOIN delivery_preferences p ON p.user_id=u.id
   WHERE COALESCE(p.push_enabled,true) AND s.created_at<$2 AND EXISTS(
    SELECT 1 FROM outbox o WHERE o.recipient_id=u.id AND o.created_at>=greatest($1::timestamptz,s.created_at) AND o.created_at<$2
     AND o.withdrawn_at IS NULL AND o.read_at IS NULL)

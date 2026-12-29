@@ -6,11 +6,13 @@ export const notificationTopics={
  changes:'Изменения задач, уточнения и отказы',
  reminders:'Личные напоминания',
  fixed:'Фиксированное время',
- digests:'Утренний и вечерний план',
+ morning:'Утренний план и отчёт',
+ digests:'Вечерний план',
  updates:'Отчёты и остальные события'
 } as const;
 export type NotificationTopic=keyof typeof notificationTopics;
 export type NotificationTopics=Partial<Record<NotificationTopic,boolean>>;
 export type NotificationPreferences={
+ locks?:{telegramTopics:NotificationTopics;pushTopics:NotificationTopics};canLock?:boolean;
  telegramDigest:boolean;pushEnabled:boolean;fixedLeadMinutes?:number;telegramTopics:NotificationTopics;pushTopics:NotificationTopics;
 };

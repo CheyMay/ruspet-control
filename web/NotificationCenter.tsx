@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState} from 'react';
+import {Fragment,useEffect,useRef,useState} from 'react';
 import {notificationTopics,type NotificationPreferences,type NotificationTopic} from '../shared/notification-settings.js';
-import {ArrowUpRight,Bell,CheckCheck} from 'lucide-react';
+import {ArrowUpRight,Bell,CheckCheck,LockKeyhole} from 'lucide-react';
 import {groupNotifications} from '../shared/notifications.js';
 import {weekendNoticeRelease} from '../shared/notification-time.js';
 import {workdayReports} from '../shared/report-links.js';
@@ -119,40 +119,89 @@ export function ImportantNotices({items,open}:{items:Notification[];open:(id:str
 }
 
 const channels=[{label:'Telegram',master:'telegramDigest',topics:'telegramTopics'},{label:'Push',master:'pushEnabled',topics:'pushTopics'}] as const;
+type NoticeChannel=typeof channels[number];
+const topics=Object.keys(notificationTopics) as NotificationTopic[];
 export function NotificationSettings({userId}:{userId:string}){
+ const [policy,setPolicy]=useState(false);
+ const [pending,setPending]=useState<{channel:NoticeChannel;key:NotificationTopic;locked:boolean}|null>(null);
  const [preferences,setPreferences]=useState<NotificationPreferences|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
   let live=true;
+  setPreferences(null);setPolicy(false);setPending(null);
   const load=()=>api<NotificationPreferences>('/notifications/preferences').then(value=>{if(live)setPreferences(value);}).catch(e=>{if(live)setError(e.message);});
   void load();
+  window.addEventListener('focus',load);
   window.addEventListener('ruspet-push-enabled',load);
-  return()=>{live=false;window.removeEventListener('ruspet-push-enabled',load);};
- },[]);
+  return()=>{live=false;window.removeEventListener('focus',load);window.removeEventListener('ruspet-push-enabled',load);};
+ },[userId]);
+ const editing=policy&&preferences?.canLock;
+ const hasLocks=channels.some(c=>topics.some(key=>preferences?.locks?.[c.topics][key]));
+ async function applyRule(){
+  if(!pending||!editing)return;
+  setBusy(true);setError('');
+  try{
+   const {channel,key,locked}=pending;
+   const result=await api<NotificationPreferences>('/notifications/locks','PUT',{
+    channel:channel.topics==='telegramTopics'?'telegram':'push',topic:key,locked
+   });
+   setPreferences(result);
+  }catch(e){setError((e as Error).message);}finally{setBusy(false);setPending(null);}
+ }
  async function change(value:NotificationPreferences){
   setBusy(true);setError('');
   try{setPreferences(await api<NotificationPreferences>('/notifications/preferences','PUT',value));}
   catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
- return <section className="panel automation-settings"><h2>Мои уведомления</h2>
+ return <section className="panel automation-settings"><h2>Уведомления</h2>
   {error&&<p className="alert error" role="alert">{error}</p>}
   <h3>Обязательные в РУСПЭТ</h3>
   <p>Новые задачи, запросы на согласование, приёмка и фиксированное время всегда видны в системе. Отключить их здесь нельзя.</p>
-  <h3>Доставка по выбору</h3>
-  <p className="muted">Выберите, что дублировать в Telegram и push. Утренний отчёт относится к плану дня, дневная сводка просрочек — к крайним срокам. События выходных собираются в понедельник с 09:00 МСК.</p>
+  <div className="notice-scope">
+   <h3>{editing?'Обязательные для всех':'Мои каналы'}</h3>
+   {preferences?.canLock&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{setPolicy(!editing);setPending(null);setError('');}}>
+    <LockKeyhole size={15}/>{editing?'К моим настройкам':'Обязательные для всех'}
+   </button>}
+  </div>
+  {editing?<p>Отметьте, какие уведомления будут получать все сотрудники. Для доставки нужен подключённый Telegram или разрешение на push на устройстве.</p>:<>
+   {hasLocks&&<p className="notice-policy-tip"><LockKeyhole size={15}/> Уведомления с замком обязательны. Они приходят, даже если остальные уведомления канала выключены.</p>}
+   <p className="muted">Утром приходит план на сегодня, вечером — на следующий рабочий день. Дневная сводка просрочек относится к крайним срокам. События выходных собираются в понедельник с 09:00 МСК.</p>
+  </>}
   {preferences&&<table className="notice-choices">
-   <thead><tr><th scope="col">Событие</th>{channels.map(c=><th key={c.master} scope="col">{c.label}</th>)}</tr></thead>
-   <tbody><tr><th scope="row">Получать уведомления</th>{channels.map(c=><td key={c.master}>
+   <thead><tr><th scope="col">Событие</th>{channels.map(c=><th key={c.master} scope="col" className="notice-channel">{c.label}</th>)}</tr></thead>
+   <tbody>{!editing&&<tr className="notice-master"><th scope="row">{hasLocks?'Получать остальные уведомления':'Получать уведомления'}</th>{channels.map(c=><td key={c.master}>
     <input type="checkbox" aria-label={'Получать уведомления · '+c.label} checked={preferences[c.master]}
      disabled={busy} onChange={event=>void change({...preferences,[c.master]:event.target.checked})}/>
-   </td>)}</tr>
-   {Object.entries(notificationTopics).map(([key,label])=><tr key={key}>
-    <th scope="row">{label}</th>
-    {channels.map(c=><td key={c.master}>
-     <input type="checkbox" aria-label={label+' · '+c.label} checked={preferences[c.topics][key as NotificationTopic]??true}
-      disabled={busy||!preferences[c.master]} onChange={event=>void change({...preferences,[c.topics]:{...preferences[c.topics],[key]:event.target.checked}})}/>
-    </td>)}
-   </tr>)}</tbody>
+   </td>)}</tr>}
+   {topics.map(key=><Fragment key={key}><tr>
+    <th scope="row">{notificationTopics[key]}</th>
+    {channels.map(c=>{
+     const locked=!!preferences.locks?.[c.topics][key];
+     const label=notificationTopics[key]+' · '+c.label;
+     const requested=pending?.key===key&&pending.channel===c?pending.locked:locked;
+     return <td key={c.master}>
+      <span className="notice-option" title={locked?'Обязательно для всех':undefined}>
+       <input type="checkbox" aria-label={(editing?'Обязательно для всех · ':'')+label+(locked&&!editing?' · обязательно':'')}
+        checked={editing?requested:locked||(preferences[c.topics][key]??true)}
+        disabled={busy||(editing?!!pending:locked||!preferences[c.master])}
+        onChange={event=>{
+         if(editing){setPending({channel:c,key,locked:event.target.checked});return;}
+         const selected=Object.fromEntries(topics.map(topic=>[topic,preferences[c.topics][topic]??true]));
+         void change({...preferences,[c.topics]:{...selected,[key]:event.target.checked}});
+        }}/>
+       {locked&&<LockKeyhole size={14} aria-hidden="true"/>}
+      </span>
+     </td>;
+    })}
+   </tr>
+   {editing&&pending?.key===key&&<tr><td colSpan={3}><div className="notice-confirm" role="group" aria-label="Подтверждение правила">
+    <strong>{notificationTopics[key]} · {pending.channel.label}</strong>
+    <span>{pending.locked?'Сделать обязательным для всех сотрудников?':'Снять блокировку и вернуть каждому прежние настройки?'}</span>
+    <div><button type="button" className="button primary" disabled={busy} onClick={()=>void applyRule()}>{pending.locked?'Сделать обязательным':'Снять блокировку'}</button>
+     <button type="button" className="button secondary" disabled={busy} onClick={()=>setPending(null)}>Отмена</button></div>
+   </div></td></tr>}
+   </Fragment>)}</tbody>
   </table>}
+  {!editing&&<>
   {preferences&&<label>За сколько напоминать о фиксированной задаче
    <select value={preferences.fixedLeadMinutes??30} disabled={busy} onChange={event=>void change({...preferences,fixedLeadMinutes:Number(event.target.value)})}>
     {[5,10,15,30,60,120].map(minutes=><option key={minutes} value={minutes}>{minutes} мин.</option>)}
@@ -160,5 +209,6 @@ export function NotificationSettings({userId}:{userId:string}){
   </label>}
   <DeviceNotifications key={String(preferences?.pushEnabled)} install userId={userId}/>
   <NotificationSound userId={userId}/>
+  </>}
  </section>;
 }

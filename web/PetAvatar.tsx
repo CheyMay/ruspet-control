@@ -45,7 +45,14 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   panel(x-3,y-3,8,8,cream);box(x-1,y-2,3,2,white);
  };
  const cap=(x:number,y:number)=>{
-  if(suit==='santa'||winter){
+  if(skin.id==='petrovich'){
+   panel(x-11,y-10,22,12,'#dc9c40');box(x-8,y-10,16,2,'#ffe899');
+   for(let i=-8;i<=8;i+=4)box(x+i,y-8,2,4,'#ffda68');
+   box(x-10,y-4,20,4,'#a13e30');
+   panel(x-20,y-1,40,6,'#efbb50');box(x-17,y,34,1,cream);
+   for(let i=-16;i<=16;i+=4)box(x+i,y+2,2,2,'#bd722a');
+   box(x+8,y-6,2,4,deep);box(x+10,y-8,4,3,teal);
+  }else if(suit==='santa'||winter){
    panel(x-10,y-7,20,10,coral);
    box(x-6,y-11,13,6,ink);box(x-5,y-10,11,6,coral);
    box(x+3,y-9,9,4,coral);panel(x+8,y-8,7,7,white);
@@ -142,7 +149,15 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  for(const side of [-1,1]){
   const y=motion==='wave'&&side===1?-31+Math.round(Math.sin(phase*Math.PI*6)*5):handsUp?-29+Math.round(Math.sin(t*8)*2*side):-16+Math.round(pulse*side)-breath;
   box(side*17-2,Math.min(y,-21),6,Math.abs(y+21)+4,ink);box(side*18-1,Math.min(y,-20),3,Math.abs(y+20)+2,deep);
-  mitten(side*20,y);
+  if(skin.id==='petrovich'&&side===-1){
+   const lift=handsUp?6:0;
+   box(-26,-33-lift,4,32,ink);box(-25,-33-lift,2,30,'#bf743a');
+   for(const x of [-30,-25,-20]){
+    box(x,-45-lift,3,13,ink);box(x+1,-44-lift,1,12,'#d7e5ed');
+   }
+   panel(-30,-34-lift,13,5,'#abc3d4');
+   box(-25,y-1,8,4,ink);mitten(-23,y);
+  }else mitten(side*20,y);
   panel(side*8-5,-5,11,7,suit==='space'?white:deep);
  }
  frame(teal,deep,glass);
@@ -154,7 +169,13 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   box(-5,-41,10,5,white);
   box(-9,-39,8,4,white);
  }
- if(suit==='master'){
+ if(skin.id==='petrovich'){
+  panel(-13,-12,26,10,'#335781');
+  for(const x of [-10,6]){
+   box(x,-17,5,11,ink);box(x+1,-16,3,9,'#569bd0');box(x+1,-11,3,3,'#ffcf53');
+  }
+  box(-4,-9,8,4,'#517daf');box(-4,-9,8,1,cream);
+ }else if(suit==='master'){
   panel(-14,-17,28,14,'#335582');box(-11,-17,4,10,blue);box(7,-17,4,10,blue);
   box(-10,-14,2,2,yellow);box(8,-14,2,2,yellow);box(-4,-12,8,6,ink);box(-3,-11,6,4,blue);
   if(!handsUp){box(20,-23,3,14,ink);box(21,-22,1,11,steel);box(18,-25,7,4,ink);box(19,-26,2,4,steel);box(23,-26,2,4,steel);}

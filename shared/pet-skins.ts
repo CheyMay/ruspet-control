@@ -11,6 +11,7 @@ export type PetSkin={
 
 export const petSkins:PetSkin[]=[
   {id:'water',name:'Классика',body:'#49c9bc',shade:'#226578',shine:'#b2f3df',costume:'plain',metric:'delivered',goal:0},
+  {id:'petrovich',name:'ПЭТрович',body:'#84bd65',shade:'#32634a',shine:'#d9ef95',costume:'plain',metric:'delivered',goal:0},
   {id:'sprout',name:'ПЭТросток',body:'#d5924e',shade:'#7b4635',shine:'#ffce82',costume:'plain',metric:'delivered',goal:0},
   {id:'tarhun',name:'Тархун',body:'#4cb864',shade:'#156141',shine:'#beef82',costume:'plain',metric:'delivered',goal:1},
   {id:'lemon',name:'Лимонад',body:'#ffd94c',shade:'#b4621d',shine:'#fff6ac',costume:'plain',metric:'delivered',goal:3},
