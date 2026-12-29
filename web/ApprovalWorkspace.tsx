@@ -1,3 +1,4 @@
+import {ActiveFilters,one,many,shortDate} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState,type ComponentProps,type ReactNode} from 'react';
 import {taskNumber} from '../shared/task-number.js';
@@ -31,8 +32,11 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
  };
  const [expanded,setExpanded]=useState(false);
  const [team,setTeam]=useState<'all'|TeamScope>('all');
- const taskIds=team!=='all'&&data.salesTeams?new Set(data.salesTeams[team]):null;
- const visibleApprovals=taskIds?data.approvals.filter(a=>taskIds.has(a.task_id)):data.approvals;
+ const byTeam=(value:typeof team)=>{
+  const taskIds=value!=='all'&&data.salesTeams?new Set(data.salesTeams[value]):null;
+  return taskIds?data.approvals.filter(a=>taskIds.has(a.task_id)):data.approvals;
+ };
+ const visibleApprovals=byTeam(team);
  const myDecision=(a:Approval)=>{
   const task=taskIndex.get(a.task_id);
   return (!task?.workspace_read_only||task.approval_access)&&active(a)&&isWorkingUser(data.user,current(a));
@@ -73,16 +77,19 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
  const tabLabels={open:'Все',mine:'От меня ждут решения',requests:'Я жду решения',history:'История'};
  const states={pending:'На решении',clarification:'Нужно уточнение',approved:'Согласовано',rejected:'Отклонено',stale:'Неактуально',canceled:'Отменено'};
  const state=(a:Approval)=>a.canceled_at?'canceled':active(a)?waiting(a)?'clarification':'pending':a.state==='pending'?'stale':a.state;
- const scoped=visibleApprovals.filter(a=>section==='mine'?myDecision(a):
+ const forTab=(list:Approval[],section:string)=>list.filter(a=>section==='mine'?myDecision(a):
   section==='open'?active(a):section==='requests'?active(a)&&isWorkingUser(data.user,a.requester_id)&&!myDecision(a):!active(a)&&(data.user.role!=='employee'||a.requester_id===data.user.id||a.route.some(step=>step.userId===data.user.id)));
+ const scoped=forTab(visibleApprovals,section);
  const owners=new Set(scoped.map(a=>taskIndex.get(a.task_id)?.assignee_id));
  const actors=new Set(scoped.map(current));
- const items=scoped.filter(a=>{
+ const criteria={query,owner,actor,from,to,status};
+ const narrowed=(list:Approval[],{query,owner,actor,from,to,status}:typeof criteria)=>list.filter(a=>{
   const task=taskIndex.get(a.task_id);
   return (status==='all'||readFilterSelection(status).includes(state(a)))&&(owner==='all'||!!task&&readFilterSelection(owner).includes(task.assignee_id))&&(actor==='all'||readFilterSelection(actor).includes(current(a)??''))&&
    (!from||businessDay(a.created_at)>=from)&&(!to||businessDay(a.created_at)<=to)&&
    matchesFilter(`${a.task_id} ${task?taskNumber(task):''} ${task?.title||''} ${a.reason} ${names.get(task?.assignee_id??'')??''} ${names.get(task?.creator_id??'')??''}`,query.replace(/#/g,''));
  });
+ const items=narrowed(scoped,criteria);
  const selectedType=quickSession?.type??type??(startOnMine||items.some(a=>a.type==='deadline')?'deadline':'completion');
  const queue=items.filter(a=>a.type===selectedType);
  const quickQueue=section==='mine'&&!readOnly?queue.filter(a=>!a.task_change?.routeIssue&&
@@ -116,7 +123,8 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
     {kind.label} <small>{items.filter(a=>a.type===kind.id).length}</small>
    </button>)}</div>
   <FilterPresets scope="approvals" always current={{team,section,type:selectedType,query,owner,actor,from,to,status}} active={filtered}
-   valid={p=>p.team==='all'||!!data.salesTeams}
+   valid={p=>p.team==='all'||!!data.salesTeams?.[p.team]}
+   count={p=>narrowed(forTab(byTeam(p.team),p.section),p).filter(a=>a.type===p.type).length}
    reset={()=>{setQuery('');setOwner('all');setActor('all');setStatus('all');setFrom('');setTo('');setLimit(12);}}
    apply={p=>{
     pushSectionStep({'approval-tab':p.section,'approval-kind':p.type});
@@ -143,6 +151,12 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
      <div className="work-filter-dates"><label>Запрос с<input type="date" aria-label="Дата запроса от" max={to||undefined} value={from} onChange={e=>{setFrom(e.target.value);setLimit(12);}}/></label>
       <label>По<input type="date" aria-label="Дата запроса до" min={from||undefined} value={to} onChange={e=>{setTo(e.target.value);setLimit(12);}}/></label></div>
     </div>}
+   <ActiveFilters changed={()=>setLimit(12)} items={[
+    ...one('Поиск',query,()=>setQuery('')),
+    ...many('Исполнитель',owner,setOwner,id=>names.get(id)??id),...many('Участник шага',actor,setActor,id=>names.get(id)??id),
+    ...many('Состояние',status,setStatus,id=>states[id as keyof typeof states]??id),
+    ...one('Запрос с',shortDate(from),()=>setFrom('')),...one('По',shortDate(to),()=>setTo(''))
+   ]}/>
   </section>
   <div className="approval-list">{queue.slice(0,limit).map(a=><div key={a.id}>{render(a)}</div>)}
    {queue.length>limit&&<button type="button" className="button secondary" onClick={()=>setLimit(limit+12)}>Показать ещё · {Math.min(queue.length-limit,12)}</button>}

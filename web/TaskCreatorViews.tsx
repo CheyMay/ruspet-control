@@ -1,3 +1,4 @@
+import {ActiveFilters,one} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState} from 'react';
 import type {CreatorTaskList,CreatorView,CreatorViewGrant} from '../shared/task-creator-views.js';
@@ -31,10 +32,11 @@ function CreatorTasks({creatorId,open}:{creatorId:string;open:(id:string)=>void}
   }).catch(error=>{if(active)setError(error.message);});
   return()=>{active=false;};
  },[creatorId]);
- const query=search.trim().toLocaleLowerCase('ru-RU');
+ const normalize=(text:string)=>text.trim().toLocaleLowerCase('ru-RU');
  const people=new Map(data?.people.map(person=>[person.id,person.name]));
- const matches=data?.tasks.filter(task=>(!status||task.status===status)&&
-  [taskNumber(task),task.title,people.get(task.assignee_id)??''].some(text=>text.toLocaleLowerCase('ru-RU').includes(query)))??[];
+ const byFilter=(query:string,status:string)=>data?.tasks.filter(task=>(!status||task.status===status)&&
+  [taskNumber(task),task.title,people.get(task.assignee_id)??''].some(text=>text.toLocaleLowerCase('ru-RU').includes(normalize(query))))??[];
+ const matches=byFilter(search,status);
  return <section className="panel" aria-label="Задачи постановщика">
   {error&&<p className="alert error" role="alert">{error}</p>}
   {!data&&!error&&<p role="status">Загружаем задачи…</p>}
@@ -47,7 +49,8 @@ function CreatorTasks({creatorId,open}:{creatorId:string;open:(id:string)=>void}
      {Object.entries(statuses).map(([id,name])=><option value={id} key={id}>{name}</option>)}
     </select></label>
    </div>
-   <FilterPresets scope={'creator-'+creatorId} current={{search,status}} active={!!(search||status)}
+   <ActiveFilters items={one('Поиск',search,()=>{setSearch('');setPage(0);})}/>
+   <FilterPresets count={p=>byFilter(p.search,p.status).length} scope={'creator-'+creatorId} current={{search,status}} active={!!(search||status)}
     apply={p=>{setSearch(p.search);setStatus(p.status);setPage(0);}} reset={()=>{setSearch('');setStatus('');setPage(0);}}/>
    {matches.length?<div className="table-scroll"><table><thead><tr>
     <th scope="col">Задача</th><th scope="col">Исполнитель</th><th scope="col">Крайний срок</th><th scope="col">Статус</th>

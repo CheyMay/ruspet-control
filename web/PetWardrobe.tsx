@@ -1,3 +1,4 @@
+import {storePreference} from './workspace-sync.js';
 import {Check,Gift,LockKeyhole} from 'lucide-react';
 import {useEffect,useState} from 'react';
 import {PetAvatar} from './PetAvatar.js';
@@ -23,7 +24,7 @@ export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday
   function update(patch:Partial<typeof prefs>){
     const value={...prefs,...patch};
     setPrefs(value);
-    try{localStorage.setItem(key,JSON.stringify(value));window.dispatchEvent(new Event(key));}catch{}
+    try{storePreference(key,JSON.stringify(value));window.dispatchEvent(new Event(key));}catch{}
   }
   return {skin,canWear,update,stats,holiday,granted,quiet:prefs.quiet,hideBubbles:prefs.hideBubbles};
 }

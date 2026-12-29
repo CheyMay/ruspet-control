@@ -1,3 +1,4 @@
+import {preferenceRouter} from './workspace-preferences.js';
 import {bitrixStaffSettings,bitrixStaffSettingsInput,linkBitrixStaffProfile,requestBitrixStaffSync,saveBitrixStaffSettings} from './bitrix-staff-settings.js';
 import {canComplete} from '../shared/actions.js';
 import {acceptCreatorHandoff,decideAssigneeChange,requestAssigneeChange,transferTaskRole} from './workflow.js';
@@ -152,6 +153,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.use(partnerPath,partnerTaskRouter());
  app.use('/api/integrations/v1/dialogues',dialogueSourceRouter());
  app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'}));
+ app.use('/api/workspace-preferences',express.json({limit:'256kb'}));
  app.use('/api/tasks/import',express.json({limit:'3mb'}));
  app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});
@@ -218,6 +220,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   const user=await sessionUser(token,allowDemo(req));assert(user,401,'Сессия завершена. Войдите снова.');
   req.actor=workRoutes.has(req.path.split('/')[1]?.toLowerCase())?await workingUser(user):user;next();
  });
+ app.use('/api/workspace-preferences',preferenceRouter());
  app.get('/api/auth/partner/access',async(req,res)=>{
   const settings=!req.actor.root_access&&!managerPreview&&ssoConfigured()?await ssoSettings().catch(()=>null):null;
   res.json({enabled:!!settings&&!!mappedId(settings,req.actor.id)});

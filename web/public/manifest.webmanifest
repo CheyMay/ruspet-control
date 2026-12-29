@@ -3,7 +3,7 @@
   "name": "РУСПЭТ — задачи",
   "short_name": "РУСПЭТ",
   "lang": "ru",
-  "start_url": "/mobile",
+  "start_url": "/?full=1",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f1f5f1",

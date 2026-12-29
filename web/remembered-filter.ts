@@ -1,4 +1,5 @@
-import {useMemo,useState} from 'react';
+import {storePreference} from './workspace-sync.js';
+import {useEffect,useMemo,useState} from 'react';
 
 export function readFilterSelection(value:string):string[]{
  if(!value||value==='all')return [];
@@ -20,9 +21,14 @@ export function useRememberedFilter(userId:string|undefined,field:string,initial
   try{return key?storage.getItem(key)??initial:initial;}catch{return initial;}
  },[key,initial,storage]);
  const [change,setChange]=useState<{key:string|null;value:string}|null>(null);
+ useEffect(()=>{
+  if(!persistent||!key)return;
+  const update=(e:StorageEvent)=>{if(e.key===key)setChange({key,value:e.newValue??initial});};
+  window.addEventListener('storage',update);return()=>window.removeEventListener('storage',update);
+ },[persistent,key,initial]);
  function setValue(value:string){
   setChange({key,value});
-  try{if(key)storage.setItem(key,value);}catch{/* The filter still works in this view. */}
+  try{if(key){if(persistent)storePreference(key,value);else storage.setItem(key,value);}}catch{/* The filter still works in this view. */}
  }
  return [change?.key===key?change.value:stored,setValue] as const;
 }

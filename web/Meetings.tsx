@@ -1,4 +1,5 @@
 import {readFilterSelection,writeFilterSelection} from './remembered-filter.js';
+import {ActiveFilters,one,many,shortDate} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import type {Task,User} from '../shared/types.js';
@@ -431,6 +432,11 @@ export function MeetingList({task,refresh,open,people=[]}:{people?:User[];task?:
     reset={()=>{setPage(0);setQuery('');setParticipant('');setDay('');setType('all');}}
     apply={p=>{setQuery(p.query);setParticipant(p.participant);setDay(p.day);setType(p.type);setPage(0);}}/>
   </div>}
+  {!task&&<ActiveFilters changed={()=>setPage(0)} items={[
+    ...one('Поиск',query,()=>setQuery('')),...one('Дата',shortDate(day),()=>setDay('')),
+    ...many('Участник',participant,setParticipant,id=>people.find(person=>person.id===id)?.name??id,''),
+    ...one('Тезисы',type==='all'?'':type==='summary'?'Есть':'Нет',()=>setType('all'))
+   ]}/>}
   {index&&!loading&&!error&&!shown.length&&<p className="muted">{filtered?'Подходящих совещаний нет.':'Записей пока нет.'}</p>}
   {index&&loading&&<p role="status">Ищем совещания…</p>}
   {index&&(page>0||index.hasMore)&&<div className="calendar-actions meeting-pager">

@@ -36,7 +36,16 @@
   'first-snow':{label:'Первый снег',light:'#eef3f6',dark:'#222d3a'}
  };
  const read=key=>{try{return localStorage.getItem(key);}catch{return null;}};
- const save=(key,value)=>{try{localStorage.setItem(key,value);}catch{/* Keep the selection for this tab. */}};
+ let profileKey='';
+ const serialize=()=>JSON.stringify({theme,wallpaper,...preferences});
+ const save=(key,value)=>{
+  try{
+   if(!profileKey){localStorage.setItem(key,value);return;}
+   const raw=serialize();
+   localStorage.setItem(profileKey,raw);
+   window.dispatchEvent(new CustomEvent('ruspet-preference',{detail:{key:profileKey,value:raw}}));
+  }catch{/* Keep the selection for this tab. */}
+ };
  const valid=(catalog,id,fallback)=>Object.hasOwn(catalog,id)?id:fallback;
  let theme=read('ruspet-theme')==='dark'?'dark':'light';
  let wallpaper='plain';
@@ -45,6 +54,19 @@
   const legacy=valid(accents,read('ruspet-accent'),'green');
   wallpaper=valid(wallpapers,read('ruspet-wallpaper'),'plain');
   for(const mode of ['light','dark'])preferences[mode]={base:valid(bases,read('ruspet-base-'+mode),'forest'),accent:valid(accents,read('ruspet-accent-'+mode),legacy)};
+ }
+ function profile(){
+  theme=read('ruspet-theme')==='dark'?'dark':'light';load();
+  const raw=profileKey&&read(profileKey);
+  if(raw)try{
+   const saved=JSON.parse(raw);
+   theme=saved?.theme==='dark'?'dark':'light';
+   wallpaper=valid(wallpapers,saved?.wallpaper,'plain');
+   for(const mode of ['light','dark'])preferences[mode]={
+    base:valid(bases,saved?.[mode]?.base,'forest'),accent:valid(accents,saved?.[mode]?.accent,'green')
+   };
+  }catch{}
+  apply();
  }
  function apply(){
   const {base,accent}=preferences[theme],baseValues=bases[base][theme],accentValues=accents[accent][theme];
@@ -60,6 +82,11 @@
   window.dispatchEvent(new Event('ruspet-appearance-change'));
  }
  window.ruspetAppearance={
+  bindAccount:key=>{
+   profileKey=key;profile();
+   if(key&&!read(key)&&['theme','accent','base-light','base-dark','accent-dark','accent-light','wallpaper'].some(k=>read('ruspet-'+k)))
+    try{localStorage.setItem(key,serialize());}catch{}
+  },
   bases:Object.entries(bases).map(([id,p])=>({id,label:p.label,light:p.light.slice(0,4),dark:p.dark.slice(0,4)})),
   accents:Object.entries(accents).map(([id,p])=>({id,label:p.label,light:p.light[1],dark:p.dark[0]})),
   wallpapers:Object.entries(wallpapers).map(([id,{label}])=>({id,label})),
@@ -72,6 +99,7 @@
  };
  load();apply();
  window.addEventListener('storage',event=>{
+  if(profileKey){if(event.key===profileKey||event.key===null)profile();return;}
   if(event.key!==null&&!['ruspet-theme','ruspet-accent','ruspet-base-light','ruspet-base-dark','ruspet-accent-light','ruspet-accent-dark','ruspet-wallpaper'].includes(event.key))return;
   theme=read('ruspet-theme')==='dark'?'dark':'light';load();apply();
  });

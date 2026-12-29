@@ -1,3 +1,4 @@
+import {ActiveFilters,one,many} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {TaskId} from './TaskId.js';
@@ -12,12 +13,22 @@ import {TeamScopeSwitch} from './TeamScopeSwitch.js';
 export function QualityWorkspace({data,open,settings}:{data:Bootstrap;open:(id:string,tab?:string)=>void;settings?:()=>void}){
  const manager=data.user.role!=='employee';
  const [scope,setScope]=useRememberedFilter(data.user.id,'QualityWorkspace.scope',manager?'all':'mine'),[owner,setOwner]=useRememberedFilter(data.user.id,'QualityWorkspace.owner','all'),[creator,setCreator]=useRememberedFilter(data.user.id,'QualityWorkspace.creator','all'),[severity,setSeverity]=useRememberedFilter(data.user.id,'QualityWorkspace.severity','all'),[rule,setRule]=useRememberedFilter(data.user.id,'QualityWorkspace.rule','all'),[badness,setBadness]=useRememberedFilter(data.user.id,'QualityWorkspace.badness','all');
+ const byTask=new Map<string,typeof data.findings>();
+ for(const f of data.findings){
+  const found=byTask.get(f.task_id);
+  if(found)found.push(f);else byTask.set(f.task_id,[f]);
+ }
+ const criteria={scope,owner,creator,severity,badness,rule};
+ function select({scope,owner,creator,severity,badness,rule}:typeof criteria){
  const teamIds=data.salesTeams&&isTeamScope(scope)?new Set(data.salesTeams[scope]):null;
  const selectedScope=isTeamScope(scope)||scope==='mine'||scope==='created'?scope:'all';
  const owners=new Set(readFilterSelection(owner)),creators=new Set(readFilterSelection(creator)),rules=new Set(readFilterSelection(rule)),levels=new Set(readFilterSelection(severity));
  const scoped=data.tasks.filter(t=>(manager||t.assignee_id===data.user.id)&&(scope!=='mine'||t.assignee_id===data.user.id)&&(scope!=='created'||t.creator_id===data.user.id)&&(teamIds?teamIds.has(t.id):scope!=='team'||t.assignee_id!==data.user.id)&&(!owners.size||owners.has(t.assignee_id)));
  const visible=scoped.filter(t=>!creators.size||creators.has(t.creator_id));
- const rows=visible.map(t=>({task:t,all:data.findings.filter(f=>f.task_id===t.id)})).filter(row=>row.all.length&&(badness!=='many'||row.all.length>=3)&&(badness!=='week'||taskQueue(row.task,new Date(data.serverTime))==='overdue'&&Date.parse(row.task.deadline!)<Date.parse(data.serverTime)-7*86400000)).map(row=>({...row,findings:row.all.filter(f=>(!levels.size||levels.has(f.severity))&&(!rules.size||rules.has(f.rule)))})).filter(row=>row.findings.length);
+ const rows=visible.map(t=>({task:t,all:byTask.get(t.id)??[]})).filter(row=>row.all.length&&(badness!=='many'||row.all.length>=3)&&(badness!=='week'||taskQueue(row.task,new Date(data.serverTime))==='overdue'&&Date.parse(row.task.deadline!)<Date.parse(data.serverTime)-7*86400000)).map(row=>({...row,findings:row.all.filter(f=>(!levels.size||levels.has(f.severity))&&(!rules.size||rules.has(f.rule)))})).filter(row=>row.findings.length);
+ return {owners,creators,levels,rules,scoped,rows,selectedScope,teamIds} as const;
+ }
+ const {owners,creators,levels,rules,scoped,rows,selectedScope,teamIds}=select(criteria);
  const name=(id:string)=>data.users.find(u=>u.id===id)?.name||id;
  const labels:Record<string,string>={critical:'Критично',warning:'Требует внимания',info:'Справочно'};
  return <><div className="info-banner"><div><strong>Нарушения по задачам</strong><p>Откройте задачу, чтобы посмотреть нарушение или ответ исполнителя.</p></div>{manager&&settings&&<button className="text-button" onClick={settings}>Правила контроля</button>}</div>
@@ -31,7 +42,13 @@ export function QualityWorkspace({data,open,settings}:{data:Bootstrap;open:(id:s
    <label>Особенности<select aria-label="Особенности нарушения" value={badness} onChange={e=>setBadness(e.target.value)}><option value="all">Любое нарушение</option><option value="many">Три и более нарушений</option><option value="week">Просрочка больше недели</option></select></label>
    <SearchFilter caption="Правило" label="Правило" values={[...rules]} onChange={ids=>setRule(writeFilterSelection(ids))} empty={{value:'all',label:'Все правила'}} options={Array.from(new Map(data.findings.map(f=>[f.rule,f.message])),([value,label])=>({value,label}))}/>
   </div>
-  <FilterPresets scope="quality" current={{scope,owner,creator,severity,badness,rule}}
+  <ActiveFilters items={[
+   ...many('Исполнитель',owner,setOwner,name),...many('Постановщик',creator,setCreator,name),
+   ...many('Серьёзность',severity,setSeverity,id=>labels[id]??id),
+   ...one('Особенности',badness==='all'?'':badness==='many'?'Три и более нарушений':'Просрочка больше недели',()=>setBadness('all')),
+   ...many('Правило',rule,setRule,id=>data.findings.find(f=>f.rule===id)?.message??id)
+  ]}/>
+  <FilterPresets scope="quality" current={criteria} count={p=>select(manager?p:{...p,scope:'mine',owner:'all'}).rows.length}
    active={scope!==(manager?'all':'mine')||[owner,creator,severity,badness,rule].some(v=>v!=='all')}
    reset={()=>{setScope(manager?'all':'mine');setOwner('all');setCreator('all');setSeverity('all');setBadness('all');setRule('all');}}
    apply={p=>{setScope(manager?p.scope:'mine');setOwner(manager?p.owner:'all');setCreator(p.creator);setSeverity(p.severity);setBadness(p.badness);setRule(p.rule);}}/>

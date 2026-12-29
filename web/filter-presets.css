@@ -81,6 +81,38 @@ dialog.preset-dialog {
 .notice-search {display:flex;flex-wrap:wrap;align-items:center;margin-block:10px;gap:8px 18px}
 .notice-search input[type=search] {flex:1 1 270px;min-width:0}
 .notice-search .preset-bar {flex:1 1 375px}
+.preset-shortcut .preset-count {
+ flex:none;min-width:20px;text-align:center;padding:2px 6px;border-radius:10px;
+ color:var(--theme-text);background:color-mix(in srgb,var(--theme-accent) 13%,transparent);
+ font-variant-numeric:tabular-nums;font-weight:600;font-size:12px;
+}
+.preset-apply small {display:block;font-weight:400;color:var(--theme-text-secondary);margin-top:3px}
+.preset-dialog .preset-list label.preset-check {padding:8px;cursor:pointer}
+.preset-dialog .preset-list input[type=radio] {flex:none;width:17px;height:17px;accent-color:var(--theme-accent)}
+.criteria-row {
+ display:flex;align-items:center;flex-wrap:wrap;gap:6px;grid-column:1/-1;
+ min-width:0;padding:4px 16px 12px;
+}
+.approval-queue-tools .criteria-row {padding:10px 0 0}
+.criteria-row button.criterion {
+ display:inline-flex;align-items:center;gap:7px;min-height:31px;max-width:min(100%,310px);
+ background:var(--theme-surface-soft);border:1px solid var(--theme-border);border-radius:8px;
+ color:var(--theme-text);cursor:pointer;font-size:13px;font-weight:500;line-height:1.35;padding:5px 9px;
+}
+.criterion span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.criterion svg {flex:none;color:var(--theme-text-secondary)}
+.criteria-row button.criterion:hover {border-color:var(--theme-accent);color:var(--theme-accent)}
+.task-panel td button.filter-value {
+ background:none;color:inherit;border:0;min-height:0;max-width:100%;padding:2px 0;cursor:pointer;
+ white-space:normal;overflow-wrap:anywhere;text-align:left;font:inherit;line-height:inherit;
+ text-decoration:underline dotted color-mix(in srgb,currentColor 34%,transparent);text-underline-offset:3px;
+}
+.task-panel td button.filter-value + .filter-value {display:block}
+.task-panel td button.filter-value:is(:hover,:focus-visible) {color:var(--theme-accent);text-decoration-style:solid}
+@media(max-width:720px){
+ .criteria-row button.criterion,.preset-bar button.preset-shortcut {min-height:38px}
+ .criteria-row {padding-inline:10px}
+}
 @media(max-width:600px){
  main .tabs.approval-kind-tabs,main .tabs.notice-filters,main .tabs:has(+.task-panel) {
   flex-wrap:wrap;gap:0 12px;overflow:visible;

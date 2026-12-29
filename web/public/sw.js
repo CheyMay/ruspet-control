@@ -17,7 +17,8 @@ self.addEventListener('push',event=>{
 self.addEventListener('notificationclick',event=>{
  event.notification.close();
  event.waitUntil((async()=>{
-  const url=new URL(event.notification.tag==='ruspet-task-acceptance'?'/?view=tasks&scope=mine&filter=unaccepted':event.notification.tag==='ruspet-staff-review'?'/?view=registrations':/Android|iPhone|iPad|Mobile/i.test(self.navigator.userAgent)?'/mobile?view=notifications':'/?view=notifications&full=1',self.location.origin);
+  const url=new URL(event.notification.tag==='ruspet-task-acceptance'?'/?view=tasks&scope=mine&filter=unaccepted':event.notification.tag==='ruspet-staff-review'?'/?view=registrations':'/?view=notifications&full=1',self.location.origin);
+  url.searchParams.set('full','1');
   const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});
   const existing=clients.find(client=>client.url===url.href);
   if(existing)await existing.focus();

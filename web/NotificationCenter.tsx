@@ -1,3 +1,4 @@
+import {ActiveFilters,one} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {Fragment,useEffect,useRef,useState} from 'react';
 import {notificationTopics,type NotificationPreferences,type NotificationTopic} from '../shared/notification-settings.js';
@@ -25,10 +26,10 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
  const [query,setQuery]=useState('');
  const search=query.trim().replace(/^#/,'');
  const tasks=new Map(decisions?.tasks.map(t=>[t.id,t]));
- function matches(body:string,taskId?:string|null){
-  if(!search)return true;
+ function matches(body:string,taskId?:string|null,searchText=search){
+  if(!searchText)return true;
   const task=taskId?tasks.get(taskId):null;
-  return matchesFilter([body,taskId,task?.title,task&&taskNumber(task)].join(' '),search);
+  return matchesFilter([body,taskId,task?.title,task&&taskNumber(task)].join(' '),searchText);
  }
  const requests=approvalFilter?(decisions?.[filter]??[]).filter(r=>matches(r.reason,r.task_id)):[];
  const visible=approvalFilter?[]:(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread)
@@ -94,10 +95,15 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
   {error&&<p className="alert error" role="alert">{error}</p>}
   <div className="notice-search">
    <input type="search" aria-label="Поиск уведомлений" placeholder="Текст уведомления или номер задачи" value={query} onChange={e=>setQuery(e.target.value)}/>
-   <FilterPresets scope="notices" current={{filter,query}} active={!!query||filter!=='new'}
+   <FilterPresets scope="notices" count={p=>{
+    const q=p.query.trim().replace(/^#/,'');
+    if(p.filter==='incoming'||p.filter==='outgoing')return (decisions?.[p.filter]??[]).filter(r=>matches(r.reason,r.task_id,q)).length;
+    return (p.filter==='new'?ownUnread:items).filter(r=>(p.filter!=='important'||r.important)&&matches(r.body,r.task_id,q)).length;
+   }} current={{filter,query}} active={!!query||filter!=='new'}
     reset={()=>{setFilter('new');setQuery('');}} valid={p=>!!decisions||!['incoming','outgoing'].includes(p.filter)}
     apply={p=>{setFilter(p.filter);setQuery(p.query);}}/>
   </div>
+  <ActiveFilters items={one('Поиск',query,()=>setQuery(''))}/>
   {approvalFilter&&requests.map(request=>{
    const task=decisions?.tasks.find(task=>task.id===request.task_id);
    return task&&<article className="notice-group" key={request.id}><Bell size={17}/><div>

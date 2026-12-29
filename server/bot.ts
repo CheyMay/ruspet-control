@@ -53,7 +53,7 @@ export async function botView(u:User,ch:string,p:Payload={op:'home'}):Promise<Bo
  if(p.id&&(taskScreens.includes(p.op)||p.op==='task_reminders'))p={...p,id:await resolveTaskNumber(p.id)};
  const result=await renderView(u,ch,p);
  if(p.id&&(taskScreens.includes(p.op)||p.op==='task_reminders'))await saveDialog(pool,u,ch,{payload:{op:'context',id:p.id},fields:[],index:0,values:{}},15);
- if(p.op==='home'&&process.env.PUBLIC_ORIGIN)result.links=[...(result.links||[]),{text:'Открыть мобильную версию',url:new URL('/mobile',process.env.PUBLIC_ORIGIN).href},{text:'Клиенты',url:new URL('/?view=okb&full=1',process.env.PUBLIC_ORIGIN).href}];
+ if(p.op==='home'&&process.env.PUBLIC_ORIGIN)result.links=[...(result.links||[]),{text:'Открыть РУСПЭТ',url:new URL('/?full=1',process.env.PUBLIC_ORIGIN).href},{text:'Клиенты',url:new URL('/?view=okb&full=1',process.env.PUBLIC_ORIGIN).href}];
  if(p.op==='home'&&(await pool.query("SELECT 1 FROM client_request_checks WHERE user_id=$1 AND day=$2",[u.id,businessDay(new Date())])).rowCount){
   result.buttons.push(...(await screen(u,ch,'',[[button('Вечерний вопрос о клиентах','client_requests')]])).buttons);
  }

@@ -96,7 +96,7 @@ test('a trusted legacy Telegram binding can confirm mobile login without first o
  assert.equal(result.status,200);
  assert.equal((await result.json()).user.id,user.id);
  const {botView}=await import('../server/bot.js');
- assert((await botView(user,'telegram:81003')).links?.some(link=>link.url==='https://qr.example/mobile'));
+ assert((await botView(user,'telegram:81003')).links?.some(link=>link.url==='https://qr.example/?full=1'));
 });
 
 test('expiry, regeneration, explicit cancellation and logout invalidate outstanding approvals',async()=>{

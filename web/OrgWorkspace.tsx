@@ -1,3 +1,4 @@
+import {ActiveFilters,one} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
@@ -43,9 +44,12 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
  }).join(' · ');
  const unassigned=new Set(people.filter(person=>!person.bitrix_departments?.some(dept=>paths.has(dept.id))).map(person=>person.id));
  const activeDepartment=department==='unassigned'||paths.has(department)?department:'';
+ function directory(activeDepartment:string,query:string){
  const selected=activeDepartment==='unassigned'?unassigned:members.get(activeDepartment);
- const visible=people.filter(p=>(!activeDepartment||selected?.has(p.id))&&
+ return people.filter(p=>(!activeDepartment||selected?.has(p.id))&&
   matchesFilter([p.name,p.position,departmentNames(p),roleLabels[p.role]].join(' '),query));
+ }
+ const visible=directory(activeDepartment,query);
  const leadOptions=people.map(m=>({value:m.id,label:m.name,hint:[m.position,m.branch_id].filter(Boolean).join(' · ')}));
  const peopleByBitrixId=new Map(people.map(person=>[person.bitrix_user_id,person.name]));
  const childrenByParent=new Map<string,BitrixWorkDepartment[]>();
@@ -95,7 +99,9 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
     <ul>{(childrenByParent.get('')??[]).map(node=>departmentNode(node))}</ul>
    </nav>}
    <div className="filters"><input aria-label="Найти сотрудника" placeholder="Имя, подразделение или должность" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-   <FilterPresets scope="directory" current={{query,department:activeDepartment}} active={!!(query||activeDepartment)}
+   <ActiveFilters items={one('Поиск',query,()=>setQuery(''))}/>
+   <FilterPresets scope="directory" count={data?p=>directory(p.department,p.query).length:undefined}
+    valid={p=>!p.department||p.department==='unassigned'||paths.has(p.department)} current={{query,department:activeDepartment}} active={!!(query||activeDepartment)}
     reset={()=>{setQuery('');setDepartment('');}} apply={p=>{setQuery(p.query);setDepartment(p.department);}}/>
    {!data&&!error&&<p>Загружаем сотрудников…</p>}
    {data&&visible.length===0&&<p className="muted">В этой выборке нет сотрудников.</p>}
@@ -140,7 +146,8 @@ export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>vo
   if(key==='today')return entry.status==='active'&&!!entry.deadline&&businessDay(entry.deadline)===today;
   return entry.status===key;
  };
- const waiting=intake?.filter(row=>[row.title,row.number,row.reason].some(text=>text.toLowerCase().includes(query.trim().toLowerCase())));
+ const byIntake=(query:string)=>intake?.filter(row=>[row.title,row.number,row.reason].some(text=>text.toLowerCase().includes(query.trim().toLowerCase())));
+ const waiting=byIntake(query);
  async function take(row:DelegationIntake[number]){
   setTaking(row.id);setError('');setTakenNotice('');
   try{
@@ -150,13 +157,16 @@ export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>vo
   }catch(e){setError(errorText(e));}
   finally{setTaking(null);}
  }
- const visible=entries?.filter(row=>matches(row,filter)&&[row.title,row.assignee,row.id,row.sourceTitle].some(text=>text?.toLowerCase().includes(query.trim().toLowerCase())));
+ const issued=(query:string,filter:keyof typeof filters)=>entries?.filter(row=>matches(row,filter)&&[row.title,row.assignee,row.id,row.sourceTitle].some(text=>text?.toLowerCase().includes(query.trim().toLowerCase())));
+ const visible=issued(query,filter);
  return <section className="panel automation-settings"><h2>Мои поручения</h2><p className="muted">Ваши поручения и поручения руководителей, которых вы сейчас замещаете.</p>
   <div className="tabs"><button className={intakeView?'selected':''} type="button" onClick={()=>setIntakeView(true)}>На разборе<span>{intake?.length??'—'}</span></button>{Object.entries(filters).map(([id,label])=><button className={!intakeView&&id===filter?'selected':''} key={id} onClick={()=>{setFilter(id as keyof typeof filters);setIntakeView(false);}}>{label}<span>{entries?.filter(row=>matches(row,id as keyof typeof filters)).length??'—'}</span></button>)}</div>
   <div className="filters"><input aria-label="Поиск поручения" placeholder="Задача, номер или исполнитель" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
-  <FilterPresets scope="delegations" current={{query,filter}} active={!!(query||filter!=='all')}
-   reset={()=>{setQuery('');setFilter('all');}} apply={p=>{setQuery(p.query);setFilter(p.filter);}}/>
+  <ActiveFilters items={one('Поиск',query,()=>setQuery(''))}/>
+  <FilterPresets scope="delegations" current={{query,filter,intakeView}} active={!!(query||intakeView||filter!=='all')}
+   count={entries&&intake?p=>(p.intakeView?byIntake(p.query):issued(p.query,p.filter))?.length??0:undefined}
+   reset={()=>{setQuery('');setFilter('all');setIntakeView(false);}} apply={p=>{setQuery(p.query);setFilter(p.filter);setIntakeView(p.intakeView);}}/>
   {takenNotice&&<p role="status">{takenNotice}</p>}
   {!entries&&!error&&<p>Загружаем поручения…</p>}
   {intakeView&&waiting?.length===0&&<p>Задач для делегирования в этой выборке нет.</p>}

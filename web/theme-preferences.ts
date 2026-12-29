@@ -4,6 +4,7 @@ type Wallpaper={id:string;label:string};
 type BasePalette={id:string;label:string;light:string[];dark:string[]};
 type AccentPalette={id:string;label:string;light:string;dark:string};
 type AppearanceController={
+ bindAccount?:(key:string)=>void;
  bases:BasePalette[];accents:AccentPalette[];wallpapers:Wallpaper[];
  getSnapshot:()=>string;subscribe:(listener:()=>void)=>()=>void;
  setTheme:(theme:ThemeMode)=>void;setBase:(id:string)=>void;setAccent:(id:string)=>void;

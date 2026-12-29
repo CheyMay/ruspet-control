@@ -24,7 +24,7 @@ export function Dashboard({data,now,go}:{data:Bootstrap;now:Date;go:(filter:stri
  const risk=tasks.filter(task=>task.customer_risk&&(task.status==='active'||task.status==='review')).length;
 
  return <div className="task-metrics-content">
-  <FilterPresets scope="dashboard" current={{owner,tab}} active={owner!=='all'||tab!=='control'}
+  <FilterPresets scope="dashboard" count={p=>data.tasks.filter(task=>task.status==='active'&&(p.owner==='all'||task.assignee_id===p.owner)).length} current={{owner,tab}} active={owner!=='all'||tab!=='control'}
    reset={()=>{setOwner('all');setTab('control');}} apply={p=>{setOwner(p.owner);setTab(p.tab);}}/>
   <div className="dashboard-toolbar">
    <EmployeeFilter label="Исполнитель в сводке" value={owner} onChange={setOwner}

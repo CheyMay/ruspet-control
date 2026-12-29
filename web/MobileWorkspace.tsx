@@ -23,14 +23,14 @@ export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectio
  const openTask=(id:string)=>location.assign('/?'+new URLSearchParams({view:'tasks',full:'1',task:id}));
  return <main className="mobile-workspace">
   <header className="mobile-workspace-header">
-   <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<div><strong>РУСПЭТ</strong><small>{accountName(user.name)}</small></div></div>
+   <div className="mobile-workspace-name">{(calendar||guide||notices||account)&&<a href="/mobile?compact=1" className="icon-button mobile-menu-link" aria-label="К рабочему боту"><ArrowLeft size={20}/></a>}<div><strong>РУСПЭТ</strong><small>{accountName(user.name)}</small></div></div>
    <div className="mobile-workspace-links">
     <MeetingsButton key={accountUserId(user)} ownerId={accountUserId(user)} mobile/>
     <button type="button" className="icon-button" aria-label="Команды и поиск" onClick={onSearch}><Search size={18}/></button>
     {!guide&&<a href="/?view=okb&full=1" className="icon-button" aria-label="Клиенты"><Users size={18}/></a>}
     {!guide&&analytics&&<a href="/?view=analytics" className="icon-button mobile-analytics-link" aria-label="Аналитика"><ChartNoAxesCombined size={18}/></a>}
-    {!calendar&&<a href={user.root_access&&!user.owner_account_id?'/time':'/mobile?view=calendar'} className="icon-button" aria-label="Мой календарь"><CalendarDays size={18}/></a>}
-    <a href="/mobile?view=notifications" className="icon-button notification-button" aria-label="Уведомления"><Bell size={18}/>{unread&&<i/>}</a>
+    {!calendar&&<a href={user.root_access&&!user.owner_account_id?'/time':'/mobile?compact=1&view=calendar'} className="icon-button" aria-label="Мой календарь"><CalendarDays size={18}/></a>}
+    <a href="/mobile?compact=1&view=notifications" className="icon-button notification-button" aria-label="Уведомления"><Bell size={18}/>{unread&&<i/>}</a>
     {accountMenu}
    </div>
   </header>
@@ -44,7 +44,7 @@ export function MobileWorkspace({accountMenu,user,refresh,items,unread,connectio
    {reminders?<ReminderInbox userId={user.id} open={openTask} onChange={refresh}/>:
     <NotificationCenter userId={user.id} items={items} readOnly={false} refresh={refresh} open={openTask}/>}
    <details className="mobile-device-notifications"><summary>Настройки каналов</summary><NotificationSettings userId={user.id}/></details>
-   <a className="button secondary" href="/mobile?view=account">Вход и пароль</a>
+   <a className="button secondary" href="/mobile?compact=1&view=account">Вход и пароль</a>
   </>:<BotConversation mobile initial={lesson==='phoneDecision'?'inbox':'home'} textDraft={new URLSearchParams(location.search).get('draft')==='text'} refresh={refresh}/>}
   {tour&&<WorkspaceTour steps={tour.steps} index={tour.index} change={index=>showTour(tour.steps,index)} end={()=>{setTour(null);setScreen('guide');window.scrollTo(0,0);}}/>}
  </main>;

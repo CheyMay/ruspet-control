@@ -6,7 +6,7 @@ export function Appearance(){
  const {theme,base,accent,wallpaper}=useAppearance(),controller=window.ruspetAppearance;
  const mode=theme==='dark'?'тёмной':'светлой';
  return <section className="panel automation-settings appearance-settings">
-  <div className="appearance-heading"><div><h2>Оформление</h2><p className="muted">Сейчас настраивается палитра {mode} темы. Выбор для светлой и тёмной темы сохраняется отдельно в этом браузере.</p></div><span className="appearance-mode">{theme==='dark'?'Тёмная тема':'Светлая тема'}</span></div>
+  <div className="appearance-heading"><div><h2>Оформление</h2><p className="muted">Сейчас настраивается палитра {mode} темы. Для светлой и тёмной темы можно выбрать разные цвета. Оформление синхронизируется между вашими устройствами.</p></div><span className="appearance-mode">{theme==='dark'?'Тёмная тема':'Светлая тема'}</span></div>
   <fieldset className="appearance-group"><legend>Основной цвет · для {mode} темы</legend><p className="muted">Фон рабочего пространства, панели, окна, таблицы и поля.</p>
    <div className="base-palette-options" role="group" aria-label={`Основной цвет ${mode} темы`}>{controller.bases.map(p=><button type="button" key={p.id} className="base-palette" aria-pressed={base===p.id} onClick={()=>controller.setBase(p.id)}>
     <span className="base-palette-swatch" aria-hidden="true" style={{'--palette-bg':p[theme][0],'--palette-surface':p[theme][1],'--palette-soft':p[theme][2],'--palette-raised':p[theme][3]} as CSSProperties}><i/><i/><i/></span>

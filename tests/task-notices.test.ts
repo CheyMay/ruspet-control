@@ -999,7 +999,8 @@ test('push invitations are daily, target active accounts without push and stop a
  };
  try{
   await db.pool.query('UPDATE telegram_settings SET delivery=true,task_delivery=false,deadline_delivery=false WHERE id=1');
-  await db.pool.query('UPDATE notification_preferences SET telegram_digest=false WHERE user_id=$1',[worker.id]);
+  await db.pool.query(`INSERT INTO notification_preferences(user_id,telegram_digest) VALUES($1,false)
+   ON CONFLICT(user_id) DO UPDATE SET telegram_digest=false`,[worker.id]);
   await deliver(at(day,'10:01'));
   assert(!sent.some(message=>message.chat_id===chat&&message.text===first.body));
   await db.pool.query('UPDATE notification_preferences SET telegram_digest=true WHERE user_id=$1',[worker.id]);
@@ -1007,7 +1008,7 @@ test('push invitations are daily, target active accounts without push and stop a
   const invitations=sent.filter(message=>message.chat_id===chat&&message.text===first.body);
   assert.equal(invitations.length,1);
   assert.equal(invitations[0].chat_id,chat);
-  assert.equal(invitations[0].reply_markup.inline_keyboard[0][0].url,'https://127.0.0.1:4311/mobile?view=notifications&setup=1');
+  assert.equal(invitations[0].reply_markup.inline_keyboard[0][0].url,'https://127.0.0.1:4311/?view=notifications&setup=1&full=1');
  }finally{
   globalThis.fetch=originalFetch;
   if(originalToken===undefined)delete process.env.TELEGRAM_BOT_TOKEN;else process.env.TELEGRAM_BOT_TOKEN=originalToken;

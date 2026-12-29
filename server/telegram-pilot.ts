@@ -380,7 +380,7 @@ async function deliverPushInvitations(now:Date){
   });
   if(!claimed)continue;
   try{
-   const url=new URL('/mobile?view=notifications&setup=1',publicOrigin()).href;
+   const url=new URL('/?view=notifications&setup=1&full=1',publicOrigin()).href;
    const sent=await send(row.chat_id,{text:row.body,buttons:[],links:[{text:'Включить уведомления',url}]});
    await pool.query("UPDATE telegram_delivery SET state='sent',message_id=$2,sent_at=now() WHERE id=$1",[id,sent.message_id]);
   }catch(error){

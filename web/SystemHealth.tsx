@@ -1,3 +1,4 @@
+import {ActiveFilters,one} from './ActiveFilters.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
@@ -249,13 +250,15 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
  }
  const entries=value?.map(person=>({person,login:staffLogin(person)}));
  const working=entries?.filter(({person})=>person.work_controlled)??[];
- const scoped=entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!person.work_controlled:group==='bitrix'?!!person.bitrix_external_id:person.work_groups?.includes(group)));
+ const inGroup=(group:typeof criteria.group)=>entries?.filter(({person})=>group==='all'||(group==='work'?person.work_controlled:group==='off'?!person.work_controlled:group==='bitrix'?!!person.bitrix_external_id:person.work_groups?.includes(group)));
+ const criteria={query,group,access,sort};
+ const scoped=inGroup(group);
  const counts={all:scoped?.length??0,ready:0,setup:0,disabled:0};
  for(const entry of scoped??[])counts[entry.login.state]++;
  const rank=sort==='ready'?['ready','setup','disabled']:['setup','disabled','ready'];
- const people=scoped?.filter(({person:p,login})=>(access==='all'||access===login.state)&&
-  matchesFilter([p.name,p.position,p.branch_id,workDepartments(p.bitrix_profile),p.bitrix_external_id,roles[p.role],login.label,...(p.work_groups??[]).map(g=>groupLabels[g]),...p.accounts.map(a=>a.username)].join(' '),query))
-  .sort((a,b)=>(sort==='name'?0:rank.indexOf(a.login.state)-rank.indexOf(b.login.state))||a.person.name.localeCompare(b.person.name,'ru'));
+ const matchPeople=(scoped:typeof entries,query:string,access:string)=>scoped?.filter(({person:p,login})=>(access==='all'||access===login.state)&&
+  matchesFilter([p.name,p.position,p.branch_id,workDepartments(p.bitrix_profile),p.bitrix_external_id,roles[p.role],login.label,...(p.work_groups??[]).map(g=>groupLabels[g]),...p.accounts.map(a=>a.username)].join(' '),query));
+ const people=matchPeople(scoped,query,access)?.sort((a,b)=>(sort==='name'?0:rank.indexOf(a.login.state)-rank.indexOf(b.login.state))||a.person.name.localeCompare(b.person.name,'ru'));
  return <section className="panel automation-settings">
   <div className="automation-heading"><div><h2>Сотрудники и права</h2><p className="muted">Вход, Telegram, роль и контроль сроков по каждому сотруднику.</p></div>
    <div className="task-scope-actions"><button className="button primary" onClick={()=>setDraft(true)}>Добавить сотрудника</button>
@@ -312,7 +315,8 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
      <option value="name">По имени</option><option value="ready">С входом сначала</option><option value="setup">Без входа сначала</option>
     </select>
    </div>
-   <FilterPresets scope="accounts" current={{query,access,group,sort}} active={!!(query||access!=='all'||group!=='all'||sort!=='name')}
+   <ActiveFilters items={one('Поиск',query,()=>setQuery(''))}/>
+   <FilterPresets scope="accounts" current={criteria} count={p=>matchPeople(inGroup(p.group),p.query,p.access)?.length??0} active={!!(query||access!=='all'||group!=='all'||sort!=='name')}
     reset={()=>{setAccess('all');setGroup('all');setQuery('');setSort('name');}}
     apply={p=>{setQuery(p.query);setAccess(p.access);setGroup(p.group);setSort(p.sort);}}/>
    <div className="table-scroll"><DataTable name="staff" labels={["Сотрудник и должность","Права в системе","Контроль сроков","Вход в панель","Telegram","Просмотр"]} defaults={[205,165,152,160,150,165]}>{people.map(({person:p,login})=>{

@@ -79,7 +79,7 @@ export function AccountMenu({user,pet,busy,preview,logout,settings,demo,mobile}:
      <Shirt/>Гардероб ПЭТи<ChevronRight/>
     </button>
    </>}
-   {mobile&&<><hr/><a href="/mobile?view=guide"><BookOpen/>Гайд</a><a href="/?view=full"><Monitor/>Полная версия</a></>}
+   {mobile&&<><hr/><a href="/mobile?compact=1&view=guide"><BookOpen/>Гайд</a><a href="/?full=1"><Monitor/>Полная версия</a></>}
    {logout&&<><hr/>{confirm?<div className="confirm-signout">
     <strong>Выйти из аккаунта?</strong>
     <button type="button" onClick={()=>setConfirm(false)}>Остаться</button>
