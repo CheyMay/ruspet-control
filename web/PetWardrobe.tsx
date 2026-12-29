@@ -32,14 +32,17 @@ export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday
 export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof usePetPreferences>;reset:()=>void}){
   const {skin,canWear,update,stats,quiet,hideBubbles,holiday,granted}=preferences;
   const [preview,setPreview]=useState(skin);
+  const [replay,setReplay]=useState(0);
   const unlocked=availableSkin(preview,stats),gifted=granted.includes(preview.id);
   const seasonal=holiday&&preview.id==='santa'&&!unlocked&&!gifted;
   const worn=skin===preview;
   return <section className="pet-wardrobe" aria-label="Гардероб ПЭТи">
     <div className="pet-fitting">
-      <PetAvatar skin={preview} burst="celebrate" quiet={quiet}/>
+      <PetAvatar skin={preview} burst="celebrate" motionKey={String(replay)} quiet={quiet}/>
       <div>
         <h3>{preview.name}</h3>
+        {preview.trick&&<p>{preview.trick}</p>}
+        {preview.trick&&!quiet&&<button type="button" className="pet-link" onClick={()=>setReplay(n=>n+1)}>Ещё раз</button>}
         <p>{!preview.goal?'Доступен с первого дня':unlocked?'Получен за достижения':gifted?'Подарок от владельца':
           skinRule[preview.metric]+' · '+countFor(preview,stats)+' из '+preview.goal}</p>
         {seasonal&&<p>Праздничная примерка до 10 января</p>}
@@ -48,11 +51,11 @@ export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof u
           <span className="pet-locked">Пока только примерка</span>}
       </div>
     </div>
-    {['Базовые образы','Премиум'].map((title,index)=><div key={title}>
+    {['Базовые образы','Профессии','Герои','Премиум'].map(title=><div key={title}>
       <h3>{title}</h3>
-      <div className="pet-looks">{petSkins.filter(item=>(item.costume==='plain')===(index===0)).map(item=>
+      <div className="pet-looks">{petSkins.filter(item=>(item.series??(item.costume==='plain'?'Базовые образы':'Премиум'))===title).map(item=>
         <button type="button" key={item.id} aria-pressed={preview===item} onClick={event=>{
-          setPreview(item);
+          setPreview(item);setReplay(n=>n+1);
           event.currentTarget.closest('.pet-progress-panel')?.scrollTo({top:0});
         }}>
           <PetAvatar skin={item}/>

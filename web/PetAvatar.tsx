@@ -1,4 +1,5 @@
 import {useEffect,useRef} from 'react';
+import {costumeArt} from './pet-costumes.js';
 import type {PetSkin} from '../shared/pet-skins.js';
 import type {PetMotion} from './pet-work.js';
 
@@ -44,7 +45,9 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  const mitten=(x:number,y:number)=>{
   panel(x-3,y-3,8,8,cream);box(x-1,y-2,3,2,white);
  };
+ const art=skin.series?costumeArt(skin,{box,panel,dot},motion,phase,breath):null;
  const cap=(x:number,y:number)=>{
+  if(art){art.hat(x,y);return;}
   if(skin.id==='petrovich'){
    panel(x-11,y-10,22,12,'#dc9c40');box(x-8,y-10,16,2,'#ffe899');
    for(let i=-8;i<=8;i+=4)box(x+i,y-8,2,4,'#ffda68');
@@ -100,6 +103,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  }
  const lean=motion==='peek'?Math.round(pulse*8):motion==='look'||motion==='wave'||motion==='wink'?Math.round(pulse*3):0;
  ctx.translate(wobble+lean,bob);
+ art?.back();
  if(sprout){
   // The ribbed cap is the planter. The trunk bends independently of its base.
   ctx.save();ctx.translate(-wobble-lean,-bob);
@@ -169,7 +173,9 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   box(-5,-41,10,5,white);
   box(-9,-39,8,4,white);
  }
- if(skin.id==='petrovich'){
+ if(art){
+  art.uniform();
+ }else if(skin.id==='petrovich'){
   panel(-13,-12,26,10,'#335781');
   for(const x of [-10,6]){
    box(x,-17,5,11,ink);box(x+1,-16,3,9,'#569bd0');box(x+1,-11,3,3,'#ffcf53');
@@ -225,6 +231,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  box(-14,-31,28,1,white);box(-14,-18,28,1,peach);
  box(-13,-23,4,2,'#ef917b');box(9,-23,4,2,'#ef917b');
  }
+ art?.face();
  const blink=motion==='sleep'||(moving?phase>.37&&phase<.46:seconds%3.8>3.6);
  const glance=seconds%8;
  for(const side of [-1,1]){
@@ -307,6 +314,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   }
   if(joy||motion==='wave'){dot(sway+1,y-8,white);box(sway,y-9,3,3,gold);}
  }else cap(Math.round(fly*6),Math.round(-46-fly*22));
+ art?.action();
  if(nuka&&moving&&!blast&&motion!=='sleep'){
   const angle=phase*Math.PI*2;
   const x=22*Math.cos(angle),y=-51+8*Math.sin(angle);
@@ -316,7 +324,7 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  if(suit==='santa'&&moving){
   for(let i=0;i<7;i++)dot(12*(i%2?1:-1)+Math.sin(i*12)*16,-65+(i*19+phase*52)%60,white);
  }
- if(joy||suit==='gold'&&moving){
+ if(!art&&joy||suit==='gold'&&moving){
   for(let i=0;i<5;i++)dot((i%2?1:-1)*(20+i*3),-42+Math.sin(t*5+i)*9,i%2?white:gold);
  }
  if(motion==='paper'||motion==='pile'){
