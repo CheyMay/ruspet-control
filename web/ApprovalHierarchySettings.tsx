@@ -32,8 +32,7 @@ export function ApprovalHierarchySettings({users}:{users:User[]}){
   catch(e){setError((e as Error).message);}
   finally{setBusy(false);}
  }
- const options=(choose:(person:User)=>boolean)=>users.filter(person=>!person.root_access&&choose(person))
-  .map(person=><option key={person.id} value={person.id}>{person.name}</option>);
+ const options=(choose:(person:User)=>boolean)=>users.filter(person=>!person.root_access&&choose(person));
  return <form className="panel automation-settings" onSubmit={event=>{event.preventDefault();void save();}}>
   <h2>Переносы сроков и приёмка</h2>
   <p>Руководитель продаж участвует по коду «В», отметке «Важная задача», ручному контролю или при явном выборе согласующим.</p>
@@ -42,17 +41,19 @@ export function ApprovalHierarchySettings({users}:{users:User[]}){
    <p className="muted">{direct?'Состав сотрудников под контролем настраивается в разделе «Сотрудники и права».':'Первый этап обычного маршрута определяется филиалом задачи.'}</p></>}
   <fieldset className="source-banner"><legend>Руководители филиалов для согласований</legend>
    <p className="muted">Назначения независимы от роли руководителя продаж: один сотрудник может совмещать обе функции.</p>
-   {branchLeads.map((item,index)=><label key={item.branchId}>{item.branchId}<select value={item.userId??''} disabled={busy} onChange={e=>setBranchLeads(rows=>rows.map((row,i)=>i===index?{...row,userId:e.target.value||null}:row))}>
-    <option value="">Не назначен — требуется проверка</option>{options(person=>['admin','director','sales_head','branch_manager'].includes(person.role))}
-   </select></label>)}
+   {branchLeads.map((item,index)=><EmployeeFilter key={item.branchId} caption={item.branchId} label={item.branchId} value={item.userId??''} disabled={busy}
+     onChange={id=>setBranchLeads(rows=>rows.map((row,i)=>i===index?{...row,userId:id||null}:row))}
+     empty={{value:'',label:'Не назначен — требуется проверка'}} people={options(person=>['admin','director','sales_head','branch_manager'].includes(person.role))}/>)}
    <button type="button" className="button secondary" disabled={busy||!branchLeads.length} onClick={async()=>{
     setBusy(true);setError('');setMessage('');try{setBranchLeads(await api<BranchApprovalLead[]>('/approval-branch-leads','PUT',branchLeads));setMessage('Руководители филиалов сохранены.');}
     catch(e){setError((e as Error).message)}finally{setBusy(false)}
    }}>Сохранить руководителей филиалов</button>
   </fieldset>
   <div className="editor-grid">
-   {!creatorFirst&&(!direct||!branch)&&<label>Приоритет в своём подразделении<select required value={branch} onChange={e=>setBranch(e.target.value)}><option value="">Выберите руководителя подразделения</option>{options(canApproveBranch)}</select></label>}
-   <label>Руководитель продаж<select required value={sales} onChange={e=>setSales(e.target.value)}><option value="">Руководитель продаж или директор</option>{options(person=>person.role==='sales_head'||person.role==='director')}</select></label>
+   {!creatorFirst&&(!direct||!branch)&&<EmployeeFilter required label="Приоритет в своём подразделении" caption="Приоритет в своём подразделении" value={branch} onChange={setBranch}
+     empty={{value:'',label:'Выберите руководителя подразделения'}} people={options(canApproveBranch)}/>}
+   <EmployeeFilter required label="Руководитель продаж" caption="Руководитель продаж" value={sales} onChange={setSales}
+     empty={{value:'',label:'Руководитель продаж или директор'}} people={options(person=>person.role==='sales_head'||person.role==='director')}/>
   </div>
   {!creatorFirst&&<>{direct?<details className="source-banner"><summary>Исполнители в отдельном маршруте · {assignees.length}</summary>
    <label>Поиск сотрудника<input type="search" value={query} onChange={e=>setQuery(e.target.value)} /></label>

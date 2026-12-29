@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 
@@ -90,6 +91,8 @@ export function ProductCatalog({manage}:{manage:boolean}){
    {manage&&<button type="button" className="button primary" onClick={()=>setDraft(blankProduct)}>Добавить позицию</button>}</div>
   <div className="filters"><input aria-label="Поиск по каталогу" placeholder="Артикул, название или характеристики" value={query} onChange={e=>setQuery(e.target.value)}/>
    {manage&&<label><input type="checkbox" checked={withArchived} onChange={e=>setWithArchived(e.target.checked)}/> Включая архивные</label>}</div>
+  <FilterPresets scope="products" current={{query,withArchived}} active={!!(query||withArchived)}
+   apply={p=>{setQuery(p.query);setWithArchived(manage&&p.withArchived);}} reset={()=>{setQuery('');setWithArchived(false);}}/>
   {error&&<p role="alert" className="alert error">{error}</p>}
   {rows?.length===0&&<p className="muted">{query?'По вашему запросу позиции не найдены.':'Каталог пока пуст.'}</p>}
   {!!rows?.length&&<div className="table-scroll"><table><thead><tr><th>Артикул</th><th>Позиция</th><th>Категория</th><th>Характеристики</th>{manage&&<th aria-label="Действия"/>}</tr></thead>

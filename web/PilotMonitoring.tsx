@@ -1,6 +1,8 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {TeamPlanFact} from './DailyPlanFact.js';
 import {BitrixExchangeQueue,exchangeLabels,type ExchangeQueue} from './BitrixExchangeQueue.js';
+import {SearchFilter} from './SearchFilter.js';
 import {useEffect,useState} from 'react';
 import type {PilotMonitoringData} from '../server/pilot-monitoring.js';
 import {businessDay} from '../shared/queues.js';
@@ -79,8 +81,9 @@ export function PilotMonitoring({open,refreshKey,canManageExchange}:{open:(id:st
    </div>
    {canManageExchange&&exchange&&<BitrixExchangeQueue key={exchange} queue={exchange} open={open}
     refreshKey={data.checkedAt} close={()=>setExchange(null)} updated={()=>setRefresh(count=>count+1)}/>}
-   <div className="panel-heading pilot-monitor-heading"><h3>Работа менеджеров</h3>{branches.length>1&&<label>Филиал <select value={branch} onChange={e=>setBranch(e.target.value)}>
-    <option value="">Все филиалы</option>{branches.map(item=><option key={item}>{item}</option>)}</select></label>}</div>
+   <div className="panel-heading pilot-monitor-heading"><h3>Работа менеджеров</h3>{branches.length>1&&<SearchFilter label="Филиал" value={branch} onChange={setBranch}
+    empty={{value:'',label:'Все филиалы'}} options={branches.map(value=>({value,label:value}))}/>}</div>
+   <FilterPresets scope="monitoring" current={{branch}} active={!!branch} reset={()=>setBranch('')} apply={p=>setBranch(p.branch)}/>
    <div className="pilot-monitor-table" role="region" aria-label="Работа менеджеров" tabIndex={0}><DataTable name="monitor" labels={['Менеджер','Последнее действие',...metrics.map(([,label])=>label)]} defaults={[195,198]}>{data.managers.filter(person=>!branch||branch===person.branch).map(person=><tr key={person.id}>
     <th scope="row">{person.name}<small>{person.branch}</small></th>
     <td>{person.lastAction??'Нет действий'}{person.lastAt&&<small>{stamp(person.lastAt)}</small>}</td>

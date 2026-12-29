@@ -49,3 +49,18 @@
  .search-filter-menu { min-width:100%; }
  .search-filter-button { width:30px; min-height:40px; }
 }
+.search-filter-tools {
+ display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 6px;
+ border-bottom:1px solid var(--theme-border);background:var(--theme-surface-soft);
+}
+.search-filter-tools button {
+ appearance:none;display:inline-flex;align-items:center;background:transparent;
+ border:0;border-radius:4px;color:var(--theme-text-secondary);font:inherit;
+ font-size:12px;font-weight:550;min-height:31px;cursor:pointer;padding:4px;
+}
+.search-filter-tools button:last-child,.search-filter-tools button[aria-pressed=true] {color:var(--theme-accent);font-weight:650}
+.search-filter-tools button:hover {background:var(--theme-surface)}
+.search-filter-tools button:disabled {opacity:.72;cursor:default}
+.search-filter-menu li:not(.search-filter-multi-option)[aria-selected=true] {background:var(--theme-surface-soft)}
+.search-filter-control>input {text-overflow:ellipsis}
+.calendar-actions>.search-filter,.pilot-monitor-heading>.search-filter {width:min(260px,100%);max-width:100%}

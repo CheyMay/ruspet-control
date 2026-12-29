@@ -1,11 +1,11 @@
-import {Check,ChevronDown,X} from 'lucide-react';
+import {Check,ChevronDown,Minus,X} from 'lucide-react';
 import {useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent} from 'react';
 import type {User} from '../shared/types.js';
 import {departmentMembers,departmentPaths,type BitrixWorkDepartment} from '../shared/bitrix-staff.js';
 
 type Option={value:string;label:string;hint?:string;members?:string[]};
 type FilterOptions={
- label:string; caption?:string;
+ label:string; caption?:string; required?:boolean;
  options:Option[]; empty?:Option; placeholder?:string; disabled?:boolean;
 };
 type FilterSelection={value:string;values?:never;onChange:(value:string)=>void}|
@@ -27,12 +27,18 @@ export function SearchFilter(props:SearchFilterProps){
  const control=useRef<HTMLDivElement>(null),menu=useRef<HTMLDivElement>(null);
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[highlight,setHighlight]=useState(-1);
  const expanded=open&&!disabled;
+ const [onlyPicked,setOnlyPicked]=useState(false);
+ const multi=props.values!==undefined;
+ const selectedOnly=onlyPicked&&multi&&!!props.values?.length;
  const choices=empty?[empty,...options]:options;
  const selected=new Set(props.values??(props.value===empty?.value?[]:[props.value]));
  const picked=options.filter(option=>selected.has(option.value));
- const summary=selected.size>1?'Выбрано: '+selected.size:picked[0]?.label??'';
+ const summary=selected.size>1?'Выбрано: '+selected.size:picked[0]?.label??(selected.size&&!selected.has('')?'Вне списка':'');
+ useLayoutEffect(()=>{
+  input.current?.setCustomValidity(props.required&&!picked.length?'Выберите вариант из списка.':'');
+ },[props.required,picked.length]);
  const isSelected=(option:Option)=>option.value===empty?.value?!selected.size:option.members?option.members.every(member=>selected.has(member)):selected.has(option.value);
- const matches=choices.filter(option=>matchesFilter(option.label+' '+(option.hint??''),query));
+ const matches=expanded?(selectedOnly?picked:choices).filter(option=>!query||matchesFilter(option.label+' '+(option.hint??''),query)):[];
  const active=matches.length?Math.min(highlight,matches.length-1):-1;
 
  useLayoutEffect(()=>{
@@ -45,11 +51,12 @@ export function SearchFilter(props:SearchFilterProps){
    const left=viewport?.offsetLeft??0,top=viewport?.offsetTop??0;
    const width=viewport?.width??window.innerWidth,height=viewport?.height??window.innerHeight;
    if(rect.bottom<top||rect.top>top+height){setOpen(false);return;}
-   const popupWidth=Math.min(rect.width,width-16);
+   const popupWidth=Math.min(Math.max(rect.width,285),width-16);
    const below=top+height-rect.bottom-12,above=rect.top-top-12;
-   const contentHeight=Math.min(244,list.current?.scrollHeight||popup.scrollHeight);
+   const tools=popup.querySelector<HTMLElement>('.search-filter-tools')?.offsetHeight??0;
+   const contentHeight=tools+Math.min(244,list.current?.scrollHeight||popup.scrollHeight);
    const down=below>=contentHeight||below>=above;
-   popup.style.setProperty('--search-filter-list-height',Math.max(32,Math.min(242,(down?below:above)-2))+'px');
+   popup.style.setProperty('--search-filter-list-height',Math.max(32,Math.min(242,(down?below:above)-tools-2))+'px');
    popup.style.width=popupWidth+'px';
    popup.style.left=Math.max(left+8,Math.min(rect.left,left+width-popupWidth-8))+'px';
    popup.style.top=Math.max(top+8,Math.min(down?rect.bottom+5:rect.top-popup.offsetHeight-5,top+height-popup.offsetHeight-8))+'px';
@@ -81,12 +88,13 @@ export function SearchFilter(props:SearchFilterProps){
 
  function reveal(){
   if(disabled||expanded)return;
-  setQuery('');setHighlight(choices.findIndex(isSelected));setOpen(true);
+  setQuery('');setOnlyPicked(false);setHighlight(choices.findIndex(isSelected));setOpen(true);
  }
- function close(){setOpen(false);setQuery('');setHighlight(-1);}
+ function close(){setOnlyPicked(false);setOpen(false);setQuery('');setHighlight(-1);}
  function pick(option:Option){
   if(props.values!==undefined){
-   if(option.value===empty?.value){props.onChange([]);return;}
+   if(query)input.current?.select();
+   if(option.value===empty?.value){props.onChange([]);setQuery('');setOnlyPicked(false);setHighlight(-1);return;}
    if(option.members){
     const members=new Set(option.members);
     props.onChange(isSelected(option)?props.values.filter(value=>!members.has(value)):[...new Set([...props.values,...members])]);
@@ -125,7 +133,7 @@ export function SearchFilter(props:SearchFilterProps){
   <div className="search-filter-control" ref={control}>
    <input ref={input} id={id} type="text" role="combobox" aria-label={label} aria-expanded={expanded}
     aria-controls={expanded?id+'-list':undefined} aria-activedescendant={expanded&&active>=0?id+'-option-'+active:undefined}
-    aria-autocomplete="list" autoComplete="off" spellCheck={false} disabled={disabled}
+    aria-autocomplete="list" aria-required={props.required||undefined} autoComplete="off" spellCheck={false} disabled={disabled}
     value={expanded?query:summary} placeholder={expanded?placeholder:empty?.label??placeholder}
     title={!expanded&&picked.length?picked.map(option=>option.label).join(', '):undefined} onFocus={reveal} onClick={reveal} onKeyDown={onKey}
     onChange={event=>{
@@ -139,17 +147,42 @@ export function SearchFilter(props:SearchFilterProps){
     onClick={()=>{if(expanded){close();return;}input.current?.focus({preventScroll:true});reveal();}}><ChevronDown size={16}/></button>
   </div>
   {expanded&&<div className="search-filter-menu" ref={menu} popover="manual">
+   {multi&&<div className="search-filter-tools" onMouseDown={e=>e.preventDefault()}>
+    <button type="button" disabled={!selected.size} aria-pressed={selectedOnly}
+     onClick={()=>{setOnlyPicked(!selectedOnly);setQuery('');setHighlight(-1);list.current?.scrollTo(0,0);}}>
+     {selectedOnly?'Все варианты':'Выбранные · '+selected.size}</button>
+    {selected.size>0&&<button type="button" onClick={()=>{props.onChange([]);setOnlyPicked(false);setQuery('');setHighlight(-1);}}>Снять все</button>}
+    <button type="button" onClick={close}>Готово</button>
+   </div>}
    <ul id={id+'-list'} ref={list} role="listbox" aria-label={label} aria-multiselectable={props.values!==undefined||undefined}>
     {matches.map((option,index)=><li ref={active===index?activeOption:undefined} key={option.value} id={id+'-option-'+index}
      role="option" aria-selected={isSelected(option)} className={`${active===index?'highlighted':''}${props.values!==undefined&&option.value!==empty?.value?' search-filter-multi-option':''}`}
      onMouseDown={event=>event.preventDefault()} onClick={()=>pick(option)}>
-     {props.values!==undefined&&option.value!==empty?.value&&<span aria-hidden="true" className="search-filter-check">{isSelected(option)&&<Check size={12}/>}</span>}
+     {props.values!==undefined&&option.value!==empty?.value&&<span aria-hidden="true" className="search-filter-check">{isSelected(option)?<Check size={12}/>:option.members?.some(m=>selected.has(m))?<Minus size={12}/>:null}</span>}
      <span>{option.label}{option.hint&&<small>{option.hint}</small>}</span>
     </li>)}
    </ul>
    {!matches.length&&<p className="search-filter-empty" role="status">Ничего не найдено</p>}
   </div>}
  </div>;
+}
+
+// Keep native FormData and form resets when replacing a single-person select.
+export function FormEmployee({people,name,label,initial='',disabled=false,required=false,empty='Выберите сотрудника',caption=true}:{
+ people:EmployeeFilterProps['people'];name:string;label:string;initial?:string;disabled?:boolean;required?:boolean;empty?:string;caption?:boolean;
+}){
+ const field=useRef<HTMLInputElement>(null);
+ const [id,setId]=useState(initial);
+ useEffect(()=>{
+  const form=field.current?.form,reset=()=>setId(initial);
+  form?.addEventListener('reset',reset);
+  return()=>form?.removeEventListener('reset',reset);
+ },[initial]);
+ return <>
+  <input type="hidden" name={name} ref={field} disabled={disabled} value={people.some(u=>u.id===id)?id:''}/>
+  <EmployeeFilter label={label} caption={caption?label:undefined} value={id} onChange={setId} people={people}
+   required={required} disabled={disabled} empty={{value:'',label:empty}}/>
+ </>;
 }
 
 type EmployeeFilterProps=Omit<FilterOptions,'options'>&FilterSelection&{

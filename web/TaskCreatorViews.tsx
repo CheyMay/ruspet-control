@@ -1,5 +1,7 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState} from 'react';
 import type {CreatorTaskList,CreatorView,CreatorViewGrant} from '../shared/task-creator-views.js';
+import {EmployeeFilter} from './SearchFilter.js';
 import type {Task,User} from '../shared/types.js';
 import {taskNumber} from '../shared/task-number.js';
 import {api} from './api.js';
@@ -45,6 +47,8 @@ function CreatorTasks({creatorId,open}:{creatorId:string;open:(id:string)=>void}
      {Object.entries(statuses).map(([id,name])=><option value={id} key={id}>{name}</option>)}
     </select></label>
    </div>
+   <FilterPresets scope={'creator-'+creatorId} current={{search,status}} active={!!(search||status)}
+    apply={p=>{setSearch(p.search);setStatus(p.status);setPage(0);}} reset={()=>{setSearch('');setStatus('');setPage(0);}}/>
    {matches.length?<div className="table-scroll"><table><thead><tr>
     <th scope="col">Задача</th><th scope="col">Исполнитель</th><th scope="col">Крайний срок</th><th scope="col">Статус</th>
    </tr></thead><tbody>
@@ -72,7 +76,7 @@ export function TaskCreatorViewSettings({users,refresh}:{users:User[];refresh:()
   return()=>{active=false;};
  },[]);
  const people=users.filter(user=>!user.root_access);
- const options=people.map(person=><option value={person.id} key={person.id}>{person.name} · {person.branch_id}</option>);
+
  async function change(viewerId:string,creatorId:string,enabled:boolean){
   setBusy(true);setError('');
   try{
@@ -86,8 +90,8 @@ export function TaskCreatorViewSettings({users,refresh}:{users:User[];refresh:()
   <p>Сотрудник получает просмотр задач выбранного постановщика в панели и боте.</p>
   {error&&<p className="alert error" role="alert">{error}</p>}
   <form className="calendar-actions" onSubmit={event=>{event.preventDefault();void change(viewerId,creatorId,true);}}>
-   <label>Кому открыть<select required value={viewerId} onChange={event=>setViewer(event.target.value)}><option value="">Выберите сотрудника</option>{options}</select></label>
-   <label>Чьи задачи<select required value={creatorId} onChange={event=>setCreator(event.target.value)}><option value="">Выберите постановщика</option>{options}</select></label>
+   <EmployeeFilter caption="Кому открыть" label="Кому открыть" people={people} value={viewerId} onChange={setViewer} empty={{value:'',label:'Выберите сотрудника'}}/>
+   <EmployeeFilter caption="Чьи задачи" label="Чьи задачи" people={people} value={creatorId} onChange={setCreator} empty={{value:'',label:'Выберите постановщика'}}/>
    <button className="button primary" disabled={busy||!viewerId||!creatorId||viewerId===creatorId}>Открыть доступ</button>
   </form>
   {grants?.map(grant=><div className="automation-run" key={grant.viewerId+'/'+grant.creatorId}>

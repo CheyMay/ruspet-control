@@ -17,7 +17,8 @@ export function useSectionParam(key:string){
  useEffect(()=>{
   const follow=()=>setValue(read());
   window.addEventListener('popstate',follow);
-  return()=>window.removeEventListener('popstate',follow);
+  window.addEventListener('ruspet:section-step',follow);
+  return()=>{window.removeEventListener('popstate',follow);window.removeEventListener('ruspet:section-step',follow);};
  },[key]);
  return [value,(next:string)=>{pushSectionStep({[key]:next});setValue(next);}] as const;
 }

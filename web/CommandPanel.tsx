@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {TaskReferences} from './TaskId.js';
 import {ArrowUpRight,Clock3,Search,X} from 'lucide-react';
 import {useEffect,useId,useRef,useState,type KeyboardEvent} from 'react';
@@ -116,8 +117,10 @@ export function CommandPanel({userId,commands,branches,people,close,open}:Props)
       <label>По<input type="date" value={filters.to??''} min={filters.from||undefined} onChange={event=>updateFilters({...filters,to:event.target.value})}/></label>
      </div>
     </details>
-    {hasFilters&&<button type="button" className="text-button" onClick={()=>updateFilters({})}>Сбросить</button>}
    </div>}
+   <FilterPresets scope="global-search" current={{query,kind:filters.kind??'',owner:filters.owner??'',branch:filters.branch??'',from:filters.from??'',to:filters.to??''}}
+    active={hasFilters||!!query.trim()} reset={()=>{setQuery('');updateFilters({});}}
+    apply={p=>{setQuery(p.query);updateFilters({kind:searchKinds.find(k=>k===p.kind),owner:p.owner||undefined,branch:p.branch||undefined,from:p.from||undefined,to:p.to||undefined});}}/>
    <div className="command-panel-scroll">
     {invalidPeriod&&<p className="command-status" role="alert">Начало периода позже окончания.</p>}
     {!!query.trim()&&!invalidPeriod&&searchable&&!current&&<p className="command-status" role="status">Ищем по рабочему пространству…</p>}

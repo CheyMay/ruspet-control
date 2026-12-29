@@ -1,4 +1,5 @@
 import {HelpHint} from './HelpHint.js';
+import {EmployeeFilter} from './SearchFilter.js';
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 import type {User} from '../shared/types.js';
@@ -25,11 +26,11 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
  const [checkFailed,setCheckFailed]=useState(false);
  const [directory,setDirectory]=useState(''),[checking,setChecking]=useState(false);
  const [settings,setSettings]=useState<OwnerControls|null>(null),[people,setPeople]=useState<User[]>([]);
- const [selected,setSelected]=useState(''),[query,setQuery]=useState('');
+ const [selected,setSelected]=useState('');
  const [analytics,setAnalytics]=useState<'role'|'sales'|'company'>('role'),[undo,setUndo]=useState(false);
  const [working,setWorking]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const person=people.find(item=>item.id===selected);
- const matches=people.filter(item=>item.id===selected||item.name.toLocaleLowerCase('ru-RU').includes(query.trim().toLocaleLowerCase('ru-RU')));
+
  async function load(){
   setCheckFailed(false);setIncoming(undefined);
   void api<IncomingStatus>('/owner/incoming-status').then(setIncoming).catch(()=>setCheckFailed(true));
@@ -93,10 +94,8 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
   });}}>
    <h3>Дополнительные права сотрудника <HelpHint text="Сначала выберите сотрудника. Можно изменить доступ к аналитике или разрешить отмену действий за текущий день без смены роли."/></h3>
    <div className="settings-fields">
-    <label>Найти по имени<input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Имя или фамилия"/></label>
-    <label>Сотрудник<select value={selected} onChange={event=>select(event.target.value)}>
-     <option value="">Выберите сотрудника</option>{matches.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-    </select></label>
+    <EmployeeFilter label="Сотрудник" caption="Сотрудник" value={selected} onChange={select}
+     people={people} empty={{value:'',label:'Выберите сотрудника'}}/>
     {person&&<>
      <label>Аналитика<select value={analytics} disabled={working} onChange={event=>setAnalytics(event.target.value as typeof analytics)}>
       <option value="role">По роли</option><option value="sales">Продажи</option><option value="company">Вся компания</option>

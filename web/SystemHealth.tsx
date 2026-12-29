@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
 import {useEffect,useRef,useState} from 'react';
@@ -5,7 +6,7 @@ import type {User} from '../shared/types.js';
 import {api,viewAsLink} from './api.js';
 import {EmployeeProfileEditor,type StaffDraft} from './EmployeeProfileEditor.js';
 import {mayManageStaffAccounts,mayManageStaffIdentity} from '../shared/workspace-access.js';
-import {EmployeeFilter,matchesFilter} from './SearchFilter.js';
+import {EmployeeFilter,SearchFilter,matchesFilter} from './SearchFilter.js';
 import {useRememberedFilter} from './remembered-filter.js';
 import type {BitrixStaffReviewItem,BitrixStaffSyncSettings,BitrixWorkProfile} from '../shared/bitrix-staff.js';
 
@@ -305,14 +306,15 @@ export function AccessDirectory({roles,actor}:{roles:Record<string,string>;actor
     {(Object.keys(accessFilters) as (keyof typeof accessFilters)[]).map(id=><button type="button" key={id} aria-pressed={access===id}
      className={access===id?'selected':''} onClick={()=>setAccess(id)}>{accessFilters[id]} <small>{counts[id]}</small></button>)}
    </div>
-   <div className="filters"><select aria-label="Группа сотрудников" value={group} onChange={e=>setGroup(e.target.value)}>
-     <option value="all">Вся компания</option><option value="work">Под контролем</option><option value="off">Без контроля</option><option value="bitrix">Профили Битрикса</option>
-     {Object.entries(groupLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
-    </select><input aria-label="Поиск сотрудника" placeholder="Имя, должность, подразделение или логин" value={query} onChange={e=>setQuery(e.target.value)}/>
+   <div className="filters"><SearchFilter label="Группа сотрудников" value={group} onChange={setGroup} empty={{value:'all',label:'Вся компания'}}
+     options={Object.entries({work:'Под контролем',off:'Без контроля',bitrix:'Профили Битрикса',...groupLabels}).map(([value,label])=>({value,label}))}/><input aria-label="Поиск сотрудника" placeholder="Имя, должность, подразделение или логин" value={query} onChange={e=>setQuery(e.target.value)}/>
     <select aria-label="Сортировка сотрудников" value={sort} onChange={e=>setSort(e.target.value)}>
      <option value="name">По имени</option><option value="ready">С входом сначала</option><option value="setup">Без входа сначала</option>
     </select>
    </div>
+   <FilterPresets scope="accounts" current={{query,access,group,sort}} active={!!(query||access!=='all'||group!=='all'||sort!=='name')}
+    reset={()=>{setAccess('all');setGroup('all');setQuery('');setSort('name');}}
+    apply={p=>{setQuery(p.query);setAccess(p.access);setGroup(p.group);setSort(p.sort);}}/>
    <div className="table-scroll"><DataTable name="staff" labels={["Сотрудник и должность","Права в системе","Контроль сроков","Вход в панель","Telegram","Просмотр"]} defaults={[205,165,152,160,150,165]}>{people.map(({person:p,login})=>{
    const editable=mayManageStaffIdentity(actor,p);
    const accountEditable=mayManageStaffAccounts(actor)&&!p.root_access&&p.id!==actor.id;

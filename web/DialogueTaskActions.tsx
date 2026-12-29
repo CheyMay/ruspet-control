@@ -2,6 +2,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {api} from './api.js';
 import {moscowTimestamp} from './SystemHealth.js';
 import type {DialogueTaskProposal} from '../shared/client-dialogues.js';
+import {FormEmployee} from './SearchFilter.js';
 import type {User} from '../shared/types.js';
 
 export function DialogueTaskActions({path,users,openTask}:{path:string;users:User[];openTask:(id:string)=>void}){
@@ -48,10 +49,8 @@ export function DialogueTaskActions({path,users,openTask}:{path:string;users:Use
     <button type="button" className="button secondary" disabled={busy} onClick={()=>setSelected(selected===row.id?null:row.id)}>
      {selected===row.id?'Свернуть':'Подтвердить задачу'}</button>}
    {!row.created&&selected===row.id&&<form className="work-design-form dialogue-upload" onSubmit={event=>void submit(event,row.id)}>
-    <label>Исполнитель<select name="assigneeId" required defaultValue={row.assignee_id??''} disabled={busy}>
-     <option value="">Выбрать сотрудника</option>
-     {users.filter(user=>!user.root_access).map(user=><option key={user.id} value={user.id}>{user.name}</option>)}
-    </select></label>
+    <FormEmployee label="Исполнитель" name="assigneeId" required initial={row.assignee_id??''} disabled={busy}
+     people={users.filter(user=>!user.root_access)}/>
     <label>Крайний срок · МСК<input name="deadline" type="datetime-local" disabled={busy}
      defaultValue={row.deadline?new Date(Date.parse(row.deadline)+3*3600000).toISOString().slice(0,16):''}/></label>
     <button className="button primary" disabled={busy}>Создать задачу</button>

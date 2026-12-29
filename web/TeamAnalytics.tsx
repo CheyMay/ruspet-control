@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {orderedItems} from './OrderedItems.js';
 import {MoveGrip,ResizeGrip,reorder} from './LayoutTools.js';
 import {AnalyticsTile,parseTileSizes} from './AnalyticsTile.js';
@@ -9,7 +10,7 @@ import {useEffect,useState} from 'react';
 import {ChartNoAxesCombined,ChevronRight,RefreshCw} from 'lucide-react';
 import {analyticsColumns,analyticsDeadlineParts,analyticsMorningProgressParts,type AnalyticsMorning,type AnalyticsColumn,type AnalyticsDay,type AnalyticsLayout,type AnalyticsMetric,
  type AnalyticsOverview,type AnalyticsRow,type AnalyticsWait,type CompletedWork,type RemainingWork} from '../shared/team-analytics.js';
-import {useSectionParam} from './section-history.js';
+import {useSectionParam,pushSectionStep} from './section-history.js';
 import {api} from './api.js';
 import {TeamScopeSwitch} from './TeamScopeSwitch.js';
 import type {WorkspaceLabelKey} from '../shared/workspace-labels.js';
@@ -280,6 +281,9 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
    value={selection[0]==='sales:my-team'?'team':selection[0]==='sales:branches'?'sales':'all'}
    base={{id:'all',label:'Общая сводка'}}
    onChange={team=>setSelection(team==='all'?[]:[team==='team'?'sales:my-team':'sales:branches'])}/>}
+  <FilterPresets scope="analytics" current={{period,group,people}} active={!!(group||people||period==='week')}
+   apply={p=>pushSectionStep({period:p.period,'analytics-group':p.group,'analytics-people':p.people})}
+   reset={()=>pushSectionStep({period:null,'analytics-group':null,'analytics-people':null})}/>
   {data&&<div className="bi-context-line">
    {data.path.length>0&&<nav aria-label="Текущая область">
     <button type="button" onClick={()=>setSelection([])}>{scope}</button>

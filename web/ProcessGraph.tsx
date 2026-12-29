@@ -2,6 +2,7 @@ import {MetricInspector} from './MetricInspector.js';
 import {metricPreset,metrics,type MetricConfig} from '../shared/process-metrics.js';
 import {useRef,useState} from 'react';
 import {graphErrors,ports,type GraphAction,type ProcessGraph,type ProcessNode} from '../shared/process-graph.js';
+import {EmployeeFilter,SearchFilter} from './SearchFilter.js';
 import type {User} from '../shared/types.js';
 
 const labels={start:'Старт',condition:'Условие',task:'Создать задачу',metric:'Показатель по задачам',notify:'Уведомление',end:'Финиш'};
@@ -86,21 +87,22 @@ export function ProcessGraphEditor({graph,onChange,users,userId,trigger}:{graph:
      <option value="=">Равно</option><option value="!=">Не равно</option><option value="contains">Содержит</option><option value="exists">Заполнено</option></select></label>
     {node.config.operator!=='exists'&&<label>Значение{node.config.field==='company.status'||node.config.field==='company.previousStatus'?
      <select value={node.config.value} onChange={e=>patch({...node,config:{...node.config,value:e.target.value}})}><option value="">Выберите</option>{Object.entries(status).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>:
-     node.config.field==='task.assigneeId'?<select value={node.config.value} onChange={e=>patch({...node,config:{...node.config,value:e.target.value}})}><option value="">Выберите</option>{users.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}</select>:
+     node.config.field==='task.assigneeId'?<EmployeeFilter label="Исполнитель в условии" people={users} value={node.config.value} onChange={value=>patch({...node,config:{...node.config,value}})} empty={{value:'',label:'Выберите'}}/>:
      <input value={node.config.value} maxLength={250} onChange={e=>patch({...node,config:{...node.config,value:e.target.value}})}/>}</label>}
    </>}
    {node.type==='metric'&&<MetricInspector config={node.config} users={users} change={config=>patch({...node,config})}/>}
    {node.type==='notify'&&<>
-    <label>Получатель<select value={node.config.recipientId} onChange={e=>patch({...node,config:{...node.config,recipientId:e.target.value}})}>
-     <option value="@manager">Прямой руководитель из оргструктуры</option><option value="@subject">Проверяемый сотрудник</option>
-     {users.map(person=><option value={person.id} key={person.id}>{person.name}</option>)}
-    </select></label>
+    <SearchFilter label="Получатель" caption="Получатель" value={node.config.recipientId} onChange={recipientId=>patch({...node,config:{...node.config,recipientId}})}
+     options={[{value:'@manager',label:'Прямой руководитель из оргструктуры'},{value:'@subject',label:'Проверяемый сотрудник'},
+      ...users.map(person=>({value:person.id,label:person.name,hint:person.branch_id}))]}/>
     <label>Текст уведомления<textarea maxLength={220} value={node.config.message} onChange={e=>patch({...node,config:{...node.config,message:e.target.value}})}/></label>
     <p className="muted"><code>{'{{subject.name}}'}</code> — имя сотрудника. <code>{'{{metric.value}}'}</code> — последнее значение в пройденной ветке. После подстановки — до 220 символов.</p>
    </>}
    {node.type==='task'&&<>
     <label>Название задачи<input value={node.config.title} maxLength={500} onChange={e=>patch({...node,config:{...node.config,title:e.target.value}})}/></label>
-    <label>Исполнитель<select value={node.config.assigneeId} onChange={e=>patch({...node,config:{...node.config,assigneeId:e.target.value}})}>{trigger==='monitor'&&<><option value="@manager">Прямой руководитель</option><option value="@subject">Проверяемый сотрудник</option></>}{users.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+    <SearchFilter label="Исполнитель" caption="Исполнитель" value={node.config.assigneeId} onChange={assigneeId=>patch({...node,config:{...node.config,assigneeId}})}
+     options={[...(trigger==='monitor'?[{value:'@manager',label:'Прямой руководитель'},{value:'@subject',label:'Проверяемый сотрудник'}]:[]),
+      ...users.map(person=>({value:person.id,label:person.name,hint:person.branch_id}))]}/>
     <label>Цена · ₽<input type="number" min="0" step=".01" value={node.config.price} onChange={e=>patch({...node,config:{...node.config,price:Number(e.target.value)}})}/></label>
     <label>Срок · часов после запуска<input type="number" min="1" max="8760" value={node.config.deadlineHours??''} onChange={e=>patch({...node,config:{...node.config,deadlineHours:e.target.value?Number(e.target.value):null}})}/></label>
    </>}

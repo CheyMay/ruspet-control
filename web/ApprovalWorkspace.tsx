@@ -1,10 +1,11 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState,type ComponentProps,type ReactNode} from 'react';
 import {taskNumber} from '../shared/task-number.js';
 import {DirectorBatchPanel} from './DirectorApprovals.js';
 import {Layers,Search} from 'lucide-react';
 import {businessDay} from '../shared/queues.js';
 import type {Approval,Bootstrap} from '../shared/types.js';
-import {useSectionParam} from './section-history.js';
+import {pushSectionStep,useSectionParam} from './section-history.js';
 import {api} from './api.js';
 import {readFilterSelection,writeFilterSelection} from './remembered-filter.js';
 import {EmployeeFilter,SearchFilter,matchesFilter} from './SearchFilter.js';
@@ -21,12 +22,14 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
  clearQuickError:()=>void;busy:boolean;readOnly?:boolean;startOnMine?:boolean;
  onBulkSaved:()=>void;
 }){
+ const names=new Map(data.users.map(u=>[u.id,u.name]));
  const taskIndex=new Map(data.tasks.map(task=>[task.id,task]));
  const current=(a:Approval)=>approvalTurn(a).userId;
  const active=(approval:Approval)=>{
   const task=taskIndex.get(approval.task_id);
   return !!task&&activeTaskApproval(task,approval);
  };
+ const [expanded,setExpanded]=useState(false);
  const [team,setTeam]=useState<'all'|TeamScope>('all');
  const taskIds=team!=='all'&&data.salesTeams?new Set(data.salesTeams[team]):null;
  const visibleApprovals=taskIds?data.approvals.filter(a=>taskIds.has(a.task_id)):data.approvals;
@@ -78,7 +81,7 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
   const task=taskIndex.get(a.task_id);
   return (status==='all'||readFilterSelection(status).includes(state(a)))&&(owner==='all'||!!task&&readFilterSelection(owner).includes(task.assignee_id))&&(actor==='all'||readFilterSelection(actor).includes(current(a)??''))&&
    (!from||businessDay(a.created_at)>=from)&&(!to||businessDay(a.created_at)<=to)&&
-   matchesFilter(`${a.task_id} ${task?taskNumber(task):''} ${task?.title||''} ${a.reason}`,query.replace(/#/g,''));
+   matchesFilter(`${a.task_id} ${task?taskNumber(task):''} ${task?.title||''} ${a.reason} ${names.get(task?.assignee_id??'')??''} ${names.get(task?.creator_id??'')??''}`,query.replace(/#/g,''));
  });
  const selectedType=quickSession?.type??type??(startOnMine||items.some(a=>a.type==='deadline')?'deadline':'completion');
  const queue=items.filter(a=>a.type===selectedType);
@@ -93,7 +96,8 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
   return <QuickTaskReview until={data.quickReviewUntil} key={data.user.id+':'+selectedType} storageKey={'approvals:'+data.user.id+':'+selectedType} items={cards} refreshKey={data.serverTime} busy={busy} bulk={{actor:data.user,approvals:data.approvals,refresh:onBulkSaved}} render={renderQuick} clearError={clearQuickError}
    close={()=>{clearQuickError();setQuickSession(null);}}/>;
  }
- const filtered=!!(query||owner!=='all'||actor!=='all'||from||to||status!=='all');
+ const extra=[owner!=='all',actor!=='all',from||to,status!=='all'].filter(Boolean).length;
+ const filtered=!!(query||extra);
  const openStates=section!=='history';
  return <>
   {quickQueue.length>0&&<div className="quick-review-entry"><button type="button" className="button primary"
@@ -111,28 +115,35 @@ export function ApprovalWorkspace({data,render,renderQuick,clearQuickError,busy,
    <button type="button" key={kind.id} className={selectedType===kind.id?'selected':''} aria-pressed={selectedType===kind.id} onClick={()=>{setType(kind.id);setLimit(12);}}>
     {kind.label} <small>{items.filter(a=>a.type===kind.id).length}</small>
    </button>)}</div>
+  <FilterPresets scope="approvals" always current={{team,section,type:selectedType,query,owner,actor,from,to,status}} active={filtered}
+   valid={p=>p.team==='all'||!!data.salesTeams}
+   reset={()=>{setQuery('');setOwner('all');setActor('all');setStatus('all');setFrom('');setTo('');setLimit(12);}}
+   apply={p=>{
+    pushSectionStep({'approval-tab':p.section,'approval-kind':p.type});
+    setExpanded(!!(p.owner!=='all'||p.actor!=='all'||p.from||p.to||p.status!=='all'));
+    setTeam(p.team);setQuery(p.query);setOwner(p.owner);setActor(p.actor);setStatus(p.status);setFrom(p.from);setTo(p.to);setLimit(12);
+   }}/>
   <section className="panel approval-queue-tools"><div className="filters">
    <label className="search-input work-search"><Search size={17}/>
-    <input aria-label="Поиск согласования" placeholder="Номер, название или причина" value={query} onChange={e=>{setQuery(e.target.value);setLimit(12);}}/>
+    <input aria-label="Поиск согласования" placeholder="Номер, задача, сотрудник или причина" value={query} onChange={e=>{setQuery(e.target.value);setLimit(12);}}/>
    </label>
-   <details className="work-filters">
-    <summary className="button secondary">Фильтры{filtered?' · активны':''}</summary>
-    <div className="panel work-filter-panel">
-     <EmployeeFilter caption="Исполнитель задачи" label="Исполнитель задачи" values={readFilterSelection(owner)} onChange={ids=>setOwner(writeFilterSelection(ids))}
+   <button type="button" className="button secondary" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+    {expanded?'Скрыть фильтры':'Фильтры'}{extra>0&&' · '+extra}</button>
+   <span className="muted">Найдено {queue.length}</span>
+  </div>
+  {expanded&&<div className="work-filter-panel inline-filters">
+     <EmployeeFilter caption="Исполнитель задачи" label="Исполнитель задачи" values={readFilterSelection(owner)} departments departmentTree={data.bitrixDepartments} onChange={ids=>{setOwner(writeFilterSelection(ids));setLimit(12);}}
       empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>owners.has(u.id)||readFilterSelection(owner).includes(u.id))}/>
-     <EmployeeFilter caption="Участник шага" label="Участник шага" values={readFilterSelection(actor)} onChange={ids=>setActor(writeFilterSelection(ids))}
+     <EmployeeFilter caption="Участник шага" label="Участник шага" values={readFilterSelection(actor)} departments departmentTree={data.bitrixDepartments} onChange={ids=>{setActor(writeFilterSelection(ids));setLimit(12);}}
       empty={{value:'all',label:'Любой участник'}} people={data.users.filter(u=>actors.has(u.id)||readFilterSelection(actor).includes(u.id))}/>
      <SearchFilter label="Состояния" values={readFilterSelection(status)}
       onChange={ids=>{setStatus(writeFilterSelection(ids));setLimit(12);}} empty={{value:'all',label:'Любое состояние'}}
-      options={Object.entries(states).filter(([key])=>section==='requests'||(key==='pending'||key==='clarification')===openStates)
+      options={Object.entries(states).filter(([key])=>(key==='pending'||key==='clarification')===openStates)
        .map(([value,label])=>({value,label}))}/>
-     <div className="work-filter-dates"><label>Запрос с<input type="date" aria-label="Дата запроса от" max={to||undefined} value={from} onChange={e=>setFrom(e.target.value)}/></label>
-      <label>По<input type="date" aria-label="Дата запроса до" min={from||undefined} value={to} onChange={e=>setTo(e.target.value)}/></label></div>
-    </div>
-   </details>
-   {filtered&&<button type="button" className="text-button" onClick={()=>{setQuery('');setOwner('all');setActor('all');setStatus('all');setFrom('');setTo('');setLimit(12);}}>Сбросить</button>}
-   <span className="muted">Найдено {queue.length}</span>
-  </div></section>
+     <div className="work-filter-dates"><label>Запрос с<input type="date" aria-label="Дата запроса от" max={to||undefined} value={from} onChange={e=>{setFrom(e.target.value);setLimit(12);}}/></label>
+      <label>По<input type="date" aria-label="Дата запроса до" min={from||undefined} value={to} onChange={e=>{setTo(e.target.value);setLimit(12);}}/></label></div>
+    </div>}
+  </section>
   <div className="approval-list">{queue.slice(0,limit).map(a=><div key={a.id}>{render(a)}</div>)}
    {queue.length>limit&&<button type="button" className="button secondary" onClick={()=>setLimit(limit+12)}>Показать ещё · {Math.min(queue.length-limit,12)}</button>}
    {!queue.length&&<section className="panel empty"><h3>{filtered?'По этим фильтрам запросов нет':section==='mine'?'Сейчас от вас не ждут решения':'В этом списке пока нет запросов'}</h3>

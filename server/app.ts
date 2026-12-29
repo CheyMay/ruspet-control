@@ -510,6 +510,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  // Use the authenticated account here, even when root and a staff login share a working profile.
  app.get('/api/owner/meetings',async(req,res)=>{
   const {task,...filters}=z.object({task:z.string().trim().min(1).max(100).optional(),title:z.string().max(250).optional(),
+   q:z.string().max(250).optional(),person:z.union([z.string().min(1).max(100),z.array(z.string().min(1).max(100)).max(150)]).optional(),
    participant:z.string().max(250).optional(),day:z.iso.date().optional(),summary:z.enum(['all','summary','no-summary']).optional(),
    page:z.coerce.number().int().min(0).max(100000).optional()}).parse(req.query);
   res.json(await listMeetings(req.actor,task,filters));

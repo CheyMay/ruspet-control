@@ -1,6 +1,9 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {Fragment,useEffect,useRef,useState} from 'react';
 import {notificationTopics,type NotificationPreferences,type NotificationTopic} from '../shared/notification-settings.js';
 import {ArrowUpRight,Bell,CheckCheck,LockKeyhole} from 'lucide-react';
+import {matchesFilter} from './SearchFilter.js';
+import {taskNumber} from '../shared/task-number.js';
 import {groupNotifications} from '../shared/notifications.js';
 import {weekendNoticeRelease} from '../shared/notification-time.js';
 import {workdayReports} from '../shared/report-links.js';
@@ -19,8 +22,19 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
  const setupPanel=useRef<HTMLDetailsElement>(null);
  const ownUnread=items.filter(item=>!item.read_at);
  const approvalFilter=filter==='incoming'||filter==='outgoing';
- const requests=approvalFilter?decisions?.[filter]??[]:[];
- const groups=approvalFilter?[]:groupNotifications(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread,true);
+ const [query,setQuery]=useState('');
+ const search=query.trim().replace(/^#/,'');
+ const tasks=new Map(decisions?.tasks.map(t=>[t.id,t]));
+ function matches(body:string,taskId?:string|null){
+  if(!search)return true;
+  const task=taskId?tasks.get(taskId):null;
+  return matchesFilter([body,taskId,task?.title,task&&taskNumber(task)].join(' '),search);
+ }
+ const requests=approvalFilter?(decisions?.[filter]??[]).filter(r=>matches(r.reason,r.task_id)):[];
+ const visible=approvalFilter?[]:(filter==='important'?items.filter(item=>item.important):filter==='all'?items:ownUnread)
+  .filter(item=>matches(item.body,item.task_id));
+ const groups=groupNotifications(visible,true);
+ const unread=search?visible.filter(row=>!row.read_at):ownUnread;
  async function mark(rows:Notification[]){
   if(readOnly||busy)return;
   const ids=rows.filter(row=>!row.read_at).map(row=>row.id);
@@ -66,7 +80,8 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
  return <section className="panel personal-notices">
   <div className="panel-heading notice-heading">
    <div><h2>Мои уведомления</h2><p>{ownUnread.length?ownUnread.length+' непрочитанных':'Вы всё прочитали'}</p></div>
-   {!readOnly&&ownUnread.length>0&&<button className="button secondary" disabled={busy} onClick={()=>void mark(ownUnread)}><CheckCheck size={16}/> Прочитать все</button>}
+   {!readOnly&&unread.length>0&&<button className="button secondary" disabled={busy} onClick={()=>void mark(unread)}><CheckCheck size={16}/>
+    {search?'Прочитать найденные · '+unread.length:'Прочитать все'}</button>}
   </div>
   {!readOnly&&<details ref={setupPanel} className="notice-setup" open={setup} onToggle={event=>setSetup(event.currentTarget.open)}>
    <summary>Push и звук</summary>
@@ -77,6 +92,12 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
     onClick={()=>setFilter(key)} aria-pressed={filter===key}>{{new:'Новые',important:'Важные',all:'Все',incoming:'От меня ждут',outgoing:'Я жду'}[key]}</button>)}
   </div>
   {error&&<p className="alert error" role="alert">{error}</p>}
+  <div className="notice-search">
+   <input type="search" aria-label="Поиск уведомлений" placeholder="Текст уведомления или номер задачи" value={query} onChange={e=>setQuery(e.target.value)}/>
+   <FilterPresets scope="notices" current={{filter,query}} active={!!query||filter!=='new'}
+    reset={()=>{setFilter('new');setQuery('');}} valid={p=>!!decisions||!['incoming','outgoing'].includes(p.filter)}
+    apply={p=>{setFilter(p.filter);setQuery(p.query);}}/>
+  </div>
   {approvalFilter&&requests.map(request=>{
    const task=decisions?.tasks.find(task=>task.id===request.task_id);
    return task&&<article className="notice-group" key={request.id}><Bell size={17}/><div>
@@ -84,7 +105,7 @@ export function NotificationCenter({items,userId,readOnly,open,refresh,decisions
     <button type="button" className="text-button" onClick={()=>open(task.id)}>{task.title} <ArrowUpRight size={14}/></button>
    </div></article>;
   })}
-  {!groups.length&&!requests.length&&<p className="personal-empty">{filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
+  {!groups.length&&!requests.length&&<p className="personal-empty">{search?'По этому запросу в разделе ничего нет.':filter==='important'?'Важных уведомлений пока нет.':'Уведомлений в этом разделе пока нет.'}</p>}
   {groups.map(rows=>{
    const weekend=rows[0].management_notice?.kind!=='calendar-reminder'&&weekendNoticeRelease(rows[0].created_at);
    const daily=rows.length>1&&rows.every(row=>['workday','work-plan','morning-report'].includes(row.management_notice?.kind??''));

@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {TaskId} from './TaskId.js';
 import {metricPreset,premiumPreset} from '../shared/process-metrics.js';
 import {ProcessGraphEditor,seedGraph,seedMonitor} from './ProcessGraph.js';
@@ -14,6 +15,7 @@ import {activeTaskApproval} from '../shared/actions.js';
 import {onlyOwnCompanies} from '../shared/company-access.js';
 import {elapsedToday,taskQueue} from '../shared/queues.js';
 import {taskNumber} from '../shared/task-number.js';
+import {EmployeeFilter,FormEmployee} from './SearchFilter.js';
 import type {Approval,Task,User} from '../shared/types.js';
 
 export const companyStates={prospect:'Потенциальный клиент',active:'В работе',former:'Бывший клиент',unclassified:'Не указан'} as const;
@@ -63,6 +65,9 @@ export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{in
    {!ownOnly&&<div className="tabs" aria-label="Клиенты по ответственному"><button type="button" aria-pressed={scope==='accessible'} className={scope==='accessible'?'selected':''} onClick={()=>setScope('accessible')}>Все клиенты</button><button type="button" aria-pressed={own} className={own?'selected':''} onClick={()=>setScope('mine')}>Мои клиенты</button>{elevated&&<button type="button" aria-pressed={scope==='unassigned'} className={scope==='unassigned'?'selected':''} onClick={()=>setScope('unassigned')}>Без ответственного</button>}</div>}
    <div className="filters"><input aria-label="Поиск по ОКБ" placeholder="Название, ИНН, регион или менеджер" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
    {!editor&&error&&<p className="alert error" role="alert">{error}</p>}
+   <FilterPresets scope="companies" current={{scope,query}} active={!!(query||scope!==(ownOnly?'mine':'accessible'))}
+    valid={p=>p.scope==='mine'||!ownOnly&&(p.scope==='accessible'||elevated)}
+    apply={p=>{setQuery(p.query);setScope(p.scope);}} reset={()=>{setQuery('');setScope(ownOnly?'mine':'accessible');}}/>
    {!rows&&!error&&<p role="status">Загружаем компании…</p>}
    {rows?.length===0&&<p>В выборке нет компаний.</p>}
    {!!rows?.length&&<div className="table-scroll"><table><thead><tr><th>Компания</th><th>ИНН</th><th>Статус</th><th>Ответственный менеджер</th><th>Контакт</th><th>Обновлена</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}>
@@ -87,7 +92,7 @@ export function Okb({initialId,initialDealId,users,user,openTask,createTask}:{in
    </Fragment>
    <label>Состояние работы с клиентом<select name="status" disabled={!editable} defaultValue={company?.status??'prospect'}>{Object.entries(companyStates).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
    {(registry?.registryStatus??company?.registry_status)&&<p className="muted">Статус по реестру · {({ACTIVE:'Действует',LIQUIDATING:'Ликвидируется',LIQUIDATED:'Ликвидирована',BANKRUPT:'Банкротство',REORGANIZING:'Реорганизация'} as Record<string,string>)[registry?.registryStatus??company?.registry_status??'']??'Требует сверки'}</p>}
-   {elevated&&<label>Ответственный менеджер<select name="managerId" defaultValue={company?.manager_id||''}><option value="">Не указан</option>{users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
+   {elevated&&<FormEmployee label="Ответственный менеджер" name="managerId" initial={company?.manager_id||''} empty="Не указан" people={users}/>}
    {company?.manager_source==='bitrix'&&<p className="muted">Ответственный загружен из Битрикс24{company.bitrix_synced_at?' · '+moscowTimestamp(company.bitrix_synced_at):''}. Следующая синхронизация обновит его по данным портала.</p>}
    {company?.xlsx_source&&<details className="source-fields"><summary>Поля из выгрузки ОКБ</summary><dl>{Object.entries(okbSourceFields).map(([field,label])=><div key={field} style={{display:'contents'}}><dt>{label}</dt><dd>{company.xlsx_source?.[field as keyof typeof okbSourceFields]||'—'}</dd></div>)}</dl></details>}
    {company?.contact&&<label>Контакт из прежней карточки<input name="contact" maxLength={500} defaultValue={company.contact} readOnly={!editable}/></label>}<input type="hidden" name="contact" value=""/>
@@ -180,9 +185,8 @@ export function WorkDesign({user,users,draft,open,tasks,approvals,serverTime}:{u
      {Object.entries(triggerLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}
     </select></label>
     {trigger==='monitor'&&<>
-     <div className="editor-grid"><label>Кого проверять<select value={subjectId} onChange={e=>setSubjectId(e.target.value)}>
-      <option value="*">Всех менеджеров по отдельности</option>{users.map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-     </select></label><label>Проверять каждые · минут<input name="everyMinutes" type="number" min="5" max="1440" required defaultValue={editing?.definition.monitor?.everyMinutes??30}/></label></div>
+     <div className="editor-grid"><EmployeeFilter label="Кого проверять" caption="Кого проверять" value={subjectId} onChange={setSubjectId}
+      empty={{value:'*',label:'Всех менеджеров по отдельности'}} people={users}/><label>Проверять каждые · минут<input name="everyMinutes" type="number" min="5" max="1440" required defaultValue={editing?.definition.monitor?.everyMinutes??30}/></label></div>
      <p className="muted">После публикации первая проверка пройдёт автоматически. Повторное уведомление придёт после выхода из условия и нового входа.</p>
      <details><summary>Готовые схемы</summary><p className="muted">Заготовка заменит блоки открытого черновика.</p>
       <div className="task-quick-actions"><button className="button secondary" type="button" onClick={()=>{setGraph(seedMonitor(metricPreset));setPreview(null);}}>Больше 5 задач с просрочкой свыше 2 дней</button>
@@ -203,11 +207,11 @@ export function WorkDesign({user,users,draft,open,tasks,approvals,serverTime}:{u
     <div className="editor-grid">
      <label>Поле<select value={field} onChange={e=>{setField(e.target.value);if(operator==='contains')setOperator('=');}}><option value="company.status">Новый статус</option>{trigger==='company_status'&&<option value="company.previousStatus">Прежний статус</option>}<option value="company.name">Название компании</option>{trigger==='task_accepted'&&<><option value="task.title">Название принятой задачи</option><option value="task.assigneeId">Исполнитель принятой задачи</option></>}</select></label>
      <label>Оператор<select value={operator} onChange={e=>setOperator(e.target.value)}><option value="=">Равно</option><option value="!=">Не равно</option>{['company.name','task.title'].includes(field)&&<option value="contains">Содержит</option>}<option value="exists">Заполнено</option></select></label>
-     {operator!=='exists'&&<label>Значение{['company.name','task.title'].includes(field)?<input key={field} name="value" required maxLength={250} defaultValue={editing?.definition.field===field?editing.definition.value:undefined}/>:field==='task.assigneeId'?<select key={field} name="value" defaultValue={editing?.definition.value}>{users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select>:<select key={field} name="value" defaultValue={editing?.definition.field===field?editing.definition.value:undefined}>{Object.entries(companyStates).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>}</label>}
+     {operator!=='exists'&&<label>Значение{['company.name','task.title'].includes(field)?<input key={field} name="value" required maxLength={250} defaultValue={editing?.definition.field===field?editing.definition.value:undefined}/>:field==='task.assigneeId'?<FormEmployee key={field} label="Значение" caption={false} required name="value" initial={editing?.definition.field===field?editing.definition.value:users[0]?.id} people={users}/>:<select key={field} name="value" defaultValue={editing?.definition.field===field?editing.definition.value:undefined}>{Object.entries(companyStates).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>}</label>}
      <label>Создать задачу в ветке<select value={branch} onChange={e=>setBranch(e.target.value as 'yes'|'no')}><option value="yes">Да</option><option value="no">Нет</option></select></label>
     </div>
     <label>Название задачи<input name="title" required minLength={3} maxLength={500} defaultValue={template?.title||'Связаться с {{company.name}}'}/></label>
-    <div className="editor-grid"><label>Исполнитель<select name="assigneeId" defaultValue={template?.assigneeId||user.id}>{users.map(u=><option value={u.id} key={u.id}>{u.name}</option>)}</select></label>
+    <div className="editor-grid"><FormEmployee label="Исполнитель" name="assigneeId" required initial={template?.assigneeId||user.id} people={users}/>
      <label>Цена задачи · ₽<input name="price" type="number" min="0" max="999999999999.99" step="0.01" required defaultValue={template?.price??0}/></label>
      <label>Срок после запуска · часов<input name="deadlineHours" type="number" min="1" max="8760" defaultValue={editing?.definition.deadlineHours??undefined} placeholder="Без срока"/></label></div>
     </>}
@@ -217,10 +221,9 @@ export function WorkDesign({user,users,draft,open,tasks,approvals,serverTime}:{u
     <details><summary>Пробный запуск</summary><div className="editor-grid"><label>Название<input name="sampleName" defaultValue="Тестовая компания" maxLength={250}/></label>
      <label>Новый статус<select name="sampleStatus" defaultValue="active">{Object.entries(companyStates).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
      <label>Прежний статус<select name="samplePrevious"><option value="">Отсутствует</option>{Object.entries(companyStates).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label></div>
-     {trigger==='task_accepted'&&<div className="editor-grid"><label>Название принятой задачи<input name="sampleTask" defaultValue="Проверить заказ" maxLength={500}/></label><label>Исполнитель принятой задачи<select name="sampleOwner" defaultValue={user.id}>{users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label></div>}
-     {trigger==='monitor'&&subjectId==='*'&&<label>Менеджер для пробной проверки<select name="previewSubject">
-      {users.filter(person=>person.role==='employee').map(person=><option key={person.id} value={person.id}>{person.name}</option>)}
-     </select></label>}
+     {trigger==='task_accepted'&&<div className="editor-grid"><label>Название принятой задачи<input name="sampleTask" defaultValue="Проверить заказ" maxLength={500}/></label><FormEmployee label="Исполнитель принятой задачи" name="sampleOwner" initial={user.id} people={users}/></div>}
+     {trigger==='monitor'&&subjectId==='*'&&<FormEmployee label="Менеджер для пробной проверки" name="previewSubject"
+      initial={users.find(person=>person.role==='employee')?.id} people={users.filter(person=>person.role==='employee')}/>}
      <button className="button secondary" value="preview"  disabled={busy}>Проверить условие</button>
      {preview&&<div role="status"><p>{preview.titles?'Задач в пробном запуске: '+preview.titles.length+' · уведомлений: '+(preview.notices?.length??0):preview.title?'Будет создана задача «'+preview.title+'».':'Ветка завершилась без задачи.'}</p>
       {preview.subject&&<p>Сотрудник · {preview.subject}</p>}{preview.notices?.map((message,i)=><p key={i}>Уведомление · {message}</p>)}

@@ -17,9 +17,10 @@ export function DirectorBatchPanel({refreshKey}:{refreshKey:string}){
   }catch(error){setStatus((error as Error).message);}
   finally{setBusy(false);}
  }
- return <section className="panel director-approval-panel"><h2>Пакет для руководителя продаж</h2>
-  <p>Переносы, готовые к отправке: {count}</p>
-  <button type="button" className="button primary" disabled={busy||!count} onClick={()=>void send()}>Отправить пакет</button>
+ if(!count&&!status&&!busy)return null;
+ return <section className="panel director-approval-panel batch-compact">
+  {count>0&&<strong>Переносы для руководителя продаж · {count}</strong>}
+  {count>0&&<button type="button" className="button primary" disabled={busy} onClick={()=>void send()}>Отправить пакет</button>}
   {status&&<p role="status">{status}</p>}
  </section>;
 }

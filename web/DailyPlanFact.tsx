@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {useEffect,useState} from 'react';
 import {api} from './api.js';
 import {TaskId} from './TaskId.js';
@@ -8,6 +9,7 @@ const labels={plan:'В плане',completed:'Завершено',review:'На �
  returned:'Возвращено',pending:'Осталось',canceled:'Отменено'} as const;
 const stateKeys=Object.keys(labels) as (keyof typeof labels)[];
 const shortDay=(day:string)=>day.split('-').reverse().join('.');
+import {SearchFilter} from './SearchFilter.js';
 type Person={id:string;name:string};
 
 export function DailyPlanFact({day,person,open,refreshKey}:{day:string;person?:string;open?:(id:string)=>void;refreshKey?:string|null}){
@@ -55,10 +57,11 @@ export function TeamPlanFact({people,open,refreshKey}:{people:Person[];open:(id:
   <h3>План–факт сотрудников</h3>
   <div className="calendar-actions">
    <label>День <input type="date" max={today} value={day} onChange={event=>setDay(event.target.value)}/></label>
-   <label>Сотрудник <select value={selected} onChange={event=>setPerson(event.target.value)}>
-    <option value="">Выберите сотрудника</option>{people.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
-   </select></label>
+   <SearchFilter label="Сотрудник" caption="Сотрудник" value={selected} onChange={setPerson}
+    empty={{value:'',label:'Выберите сотрудника'}} options={people.map(p=>({value:p.id,label:p.name}))}/>
   </div>
+  <FilterPresets scope="plan-fact" current={{person:selected,day:day===today?'today':day}} active={!!selected||day!==today}
+   reset={()=>{setDay(today);setPerson('');}} apply={p=>{setDay(p.day==='today'?today:p.day);setPerson(p.person);}}/>
   {selected&&day&&day<=today&&<DailyPlanFact key={selected} day={day} person={selected} open={open} refreshKey={refreshKey}/>}
  </section>;
 }

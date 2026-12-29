@@ -1,3 +1,4 @@
+import {FilterPresets} from './TaskFilterPresets.js';
 import {DataTable} from './DataTable.js';
 import {DepartmentSyncNotice} from './DepartmentSyncNotice.js';
 import type {DelegationIntake} from '../server/pilot-monitoring.js';
@@ -11,7 +12,7 @@ import {mayManageStaffIdentity} from '../shared/workspace-access.js';
 import {roleLabels} from './employee-roles.js';
 import type {User} from '../shared/types.js';
 import {departmentMembers,departmentPaths,type BitrixWorkDepartment} from '../shared/bitrix-staff.js';
-import {matchesFilter} from './SearchFilter.js';
+import {matchesFilter,SearchFilter,FormEmployee} from './SearchFilter.js';
 import './org-structure.css';
 
 type Person=User&{manager_id:string|null;bitrix_user_id:string|null;bitrix_departments:BitrixWorkDepartment[]|null};
@@ -45,6 +46,7 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
  const selected=activeDepartment==='unassigned'?unassigned:members.get(activeDepartment);
  const visible=people.filter(p=>(!activeDepartment||selected?.has(p.id))&&
   matchesFilter([p.name,p.position,departmentNames(p),roleLabels[p.role]].join(' '),query));
+ const leadOptions=people.map(m=>({value:m.id,label:m.name,hint:[m.position,m.branch_id].filter(Boolean).join(' · ')}));
  const peopleByBitrixId=new Map(people.map(person=>[person.bitrix_user_id,person.name]));
  const childrenByParent=new Map<string,BitrixWorkDepartment[]>();
  for(const node of (tree??[]).slice().sort((a,b)=>(a.sort??500)-(b.sort??500)||a.id.localeCompare(b.id,'ru',{numeric:true}))){
@@ -93,21 +95,22 @@ export function OrgWorkspace({currentUser}:{currentUser:User}){
     <ul>{(childrenByParent.get('')??[]).map(node=>departmentNode(node))}</ul>
    </nav>}
    <div className="filters"><input aria-label="Найти сотрудника" placeholder="Имя, подразделение или должность" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+   <FilterPresets scope="directory" current={{query,department:activeDepartment}} active={!!(query||activeDepartment)}
+    reset={()=>{setQuery('');setDepartment('');}} apply={p=>{setQuery(p.query);setDepartment(p.department);}}/>
    {!data&&!error&&<p>Загружаем сотрудников…</p>}
    {data&&visible.length===0&&<p className="muted">В этой выборке нет сотрудников.</p>}
    <div className="table-scroll"><DataTable name="members" labels={["Сотрудник","Должность","Подразделение Битрикс24","Права в системе","Руководитель для делегирования"]} defaults={[185,170,215,155,205]}>
     {visible.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.position||'—'}</td><td>{departmentNames(p)||'—'}</td>
      <td>{roleLabels[p.role]}{mayManageStaffIdentity(currentUser,p)&&<div><button className="text-button" aria-label={'Изменить доступ для '+p.name} onClick={()=>setProfile(p)}>Изменить</button></div>}</td>
-     <td><select aria-label={'Руководитель для '+p.name} value={p.manager_id??''} disabled={busy}
-     onChange={e=>void save('/org/reporting/'+encodeURIComponent(p.id),'PUT',{managerId:e.target.value||null})}>
-      <option value="">Не назначен</option>{people.filter(m=>m.id!==p.id).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-     </select></td></tr>)}
+     <td><SearchFilter label={'Руководитель для '+p.name} value={p.manager_id??''} disabled={busy}
+      onChange={id=>void save('/org/reporting/'+encodeURIComponent(p.id),'PUT',{managerId:id||null})}
+      options={leadOptions.filter(m=>m.value!==p.id)} empty={{value:'',label:'Не назначен'}}/></td></tr>)}
    </DataTable></div>
   </section>
   <section className="panel automation-settings"><h2>Замещения</h2>
    <p className="muted">На заданный период заместитель видит поручения руководителя в своей области доступа и может делегировать его доступные задачи.</p>
    <form className="work-design-form" onSubmit={substitute}><div className="editor-grid">
-    {([['managerId','Кого замещают'],['deputyId','Кто замещает']] as const).map(([field,label])=><label key={field}>{label}<select name={field} required defaultValue=""><option value="" disabled>Выберите</option>{managers.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select></label>)}
+    {([['managerId','Кого замещают'],['deputyId','Кто замещает']] as const).map(([field,label])=><FormEmployee key={field} label={label} name={field} people={managers} required/>)}
     <label>С · МСК<input name="startsAt" type="datetime-local" required/></label><label>До · МСК<input name="endsAt" type="datetime-local" required/></label>
    </div><button className="button primary" disabled={busy}>Назначить замещение</button></form>
    {data?.substitutions.length===0&&<p>Запланированных и действующих замещений нет.</p>}
@@ -152,6 +155,8 @@ export function DelegationInbox({open,delegate,refreshKey}:{open:(id:string)=>vo
   <div className="tabs"><button className={intakeView?'selected':''} type="button" onClick={()=>setIntakeView(true)}>На разборе<span>{intake?.length??'—'}</span></button>{Object.entries(filters).map(([id,label])=><button className={!intakeView&&id===filter?'selected':''} key={id} onClick={()=>{setFilter(id as keyof typeof filters);setIntakeView(false);}}>{label}<span>{entries?.filter(row=>matches(row,id as keyof typeof filters)).length??'—'}</span></button>)}</div>
   <div className="filters"><input aria-label="Поиск поручения" placeholder="Задача, номер или исполнитель" value={query} onChange={e=>setQuery(e.target.value)}/><button className="button secondary" onClick={()=>setReload(n=>n+1)}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
+  <FilterPresets scope="delegations" current={{query,filter}} active={!!(query||filter!=='all')}
+   reset={()=>{setQuery('');setFilter('all');}} apply={p=>{setQuery(p.query);setFilter(p.filter);}}/>
   {takenNotice&&<p role="status">{takenNotice}</p>}
   {!entries&&!error&&<p>Загружаем поручения…</p>}
   {intakeView&&waiting?.length===0&&<p>Задач для делегирования в этой выборке нет.</p>}

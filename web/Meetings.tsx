@@ -1,3 +1,5 @@
+import {readFilterSelection,writeFilterSelection} from './remembered-filter.js';
+import {FilterPresets} from './TaskFilterPresets.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import type {Task,User} from '../shared/types.js';
 import {Minus,Pause,Play} from 'lucide-react';
@@ -387,7 +389,7 @@ export function MeetingsButton({ownerId,mobile=false,request,onChange}:{ownerId:
  </>;
 }
 
-export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;refresh:number;open:(request:MeetingRequest)=>void}){
+export function MeetingList({task,refresh,open,people=[]}:{people?:User[];task?:Pick<Task,'id'|'title'>;refresh:number;open:(request:MeetingRequest)=>void}){
  const [index,setIndex]=useState<MeetingsIndex|null>(null);
  const [error,setError]=useState('');
  const [expanded,setExpanded]=useState(false);
@@ -402,8 +404,8 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
   const params=new URLSearchParams({page:String(page)});
   if(taskId)params.set('task',taskId);
   if(day)params.set('day',day);
-  if(query)params.set('title',query);
-  if(participant)params.set('participant',participant);
+  if(query)params.set('q',query);
+  for(const id of readFilterSelection(participant))params.append('person',id);
   if(type!=='all')params.set('summary',type);
   setLoading(true);
   const timer=setTimeout(()=>void api<MeetingsIndex>(path+'?'+params).then(value=>{if(live){setIndex(value);setError('');}})
@@ -418,13 +420,16 @@ export function MeetingList({task,refresh,open}:{task?:Pick<Task,'id'|'title'>;r
   {error&&<p role="alert" className="alert error">{error}</p>}
   {!error&&!index&&<p role="status">Загружаем совещания…</p>}
   {index&&!task&&<div className="meeting-filters" onChange={()=>setPage(0)}>
-   <label>Совещание<input type="search" maxLength={250} value={query} placeholder="Поиск по названию" onChange={event=>setQuery(event.target.value)}/></label>
+   <label>Совещание<input type="search" maxLength={250} value={query} placeholder="Название или участник" onChange={event=>setQuery(event.target.value)}/></label>
    <label>Дата · МСК<input type="date" value={day} onChange={event=>setDay(event.target.value)}/></label>
-   <label>Участник<input type="search" maxLength={250} value={participant} placeholder="Имя или фамилия" onChange={event=>setParticipant(event.target.value)}/></label>
+   <EmployeeFilter label="Участники" caption="Участники" people={people} values={readFilterSelection(participant)}
+    empty={{value:'',label:'Все участники'}} onChange={ids=>{setPage(0);setParticipant(ids.length?writeFilterSelection(ids):'');}}/>
    <label>Тезисы<select value={type} onChange={event=>setType(event.target.value)}>
     <option value="all">Все записи</option><option value="summary">Есть тезисы</option><option value="no-summary">Без тезисов</option>
    </select></label>
-   {filtered&&<button type="button" className="text-button" onClick={()=>{setPage(0);setQuery('');setParticipant('');setDay('');setType('all');}}>Сбросить</button>}
+   <FilterPresets scope="meetings" current={{query,participant,day,type}} active={filtered}
+    reset={()=>{setPage(0);setQuery('');setParticipant('');setDay('');setType('all');}}
+    apply={p=>{setQuery(p.query);setParticipant(p.participant);setDay(p.day);setType(p.type);setPage(0);}}/>
   </div>}
   {index&&!loading&&!error&&!shown.length&&<p className="muted">{filtered?'Подходящих совещаний нет.':'Записей пока нет.'}</p>}
   {index&&loading&&<p role="status">Ищем совещания…</p>}

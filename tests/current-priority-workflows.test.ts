@@ -828,6 +828,10 @@ test('meeting guests can read the finished transcript and only the owner can cha
  assert.equal((await meetings.listMeetings(head,undefined,filters)).items[0]?.id,id);
  assert.equal((await meetings.listMeetings(other,undefined,filters)).items.length,0);
  assert.equal((await meetings.listMeetings(head,undefined,{...filters,participant:'другой гость'})).items.length,0);
+ assert.equal((await meetings.listMeetings(head,undefined,{q:head.name,person:worker.id})).items[0]?.id,id);
+ assert.equal((await meetings.listMeetings(head,undefined,{q:filters.title,person:[other.id,head.id]})).items[0]?.id,id);
+ assert.equal((await meetings.listMeetings(head,undefined,{person:[other.id]})).items.length,0);
+ assert.equal((await meetings.listMeetings(other,undefined,{q:filters.title,person:worker.id})).items.length,0);
  assert.equal((await meetings.meetingDetail(head,id)).transcript,'Готовая расшифровка');
  await assert.rejects(meetings.shareMeeting(head,id,[other.id]),{status:404});
  await meetings.shareMeeting(worker,id,[other.id]);

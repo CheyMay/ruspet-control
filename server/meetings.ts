@@ -46,7 +46,7 @@ export async function shareMeeting(actor:User,id:string,participants:string[]){
  });
 }
 
-type MeetingFilters={title?:string;participant?:string;day?:string;summary?:'summary'|'no-summary'|'all';page?:number};
+type MeetingFilters={q?:string;person?:string|string[];title?:string;participant?:string;day?:string;summary?:'summary'|'no-summary'|'all';page?:number};
 const words=(s='')=>s.normalize('NFKC').toLowerCase().replace(/ё/g,'е').split(/\s+/).filter(Boolean);
 const normalizedSql=(column:'m.title'|'u.name')=>`translate(lower(${column}),'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё','абвгдеежзийклмнопрстуфхцчшщъыьэюяе')`;
 export async function listMeetings(actor:User,taskId?:string,filters:MeetingFilters={}){
@@ -60,8 +60,15 @@ export async function listMeetings(actor:User,taskId?:string,filters:MeetingFilt
   AND (cardinality($6::text[])=0 OR EXISTS (SELECT 1 FROM users u WHERE
    (u.id=m.owner_id OR u.id IN (SELECT mp.user_id FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id))
    AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) word WHERE strpos(${normalizedSql('u.name')},word)=0)))
+  AND (cardinality($8::text[])=0 OR m.owner_id=ANY($8) OR EXISTS (
+   SELECT 1 FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id AND mp.user_id=ANY($8)))
+  AND (NOT EXISTS (SELECT 1 FROM unnest($9::text[]) word WHERE strpos(${normalizedSql('m.title')},word)=0)
+   OR EXISTS (SELECT 1 FROM users u WHERE (u.id=m.owner_id OR u.id IN (
+     SELECT mp.user_id FROM owner_meeting_participants mp WHERE mp.meeting_id=m.id))
+    AND NOT EXISTS (SELECT 1 FROM unnest($9::text[]) word WHERE strpos(${normalizedSql('u.name')},word)=0)))
   ORDER BY m.created_at DESC,m.id DESC LIMIT 101 OFFSET $7`,[actor.id,taskId??null,filters.day??null,
-   !filters.summary||filters.summary==='all'?null:filters.summary==='summary',words(filters.title),words(filters.participant),(filters.page??0)*100]);
+   !filters.summary||filters.summary==='all'?null:filters.summary==='summary',words(filters.title),words(filters.participant),(filters.page??0)*100,
+   typeof filters.person==='string'?[filters.person]:filters.person??[],words(filters.q)]);
  return {items:rows.slice(0,100),...(rows.length>100?{hasMore:true}:{}),enabled:(await ownerControls()).meetings&&groqConfigured()};
 }
 
