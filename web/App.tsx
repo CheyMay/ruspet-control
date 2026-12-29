@@ -57,7 +57,7 @@ import {isTeamScope,teamScopeLabels} from '../shared/team-scopes.js';
 import {MobileWorkspace} from './MobileWorkspace.js';
 import {MeetingList,MeetingsButton,type MeetingRequest} from './Meetings.js';
 import {TaskBatchActions} from './TaskBatchActions.js';
-import {accountUserId,isWorkingUser} from '../shared/work-user.js';
+import {accountUserId,isWorkingUser,isOpenTask,personalTaskList} from '../shared/work-user.js';
 import {OwnerPet} from './OwnerPet.js';
 import {PersonalCalendar,PersonalTaskPlan} from './PersonalCalendar.js';
 import {PlanningQueue} from './PlanningQueue.js';
@@ -625,12 +625,12 @@ export function App(){
   if(f.startsWith('day:'))return t.status==='active'&&!onApproval(t)&&!!t.deadline&&businessDay(t.deadline)===f.slice(4);
   const deadline=taskQueue(t,now);
   switch(f){
-   case 'all':return !!statusSelection.length||!!linkedIds||(t.status==='active'||t.status==='review');
+   case 'all':return !!statusSelection.length||!!linkedIds||isOpenTask(t);
    case 'inactive-staff':return t.inactive_actor===true;
    case 'unaccepted':return t.assignment_pending===true;
    case 'risk':return t.customer_risk===true&&(t.status==='active'||t.status==='review');
    case 'planned_today':return !onApproval(t)&&(data?.workDays?.[t.id]===businessDay(now)||plannedToday(t,now));
-   case 'active':return (t.status==='active'||t.status==='review');
+   case 'active':return isOpenTask(t);
    case 'overdue':return overdue(t);
    case 'my_due':return t.assignee_id===data?.user.id&&!onApproval(t)&&['today','overdue'].includes(deadline);
    case 'today':return !onApproval(t)&&deadline==='today'&&!elapsedToday(t,now);
@@ -868,10 +868,10 @@ export function App(){
  const selectedGroups=new Set(readFilterSelection(groupFilter));
  const epicNames=new Map([...groups.groups,...groups.companyGroups].map(group=>[group.id,group.name]));
  const inEpic=(task:Task)=>!selectedGroups.size||selectedGroups.has(groups.items[task.id])||selectedGroups.has(groups.companyItems[task.id]);
- const personalIds=new Set([data.user.id,accountUserId(data.user)]);
- const scopedTasks=linkedIds?data.tasks.filter(t=>linkedIds.includes(t.id)):currentScope==='mine'?data.tasks.filter(t=>personalIds.has(t.assignee_id)):
-  currentScope==='created'?data.tasks.filter(t=>personalIds.has(t.creator_id)):
-  currentScope==='personal'?data.tasks.filter(t=>personalIds.has(t.assignee_id)||personalIds.has(t.creator_id)):
+ const personal=personalTaskList(data.user,data.tasks);
+ const scopedTasks=linkedIds?data.tasks.filter(t=>linkedIds.includes(t.id)):currentScope==='mine'?personal.tasks.filter(t=>isWorkingUser(data.user,t.assignee_id)):
+  currentScope==='created'?personal.tasks.filter(t=>isWorkingUser(data.user,t.creator_id)):
+  currentScope==='personal'?personal.tasks:
   scopedTeam?data.tasks.filter(t=>scopedTeam.has(t.id)):currentScope==='team'?data.tasks.filter(t=>members.has(t.assignee_id)):data.tasks;
  const ownerSelection=readFilterSelection(owner),selectedOwners=new Set(ownerSelection);
  const selectedCreators=new Set(readFilterSelection(creator)),selectedClients=new Set(readFilterSelection(client));
@@ -941,7 +941,6 @@ export function App(){
   key={item.key} item={item} detail={taskDetail} data={data} busy={busy} error={error} act={act} done={done} lock={lock}/>;
  const myApprovals=pending.filter(a=>isWorkingUser(data.user,approvalTurn(a).userId)&&(!taskIndex.get(a.task_id)?.workspace_read_only||taskIndex.get(a.task_id)?.approval_access));
  const inactiveTasks=data.tasks.filter(task=>task.inactive_actor);
- const unreadTaskNotices=data.notifications.filter(item=>!item.read_at&&(item.task_id||item.task_notice)).length;
  const unreadCalendarReminders=data.notifications.filter(item=>!item.read_at&&item.management_notice?.kind==='calendar-reminder').length;
  const scopedMetrics=summarize(matchingTasks,now,pendingTasks);
  const taskTabs=[{id:'all',label:'Все задачи'},{id:'today',label:'Срок сегодня'},{id:'overdue',label:'Просрочено'},
@@ -1049,7 +1048,7 @@ export function App(){
  }
  function openGuide(){go('guide');}
  return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><div className="app">
-  <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&unreadTaskNotices>0&&<b title="Непрочитанные события по задачам">{unreadTaskNotices}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
+  <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&personal.openCount>0&&<b title="Все мои открытые задачи без фильтров · я исполнитель или постановщик">{personal.openCount}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button>{accountMenu}</div></header>
   <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Личные настройки и доступные вам функции РУСПЭТ.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
    {!viewingEmployee&&!showingQuickReview&&(page==='overview'||page==='actions')&&<button type="button" className="button primary" disabled={busy}

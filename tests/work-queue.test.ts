@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {workCount,workQueue} from '../shared/work-queue.js';
+import {isOpenTask,personalTaskList} from '../shared/work-user.js';
 import {petWork,workMotion} from '../web/pet-work.js';
 import {quickWorkActions} from '../shared/work-actions.js';
 import {quickReviewItems,reviewIsDeferred} from '../shared/quick-review.js';
@@ -24,6 +25,24 @@ function approval(id:string,taskId:string,owner:string,values:Partial<Approval>=
 const data=(actor:User,values:Partial<Bootstrap>):Bootstrap=>({
  user:actor,users:[actor],tasks:[],approvals:[],controls:[],submissions:[],serverTime:now,
  events:[],findings:[],reports:[],notifications:[],rulesVersion:1,source:null,rules:{} as Bootstrap['rules'],metrics:{} as Bootstrap['metrics'],...values
+});
+
+test('sidebar counts All mine once across roles and retains closed history only for explicit filters',()=>{
+ const tasks=[
+  task('assigned','me',today),
+  task('created','other',null,{creator_id:'me',status:'review'}),
+  task('self','me',null,{creator_id:'me'}),
+  task('closed','me',today,{status:'completed'}),
+  task('canceled','other',null,{creator_id:'me',status:'canceled'}),
+  task('team','other',today)
+ ];
+ const personal=personalTaskList(user('me'),tasks);
+ assert.equal(personal.openCount,3);
+ assert.deepEqual(personal.tasks.filter(isOpenTask).map(t=>t.id),['assigned','created','self']);
+ assert.equal(personal.tasks.length,5);
+ assert.equal(personalTaskList(user('observer'),tasks).openCount,0);
+ const linked={...user('me','admin'),root_access:true,owner_account_id:'director'};
+ assert.equal(personalTaskList(linked,tasks).openCount,4);
 });
 
 test('pet counts decisions separately from tasks waiting on colleagues and tracks pressure without double counting',()=>{
