@@ -12,7 +12,11 @@ export function petWork(queue:WorkQueue,unplannedIds:string[]=[]){
   return {unplanned,approvals,assignments,waiting};
 }
 
-export type PetMotion='still'|'wave'|'wink'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh';
+export type PetMotion='still'|'wave'|'wink'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh'|'coffee'|'polish'|'peek'|'chill'|'desk';
+export function fridayRest(at:Date){
+ const msk=new Date(+at+3*3600000);
+ return msk.getUTCDay()===5&&msk.getUTCHours()>=17;
+}
 export function workMotion(late:number,unplanned:number,decisions:number):PetMotion{
   if(late>=5)return 'pop';
   if(late>=3)return 'boil';

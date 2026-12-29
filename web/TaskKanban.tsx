@@ -1,3 +1,4 @@
+import {TaskDots} from './TaskDesk.js';
 import {TaskId} from './TaskId.js';
 import {MoveGrip,reorder,ResizeGrip} from './LayoutTools.js';
 import {readWidths} from './DataTable.js';
@@ -129,13 +130,14 @@ export function TaskKanban({tasks,users,viewerId,now,pending,filtered,open,canMo
      onDrop={event=>{const deadline=suggested(id);if(!deadline||!drag)return;event.preventDefault();move(drag.task,deadline);endDrag();}}>
      <header className="kanban-lane-header">
       <MoveGrip id={id} label={title} items={ids} move={(from,to)=>setOrder(reorder(ids,ids,from,to).join(','))}><h3>{title}</h3></MoveGrip>
-      <span>{columnTasks.length}</span>
+      <span key={columnTasks.length}>{columnTasks.length}</span>
       <ResizeGrip label={title} value={widths[id]??256} min={210} max={520} save={width=>saveWidth(id,width)} reset={()=>saveWidth(id)}/>
      </header>
      <div className="kanban-lane-content">
       <ul>{columnTasks.slice(0,shown).map(task=>{
        const movable=canMove(task);
-       return <li key={task.id} data-movable={movable||undefined} data-dragging={drag?.task.id===task.id||undefined}>
+       return <li key={task.id} data-quick-id={task.id} data-urgency={id==='overdue'?'late':id==='today'?'today':undefined} data-movable={movable||undefined} data-dragging={drag?.task.id===task.id||undefined}>
+        <TaskDots task={task}/>
         <TaskBoardCard task={task} names={names} viewerId={viewerId} now={now} open={open} endDrag={endDrag}
          startDrag={movable?event=>{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',task.id);setDrag({task,from:id});}:undefined}/>
         {movable&&<button type="button" className="icon-button kanban-move" title="Перенести крайний срок"

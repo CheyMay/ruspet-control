@@ -192,19 +192,19 @@ function readDraft(key:string):Partial<TaskDraft>{
 function storeDraft(key:string,value?:TaskDraft){
  try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);}catch{}
 }
-export function TaskEditor({task,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,deadlineTime,onConditional,companyId:initialCompany,deal,canLink,availableTasks}:{
+export function TaskEditor({task,quote,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,deadlineTime,onConditional,companyId:initialCompany,deal,canLink,availableTasks}:{
  task:Task|null;showPlanning:boolean;deadlineTime:string;users:User[];user:User;busy:boolean;save:Act;close:()=>void;
- copyOf?:Task;parent?:Task;step?:TaskChecklistItem;
+ copyOf?:Task;parent?:Task;step?:TaskChecklistItem;quote?:{id:string;text:string};
  saveError?:string;
  onConditional?:(draft:import('./WorkDesign.js').ProcessDraft)=>void;
  companyId?:string|null;deal?:ClientDealRef;canLink:boolean;availableTasks:Task[];
 }){
  const initial=task??copyOf;
- const draftKey='ruspet-task-draft:'+user.id+':'+(task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??deal?.id??initialCompany??''));
+ const draftKey='ruspet-task-draft:'+user.id+':'+(quote?'quote:'+quote.id:task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??deal?.id??initialCompany??''));
  const [draft]=useState(()=>readDraft(draftKey));
  const [copyRequestId]=useState(()=>copyOf?draft.copyRequestId??crypto.randomUUID():undefined);
  const [error,setError]=useState(''),[assignees,setAssignees]=useState<User[]|null>(null),[assigneeRetry,setAssigneeRetry]=useState(0);
- const [title,setTitle]=useState(draft.title??initial?.title??step?.title??''),[description,setDescription]=useState(draft.description??initial?.description??'');
+ const [title,setTitle]=useState(draft.title??initial?.title??step?.title??quote?.text.split('\n')[0].trim().slice(0,160)??''),[description,setDescription]=useState(draft.description??initial?.description??(quote&&(quote.text.length>160||quote.text.includes('\n'))?quote.text.slice(0,10000):''));
  const [price,setPrice]=useState(draft.price??(initial?String(taskPrice(initial)??''):step&&parent?String(taskPrice(parent)??''):''));
  const [owner,setOwner]=useState(draft.owner??initial?.assignee_id??user.id),[deadline,setDeadline]=useState(draft.deadline??(step?.dueDay?[step.dueDay+'T'+deadlineTime,localDate(parent?.deadline)||'9999'].sort()[0]:localDate(step?parent?.deadline:copyOf?.deadline)));
  const [branch,setBranch]=useState(draft.branch??(initial&&initial.branch_id!==unassignedBranch?initial.branch_id:''));

@@ -927,6 +927,44 @@ test('assignee change takes effect after the current creator approves the exact 
  assert.equal((await service.detail(director,id)).assigneeChange,null);
 });
 
+test('import maps alternate headers and previews the same direct and reviewed deadlines as the card',async()=>{
+ const transfer=await import('../server/task-import.js');
+ const make=async(letter:string)=>(await workflow.createTask(director,{...input(worker.id),
+  title:'Р'+letter+'М* Проверка переноса из таблицы',acceptanceRequired:letter!=='З'})).id;
+ const direct=await make('З'),review=await make('П');
+ const deadline=new Date(Date.now()+4*86400000).toISOString();
+ const csv=Buffer.from('Отчёт\r\n№ задачи\tНовый крайний срок\tПричина переноса\r\n'+direct+'\t'+deadline+'\t\r\n'+review+'\t'+deadline+'\tЖдём подтверждение клиента');
+ const rows=await transfer.readTaskSpreadsheet(csv,false);
+ const preview=await transfer.previewTaskImport(worker,rows);
+ assert.deepEqual(preview.map(p=>p.error),[undefined,undefined]);
+ assert.deepEqual(preview.map(p=>p.deadlineRoute?.map(step=>step.userId)),[[],[director.id]]);
+ const duplicate=await transfer.previewTaskImport(worker,[rows[0],{...rows[0],number:'#'+direct}]);
+ assert(duplicate.every(p=>p.errors?.number));
+ assert.equal((await task(direct)).deadline,null);
+ const missing=(await transfer.previewTaskImport(worker,[{...rows[1],deadlineReason:''}]))[0];
+ assert(missing.errors?.deadlineReason);
+ const changes=rows.map((row,i)=>({row,version:preview[i].version,expectedRoute:preview[i].deadlineRoute?.map(s=>s.userId)}));
+ const result=await transfer.applyTaskImport(worker,changes);
+ assert.deepEqual(result.results.map(r=>r.error),[undefined,undefined]);
+ assert.equal((await task(direct)).deadline,deadline);
+ assert.equal((await task(review)).deadline,null);
+ assert.equal((await service.detail(worker,review)).approvals.filter(a=>a.state==='pending'&&a.proposed_deadline===deadline).length,1);
+ assert((await transfer.previewTaskImport(worker,[rows[1]]))[0].error);
+ const report={recognized:[],unknown:[],reference:[]};
+ const remapped=await transfer.readTaskSpreadsheet(Buffer.from('Заказ;Когда;Сумма\nРемонт;5.01.2027 9:05;2 100,50 ₽'),false,report,['title','deadline','price']);
+ assert.equal(remapped[0].title,'Ремонт');
+ assert.equal(remapped[0].price,'2 100,50');
+ const own=await workflow.createTask(director,{...input(director.id),title:'РЗМ* Договор'});
+ const mixed={...rows[0],number:own.id,title:'РЗМ* Новое название'};
+ const conflict=await transfer.applyTaskImport(director,[{row:mixed,version:1,expectedRoute:['changed']}]);
+ assert(conflict.results[0].error);
+ assert.equal((await task(own.id)).title,'РЗМ* Договор');
+ const applied=await transfer.applyTaskImport(director,[{row:mixed,version:1,expectedRoute:[]}]);
+ assert.equal(applied.results[0].error,undefined);
+ assert.equal((await task(own.id)).deadline,deadline);
+ assert.equal((await task(own.id)).title,mixed.title);
+});
+
 test('import explains unknown columns and highlights all invalid cells before any writes',async()=>{
  const transfer=await import('../server/task-import.js');
  const columns={recognized:[] as string[],unknown:[] as string[],reference:[] as string[]};

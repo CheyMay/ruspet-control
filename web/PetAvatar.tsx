@@ -84,7 +84,14 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   }
  };
  ctx.save();
- const lean=motion==='look'||motion==='wave'||motion==='wink'?Math.round(pulse*3):0;
+ if(motion==='chill'){
+  for(let i=0;i<20;i++){
+   box(-30+i,-36+i*2,4,4,ink);box(-29+i,-36+i*2,2,2,gold);
+   box(-24+i*2,-1-i,3,3,steel);
+  }
+  box(-25,-8,51,4,ink);box(-24,-8,49,2,coral);
+ }
+ const lean=motion==='peek'?Math.round(pulse*8):motion==='look'||motion==='wave'||motion==='wink'?Math.round(pulse*3):0;
  ctx.translate(wobble+lean,bob);
  if(sprout){
   // The ribbed cap is the planter. The trunk bends independently of its base.
@@ -217,6 +224,33 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
  else{box(-2,-21,4,2,ink);box(-3,-22,1,2,ink);box(2,-22,1,2,ink);}
  if(suit==='ninja'){box(-14,-21,28,4,ink);box(-10,-21,10,1,blue);}
 
+ if(motion==='chill'){
+  box(-14,-31,28,2,ink);
+  for(const x of [-12,2]){
+   panel(x,-32,11,8,'#24314b');box(x+2,-30,4,1,ice);
+  }
+  box(19,-22+breath,11,13,ink);box(20,-21+breath,9,10,gold);
+  box(25,-28+breath,2,10,white);box(26,-28+breath,5,2,white);
+  if(moving)dot(23,-34-Math.round(6*pulse),gold);
+ }
+ if(motion==='coffee'){
+  const y=-15-Math.round(8*pulse);
+  panel(23,y+1,9,8,cream);panel(13,y,14,12,white);box(15,y+2,10,2,'#9b5836');
+  for(const i of [0,1])box(17+4*i+Math.round(Math.sin(t*6+i)),y-6-i*3,2,4,cream);
+ }
+ if(motion==='desk'){
+  box(-30,-9,60,5,ink);box(-30,-9,60,2,gold);
+  for(let i=0;i<5;i++){
+   const x=-29+i%2*2,y=-12-i*4-(i===4?Math.round(pulse*8):0);
+   box(x,y,18,3,white);box(x+2,y,7,1,steel);
+  }
+  panel(12,-23,18,14,steel);box(15,-20,12,7,'#40556b');box(17,-18,6,2,ice);
+ }
+ if(motion==='polish'&&moving){
+  const x=Math.round(Math.cos(t*5)*17),y=-22-Math.round(pulse*14);
+  panel(x-6,y-4,14,10,ice);box(x-3,y-2,7,2,white);
+  dot(x-10,y-4,white);dot(x+9,y-7,gold);
+ }
  if(motion==='clock'){
   panel(15,-26,16,16,cream);
   const angle=Math.floor(seconds)*Math.PI/6;
@@ -315,7 +349,7 @@ export function PetAvatar({skin,fill,winter,motion='still',burst,motionKey,quiet
    const event=seconds<1.6?burst:undefined;
    if(!event&&!animate){still();return;}
    const cycle=seconds%7;
-   const phase=cycle<1.6?cycle/1.6:0;
+   const phase=event?seconds/1.6:cycle<1.6?cycle/1.6:0;
    paint(ctx,{skin,motion:event??motion,fill,winter},phase,seconds);
    timer=window.setTimeout(step,phase?75:120);
   };

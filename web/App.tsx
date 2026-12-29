@@ -75,6 +75,8 @@ import type {TourStep} from './WorkspaceTraining.js';
 import {WorkspaceTitle} from './WorkspaceTitle.js';
 import type {WorkspaceLabelKey,WorkspaceLabels} from '../shared/workspace-labels.js';
 import type {AnalyticsSelection} from '../shared/team-analytics.js';
+import {taskBoard} from '../shared/task-board.js';
+import {taskMotion,DeskRail,DeskButtons,DeskTools,TaskDots,TaskShelf,type ShelfHandle} from './TaskDesk.js';
 import {TaskKanban,TaskViewSwitch} from './TaskKanban.js';
 import {Login} from './Login.js';
 import {ThemeToggle} from './ThemeToggle.js';
@@ -191,6 +193,9 @@ export function App(){
  function saveColumnWidth(id:SortColumn,width?:number){
   setTaskWidths(JSON.stringify({...taskWidths,[id]:width}));
  }
+ const [cardView,setCardView]=useRememberedFilter(data?.user.id,'App.cardView','window',true);
+ const shelf=useRef<ShelfHandle>(null),restoredScroll=useRef<number|null>(null);
+ const [concentrating,concentrate]=useState(false);
  const [taskPresentation,setTaskPresentation]=useRememberedFilter(data?.user.id,'App.taskPresentation','list');
  const [showBoardFilters,setShowBoardFilters]=useState(false);
  const additionalFilters=[branch,owner,creator,client,priceFilter,fromDate,toDate].filter(value=>value&&value!=='all').length;
@@ -207,7 +212,7 @@ export function App(){
  const [groups,setGroups]=useState<TaskGroupsData>({groups:[],items:{},companyGroups:[],companyItems:{}}),[groupFilter,setGroupFilter]=useState('');
  const [commandOpen,setCommandOpen]=useState(false);
  const [discussionFocus,setDiscussionFocus]=useState<string>();
- const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;deal?:ClientDealRef;parent?:Task;step?:TaskChecklistItem}|null>(null);
+ const [editor,setEditor]=useState<{task:Task|null;copyOf?:Task;companyId?:string;deal?:ClientDealRef;parent?:Task;step?:TaskChecklistItem;quote?:{id:string;text:string}}|null>(null);
  const [reviewerDialog,setReviewerDialog]=useState(false);
  const [meetingRequest,setMeetingRequest]=useState<MeetingRequest|null>(null);
  const [meetingRevision,setMeetingRevision]=useState(0);
@@ -273,7 +278,10 @@ export function App(){
   if(task)id=task.id;
   if(!selected&&document.activeElement instanceof HTMLElement)taskOpener.current=document.activeElement;
   const generation=++detailGeneration.current;
-  setSelected(id);setDrawerTab(tab);setDelegationStep(null);setDiscussionFocus(discussionKey);setDetail(null);setDetailError('');setError('');
+  const saved=shelf.current?.peek(id);
+  if(saved&&tab==='info'){tab=saved.tab;restoredScroll.current=saved.scroll;}
+  else restoredScroll.current=null;
+  setSelected(id);setDrawerTab(tab);setDelegationStep(null);setDiscussionFocus(discussionKey);setDetail(saved?.detail??null);setDetailError('');setError('');
   if(track&&id!==selected){
    const url=new URL(location.href);
    const target=new URLSearchParams({task:task?taskNumber(task):id});
@@ -281,12 +289,13 @@ export function App(){
    if(discussionKey)target.set('message',discussionKey);
    url.hash=target.toString();
    const previous=history.state;
-   history.pushState({...previous,ruspet:true,depth:(previous?.depth??0)+1,drawer:true},'',url);
+   if(selected&&cardView==='side'&&previous?.drawer)history.replaceState(previous,'',url);
+   else history.pushState({...previous,ruspet:true,depth:(previous?.depth??0)+1,drawer:true},'',url);
    setCanGoBack(true);
   }
   try{await refreshDetail(id);}catch(e){if(generation===detailGeneration.current)setDetailError((e as Error).message);}
  }
- function clearTask(){detailGeneration.current++;setDelegationStep(null);setSelected(null);setDetail(null);setRequestType(null);}
+ function clearTask(){concentrate(false);detailGeneration.current++;setDelegationStep(null);setSelected(null);setDetail(null);setRequestType(null);}
  function closeTask(track=true){
   if(track&&selected&&history.state?.drawer){history.back();return;}
   clearTask();
@@ -320,6 +329,7 @@ export function App(){
   else setDrawerTab(section);
  }
  useLayoutEffect(()=>{
+  if(restoredScroll.current!==null&&taskCardBody.current){taskCardBody.current.scrollTop=restoredScroll.current;restoredScroll.current=null;return;}
   if(drawerTab==='plan'&&detail?.personalPlan&&detail.task.status==='active')setPlanDialog(detail.task.id);
   else revealTaskSection(drawerTab);
  },[drawerTab,detail?.task.id]);
@@ -350,7 +360,9 @@ export function App(){
     onSaved(result.id);
     void refresh().catch(()=>{});
    }else{
+    const animate=page==='tasks'?taskMotion():undefined;
     await refresh().catch(()=>{});
+    animate?.();
     if(selected&&generation===detailGeneration.current)await refreshDetail(selected).catch(e=>setError(e.message));
    }
    showToast(result?.state==='stale'?'Задача изменилась. Создайте новый запрос.':typeof result?.count==='number'?`Обработано уведомлений: ${result.count}`:message);
@@ -445,7 +457,7 @@ export function App(){
    if(notices.some(notice=>!notice.push_invitation))void playNotificationSound(data.user.id);
   }
  },[data]);
- useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction]);
+ useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else if(concentrating)concentrate(false);else if(selected)closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction,concentrating]);
  useEffect(()=>{
   if(!data||tour)return;
   const toggle=(event:KeyboardEvent)=>{
@@ -643,14 +655,17 @@ export function App(){
    default:return false;
   }
  });
- function renderTaskTable(tasks:Task[]) {
-  const grouped=groupedTaskRows(tasks,taskIndex,grouping,id=>{
+ function tableOrder(tasks:Task[]) {
+  return groupedTaskRows(tasks,taskIndex,grouping,id=>{
    const ids=[groups.items[id],groups.companyItems[id]].filter((id):id is string=>!!id);
    const match=ids.find(id=>selectedGroups.has(id))??ids[0];
    if(!match)return undefined;
    const name=epicNames.get(match);
    return name?{id:match,name}:undefined;
   });
+ }
+ function renderTaskTable(tasks:Task[]) {
+  const grouped=tableOrder(tasks);
   const rows=grouped.slice(tablePage*50,tablePage*50+50).map(row=>row.task);
   const eligible=rows.filter(task=>{
    const approval=data!.approvals.find(item=>activeTaskApproval(task,item));
@@ -702,11 +717,11 @@ export function App(){
      (rowIndex===0||grouped[tablePage*50+rowIndex-1]?.group?.id!==group.id);
     return <Fragment key={t.id}>
     {showHeading&&<tr className="task-list-group"><th colSpan={displayedColumns.length+1}>{group.name}</th></tr>}
-    <tr className={group?.parentId===t.id?'task-list-parent':undefined}>
+    <tr data-quick-id={t.id} data-current={selected===t.id||undefined} data-urgency={t.status==='active'&&!approval?(overdue(t)?'late':taskQueue(t,now)==='today'?'today':undefined):undefined} className={group?.parentId===t.id?'task-list-parent':undefined}>
     {displayedColumns.map(id=>id==='title'?<td key={id} className="task-name-cell">{taskBatchOpen&&!viewingEmployee&&!tour&&batchAllowed(t)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={taskBatchIds.includes(t.id)} onChange={event=>setTaskBatchIds(ids=>event.target.checked?[...ids,t.id]:ids.filter(id=>id!==t.id))}/>}
      {bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
-      checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskId number={taskNumber(t)}/>{t.code&&taskCode(t.title).code!==t.code&&<span> {t.code}</span>}</span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
+      checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskDots task={t}/><TaskId number={taskNumber(t)}/>{t.code&&taskCode(t.title).code!==t.code&&<span> {t.code}</span>}</span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
     :<td key={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
      {id==='people'&&<TaskPeople task={t} users={data!.users}/>}
      {id==='price'&&<><strong>{formatPrice(t)}</strong>{taskPrice(t)!==null&&<small>{priceLabels[priceBand(t)]}</small>}</>}
@@ -1047,7 +1062,39 @@ export function App(){
   setTour({steps,index:0,taskId});showTourStep(steps[0],taskId);
  }
  function openGuide(){go('guide');}
- return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><div className="app">
+ const side=cardView==='side'&&page==='tasks'&&!mobileView&&!tour;
+ const order=side&&selected?(showKanban?taskBoard(visible,now,pendingTasks).flatMap(l=>l.tasks):tableOrder(visible).map(r=>r.task)):[];
+ const currentIndex=order.findIndex(t=>t.id===selected);
+ const stepTo=(id:string)=>{
+  if(id===selected||busy)return;
+  const index=order.findIndex(t=>t.id===id);
+  if(!showKanban&&index>=0)setTablePage(Math.floor(index/50));
+  void openTask(id);
+ };
+ const deskBlocked=!!(taskSpreadsheet&&page==='tasks'||editor||busy||boardMove||requestType||completingTask||commandOpen||planDialog||lifecycleAction||reviewerDialog||transferRole||tour);
+ const panelOpen=!!selected&&side&&!concentrating;
+ function taskMenu(task:Task){
+  const approval=data!.approvals.find(a=>activeTaskApproval(task,a));
+  const writable=!viewingEmployee&&!task.workspace_read_only&&task.status==='active';
+  const canFinish=canComplete(data!.user,task,data!.approvalScope);
+  const review=canAcceptCurrentResult(data!.user,task,approval);
+  const blocked=completionBlockedByAcceptance(task,task.assignment_pending||data!.pendingAssignmentIds?.includes(task.id),now);
+  return [
+   {label:'Открыть задачу',run:()=>void openTask(task.id)},
+   ...(writable&&isWorkingUser(data!.user,task.assignee_id)&&!task.fixed_start&&!approval?
+    [{label:blocked?'Ознакомиться и запланировать':'Запланировать',run:()=>void openTask(task.id,'plan')}]:[]),
+   ...(canMoveBoardTask(task)&&!task.fixed_start?[{label:'Перенести крайний срок',run:()=>moveBoardTask(task)}]:[]),
+   ...(!viewingEmployee&&review?[{label:'Проверить результат',run:()=>void openTask(task.id,'result-review')}]:[]),
+   ...(writable&&!blocked&&approval?.type!=='completion'&&(canFinish||allowedRequest(data!.user,task)&&!bitrixAllowsDirectCompletion(task))?
+    [{label:canFinish?'Завершить задачу':'Передать на приёмку',run:()=>beginCompletion(task)}]:[]),
+   {label:'Обсуждение',run:()=>void openTask(task.id,'discussion')},
+   {label:'Скопировать ссылку',run:()=>{
+    const url=new URL('/',location.origin);url.searchParams.set('view','tasks');url.searchParams.set('task',taskNumber(task));
+    void navigator.clipboard.writeText(url.href).then(()=>showToast('Ссылка скопирована')).catch(()=>setError('Не удалось скопировать ссылку.'));
+   }}
+  ];
+ }
+ return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><div className="app" data-side-task={panelOpen||undefined}>
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&personal.openCount>0&&<b title="Все мои открытые задачи без фильтров · я исполнитель или постановщик">{personal.openCount}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button>{accountMenu}</div></header>
   <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Личные настройки и доступные вам функции РУСПЭТ.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
@@ -1134,7 +1181,7 @@ export function App(){
    <ToolHeading title="Эпики"/>
    <TaskGroupPicker value="" creationOnly onChange={async()=>{await refreshGroups();}}/>
    {data.user.role==='admin'&&<TaskGroupPicker value="" company creationOnly onChange={async()=>{await refreshGroups();}}/>}
-  </div></details>}{!onlyCreatorTasks&&<TaskViewSwitch board={showKanban} change={setTaskPresentation}/>}
+  </div></details>}{!onlyCreatorTasks&&<><TaskViewSwitch board={showKanban} change={setTaskPresentation}/><button type="button" className="button secondary desk-side-toggle" aria-pressed={side} title="Переключить открытие карточек. Удерживайте пробел над задачей для просмотра." onClick={()=>setCardView(side?'window':'side')}>{side?'Карточка справа':'Карточка в окне'}</button></>}
   <div className="task-display-tools">
   {!viewingEmployee&&!tour&&<button type="button" className="button secondary"
    onClick={()=>setTaskSpreadsheet(true)}>Импорт и экспорт</button>}
@@ -1231,8 +1278,17 @@ export function App(){
    ]:[])
   ]}/></WorkspaceSection>}
   <footer className="main-footer"><span>РУСПЭТ · Контроль и согласование задач</span></footer></main></div>
-  {selected&&<div className="drawer-backdrop task-card-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)closeTask();}}>
-   <div className="drawer task-card" role="dialog" aria-modal="true" aria-label="Карточка задачи">
+  {panelOpen&&selected&&<DeskRail order={order} selected={selected} disabled={deskBlocked} close={()=>closeTask()} change={stepTo}
+   name={id=>userById(id)?.name??id} urgency={t=>t.status==='active'&&!onApproval(t)?overdue(t)?'late':taskQueue(t,now)==='today'?'today':undefined:undefined}/>}
+  <DeskTools tasks={taskIndex} name={id=>userById(id)?.name??id} result={id=>data.latestResults?.[id]} buttons={taskMenu}
+   canSelect={!deskBlocked&&!viewingEmployee} active={page==='tasks'&&!deskBlocked&&(!selected||panelOpen)}
+   step={panelOpen&&!deskBlocked&&currentIndex>=0?delta=>{const target=order[currentIndex+delta];if(target)stepTo(target.id);}:undefined}
+   compose={text=>{setError('');setEditor({task:null,quote:{text,id:crypto.randomUUID()}});}}/>
+  <TaskShelf key={accountUserId(data.user)+':'+data.user.id} ref={shelf} id={selected} detail={detail} tab={drawerTab} busy={deskBlocked}
+   open={id=>void openTask(id)} close={()=>closeTask()}>
+  {selected&&<div className="drawer-backdrop task-card-backdrop" data-side={panelOpen||undefined} data-concentrate={concentrating||undefined}
+   onMouseDown={event=>{if(!panelOpen&&!concentrating&&event.target===event.currentTarget)closeTask();}}>
+   <div className="drawer task-card" data-list={page==='tasks'||undefined} role="dialog" aria-modal={!panelOpen} aria-label="Карточка задачи">
     <div className="drawer-top">
      <div className="task-card-identity"><TaskId number={detail?taskNumber(detail.task):selected}/>
       {detail?.task.bitrix_id&&/^[РЕП][ЗПОВ][БМ]\*$/.test(detail.task.code)&&!detail.task.title.startsWith(detail.task.code)&&
@@ -1292,6 +1348,9 @@ export function App(){
         }}><Link size={15}/>Скопировать ссылку</button>
        </div>
       </details>
+      <DeskButtons side={side} focus={concentrating} change={()=>{concentrate(false);setCardView(side?'window':'side');}}
+       concentrate={()=>concentrate(!concentrating)} minimize={()=>shelf.current?.minimize()} disabled={!detail||deskBlocked}
+       prev={currentIndex>0?order[currentIndex-1]?.id:undefined} next={currentIndex>=0?order[currentIndex+1]?.id:undefined} step={stepTo}/>
       <button type="button" ref={drawerClose} className="icon-button" aria-label="Закрыть карточку" onClick={()=>closeTask()}><X size={21}/></button>
      </div>
     </div>
@@ -1564,6 +1623,7 @@ export function App(){
     </section></Activity>
     </div>
     </>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
+  </TaskShelf>
   {requestType&&detail&&<RequestModal type={requestType} task={detail.task} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');}}}/>}
   {reviewerDialog&&detail?.reviewerSettings&&<div className="modal-backdrop">
    <section role="dialog" aria-modal="true" aria-label="Согласующие задачи" className="modal task-editor task-action-dialog">
@@ -1596,7 +1656,7 @@ export function App(){
   </div>}
   {deadlineDialog}
   {commandPanel}
-  {editor&&<TaskEditor key={editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.deal?.id||editor.companyId||'new'} step={editor.step}
+  {editor&&<TaskEditor quote={editor.quote} key={editor.quote?.id||editor.step?.id||editor.task?.id||editor.copyOf?.id||editor.parent?.id||editor.deal?.id||editor.companyId||'new'} step={editor.step}
    task={editor.task} copyOf={editor.copyOf} parent={editor.parent} companyId={editor.companyId} deal={editor.deal} canLink={canUseOkb(data.user)}
    availableTasks={data.tasks} deadlineTime={defaultDeadlineTime(data.rules)} showPlanning={!!data.rules.showPlanning} users={data.users} user={data.user} busy={busy} saveError={error}
    save={async(path,body,method,message)=>{

@@ -15,9 +15,11 @@ export type TaskSpreadsheetRow=Record<keyof typeof taskSpreadsheetMainColumns|'k
  Partial<Record<keyof typeof taskSpreadsheetExtraColumns,string>>;
 export const taskReferenceHeaders=['Постановщик','Статус','Клиент','Буквенный код','Делегирована из',
  'Дата постановки','Исходный крайний срок','Дата завершения','Обновлена','Переносы','Последний результат'];
-export type SpreadsheetColumns={recognized:string[];reference:string[];unknown:string[]};
+export type SpreadsheetField=keyof typeof taskSpreadsheetColumns;
+export type SpreadsheetColumns={mapping?:{label:string;field:SpreadsheetField|'';example:string}[];mappingIssue?:string;recognized:string[];reference:string[];unknown:string[]};
 export type TaskSpreadsheetPreview={key:string;id?:string;version?:number;number?:string;assignee?:string;error?:string;
  errors?:Partial<Record<keyof typeof taskSpreadsheetColumns,string>>;
+ deadlineRoute?:{userId:string;name:string}[];taskTitle?:string;
  change:'create'|'update';fields?:{label:string;before:string;after:string}[]};
 
 export function taskSpreadsheetCsv(tasks:Task[],users:User[],latestResults:Record<string,string>={},workDays:Record<string,string>={}){

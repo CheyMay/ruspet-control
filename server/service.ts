@@ -525,13 +525,25 @@ async function deadlineApprovalRoute(db:Db,task:Task,user:User,rules:Rules,selec
  return {...built,reason};
 }
 
-export async function previewDeadlineApproval(user:User,id:string,selected:string|string[]=[]):Promise<DeadlineRoutePreview>{
+type DeadlineImportPreview={task:Task;deadline:string;reason:string};
+export async function previewDeadlineApproval(user:User,id:string,selected:string|string[]=[],change?:DeadlineImportPreview):Promise<DeadlineRoutePreview>{
  return transaction(async db=>{
-  const task=await taskFor(db,id,user);
+  const current=await taskFor(db,id,user);
+  const task=change?.task??current;
+  if(change)assert(current.version===task.version&&current.id===task.id&&canRequest(user,current),409,'Проверьте права на перенос и актуальность задачи.');
   assert(canRequest(user,task),403,'У вас нет права запрашивать изменение.');
   assert(task.status==='active'||task.status==='review',409,'Задача уже завершена.');
   assert(!task.fixed_start,409,'У задачи фиксированное время. Сначала снимите фиксацию.');
-  const {route,reason,candidates,remaining}=await deadlineApprovalRoute(db,task,user,(await config(db)).config,
+  const rules=(await config(db)).config;
+  if(change){
+   assert(!(await db.query("SELECT 1 FROM approvals WHERE task_id=$1 AND state='pending' LIMIT 1",[id])).rowCount,409,'У задачи уже есть активное согласование.');
+   const required=requiresDeadlineReason(task);
+   assert(!required||change.reason.trim().length>=rules.responseMinLength,400,'Заполните «Обоснование срока», минимум '+rules.responseMinLength+' символов.');
+   assert(Date.parse(change.deadline)>Date.now(),400,'Новый срок должен быть в будущем.');
+   validateDeadlinePolicy(change.deadline,change.reason,required);
+   await assertDelegationDeadline(db,task,change.deadline);
+  }
+  const {route,reason,candidates,remaining}=await deadlineApprovalRoute(db,task,user,rules,
    typeof selected==='string'?[selected]:selected,true);
   const people=route.length?(await db.query<Pick<User,'id'|'name'>>('SELECT id,name FROM users WHERE id=ANY($1)',[route.map(step=>step.userId)])).rows:[];
   return {route:route.map(step=>({...step,name:people.find(person=>person.id===step.userId)?.name??step.userId})),reason,candidates,remaining};

@@ -170,6 +170,10 @@
   text-shadow: -1px 0 var(--pet-surface), 1px 0 var(--pet-surface), 0 -1px var(--pet-surface), 0 1px var(--pet-surface);
 }
 .pet-corner-button:hover { color: var(--pet-accent); }
+.pet-plan .pet-shortcut{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 10px;text-align:left;background:color-mix(in srgb,var(--pet-accent) 9%,transparent);border-radius:8px}
+.pet-shortcut span{min-width:0}
+.pet-shortcut small{display:block;color:var(--pet-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+.pet-shortcut svg{flex:none}
 .pet-corner > .pet-message { position:absolute; box-sizing:border-box; overflow:auto; }
 .pet-daily { border-top: 1px solid var(--pet-border); margin-top: 16px; padding-top: 14px; }
 .pet-daily h3 { margin: 0; font-size: 15px; }

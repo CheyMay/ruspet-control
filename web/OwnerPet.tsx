@@ -7,7 +7,7 @@ import type {WorkQueue,WorkTask} from '../shared/work-queue.js';
 import {PetAvatar} from './PetAvatar.js';
 import {PetWardrobe,usePetPreferences} from './PetWardrobe.js';
 import {usePetPosition} from './usePetPosition.js';
-import {petWork,workMotion,type PetMotion} from './pet-work.js';
+import {fridayRest,petWork,workMotion,type PetMotion} from './pet-work.js';
 import './owner-pet.css';
 
 type Mood='idle'|'rest'|'progress'|'goal'|'achievement'|'notice'|'important'|'overdue'|'missed'|'reminder';
@@ -83,7 +83,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   const lastBurst=useRef(0);
   const greeting=useRef(0);
   function greet(){
-    const choices:PetMotion[]=['wave','wink','stretch','celebrate'];
+    const choices:PetMotion[]=['wave','wink','polish','stretch','coffee','peek','celebrate'];
     const now=Date.now();
     lastBurst.current=now;
     setBurst({motion:choices[greeting.current++%choices.length],at:now});
@@ -112,7 +112,19 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   const next=progress.plan.find(task=>!task.done);
   const achieved=achievementKeys.filter(key=>progress.achievements[key]?.earnedAt);
   const late=overdue.filter(({task})=>task.status==='active');
-  const pose=workMotion(late.length,unplanned.length,approvals.length);
+  const restful=!remaining&&!late.length&&!work.today.length&&!work.next.length&&!assignments.length&&!approvals.length;
+  const chilling=restful&&fridayRest(new Date());
+  const pose=chilling?'chill':workMotion(late.length,unplanned.length,approvals.length);
+  const scene=useRef(0);
+  useEffect(()=>{
+    if(obstructed||preferences.quiet||open||chilling||mobile)return;
+    const timer=window.setInterval(()=>{
+      if(document.hidden||live.current.current||nudged.current||Date.now()-lastBurst.current<12000)return;
+      const options:PetMotion[]=late.length||unplanned.length?['desk','peek','polish']:['coffee','polish','peek'];
+      react(options[scene.current++%options.length]);
+    },47000);
+    return()=>window.clearInterval(timer);
+  },[obstructed,preferences.quiet,open,chilling,mobile,late.length,unplanned.length]);
   const counts=useRef({decisions:approvals.length,missing:unplanned.length,newTasks:assignments.length,pose});
   useEffect(()=>{
     const previousCounts=counts.current;
@@ -268,6 +280,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
     {key:'plan',label:'Без плана',rows:unplanned},
     {key:'waiting',label:'Жду решения коллег',rows:waiting}
   ].filter(group=>group.rows.length);
+  const firstAction=issues.find(group=>group.key!=='waiting');
   const hint=['ПЭТя',statusText,...issues.map(group=>group.label+' · '+group.rows.length)].join(' · ');
   const caption=current&&<div className="pet-message" data-mood={current.mood} role="status" style={open?undefined:position.floatingStyle}>
     {current.mood==='overdue'||current.mood==='missed'||current.mood==='reminder'?<Clock3 size={15}/>:
@@ -296,6 +309,13 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
         </div>
     {wardrobe?<PetWardrobe preferences={preferences} reset={position.reset}/>:<>
       <div className="pet-plan">
+        {firstAction?<button type="button" className="pet-link pet-shortcut" onClick={()=>{
+          const first=firstAction.rows[0];
+          setOpen(false);
+          openTask(first.task.id,['plan','new'].includes(firstAction.key)?'plan':first.tab);
+        }}><span>{({decisions:'Перейти к решению',new:'Ознакомиться с задачей',plan:'Выбрать день',late:'Разобрать просрочку'} as Record<string,string>)[firstAction.key]}
+          <small>{firstAction.rows[0].task.title}</small></span><ArrowUpRight size={16}/></button>:
+          chilling&&<strong>На сегодня всё. Я в шезлонге!</strong>}
         <div className="pet-issues">{issues.map(group=><details key={group.key}>
           <summary>{group.label}<strong>{group.rows.length}</strong></summary>
           {group.rows.map(row=><button type="button" key={row.task.id} className="pet-link" onClick={()=>{
@@ -309,7 +329,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
         </div>
         {total>0&&<progress className="pet-meter" value={completed} max={total} aria-label="Личный план на сегодня"/>}
         <div className="pet-actions">
-          {next&&<button className="pet-link pet-next" type="button" onClick={()=>{setOpen(false);openTask(next.id);}} title={next.title}>
+          {next&&firstAction?.rows[0].task.id!==next.id&&<button className="pet-link pet-next" type="button" onClick={()=>{setOpen(false);openTask(next.id);}} title={next.title}>
             <span>{next.title}</span><ArrowUpRight size={14}/>
           </button>}
           <button type="button" className="pet-link" onClick={()=>{setOpen(false);openPage('calendar');}}>

@@ -3,7 +3,7 @@ import {canComplete} from '../shared/actions.js';
 import {acceptCreatorHandoff,decideAssigneeChange,requestAssigneeChange,transferTaskRole} from './workflow.js';
 import {createCalendarReminder,removeCalendarReminder} from './calendar-reminders.js';
 import {applyTaskBatch,taskBatchInput} from './task-batch.js';
-import {applyTaskImport,previewTaskImport,readTaskSpreadsheet,taskImportInput} from './task-import.js';
+import {applyTaskImport,previewTaskImport,readTaskSpreadsheet,taskImportPreviewInput,taskImportInput} from './task-import.js';
 import {changeClientDeal,clientDealChange,clientDealTasks,createClientDeal,newClientDeal,setClientDealTasks} from './client-deals.js';
 import {dailyPlanFact} from './daily-plan-fact.js';
 import {changeTaskLifecycle,lifecycleInput} from './task-lifecycle.js';
@@ -151,7 +151,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.use(partnerPath,partnerTaskRouter());
  app.use('/api/integrations/v1/dialogues',dialogueSourceRouter());
- app.use(['/api/integrations/v1/companies/batch','/api/tasks/import'],express.json({limit:'512kb'}));
+ app.use('/api/integrations/v1/companies/batch',express.json({limit:'512kb'}));
+ app.use('/api/tasks/import',express.json({limit:'3mb'}));
  app.use(express.json({limit:'32kb'}));
  app.post(['/api/bitrix/events','/integrations/bitrix/events'],express.urlencoded({extended:true,limit:'128kb',parameterLimit:1000}),express.json({limit:'128kb'}),async(req,res)=>{res.setHeader('Cache-Control','no-store');res.json(await receiveBitrixEvent(req.body));});
  const loginAttempts=new AuthAttempts(),credentialChanges=new AuthAttempts();
@@ -719,10 +720,11 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.post('/api/tasks/import/file',express.raw({type:'application/octet-stream',limit:'3mb',inflate:false}),async(req,res)=>{
   assert(Buffer.isBuffer(req.body),400,'Выберите CSV или XLSX.');
   const columns={recognized:[] as string[],unknown:[] as string[],reference:[] as string[]};
-  const rows=await readTaskSpreadsheet(req.body,req.query.format==='xlsx',columns);
+  const mapping=typeof req.query.map==='string'?req.query.map.split(','):undefined;
+  const rows=await readTaskSpreadsheet(req.body,req.query.format==='xlsx',req.query.report==='1'?columns:undefined,mapping);
   res.json(req.query.report==='1'?{rows,columns}:rows);
  });
- app.post('/api/tasks/import/preview',async(req,res)=>res.json(await previewTaskImport(req.actor,taskImportInput.parse(req.body).map(item=>item.row))));
+ app.post('/api/tasks/import/preview',async(req,res)=>res.json(await previewTaskImport(req.actor,taskImportPreviewInput.parse(req.body).map(item=>item.row))));
  app.post('/api/tasks/import/apply',async(req,res)=>taskWrite(req,res,200,()=>applyTaskImport(req.actor,taskImportInput.parse(req.body))));
  app.post('/api/tasks/bulk-accept-results',async(req,res)=>{
   const items=z.array(z.object({id:z.string().trim().min(1).max(100),version:z.number().int().positive(),

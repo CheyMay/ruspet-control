@@ -13,6 +13,7 @@ import {resolveTaskNumber} from './task-numbers.js';
 import {customFieldsInput,taskInput,taskPriceInput,validateDeadlinePolicy,type TaskInput} from './task-input.js';
 import {createTask,editTask,newTaskAssignees,validateTaskAssignment,resolveTaskBranch} from './workflow.js';
 import {taskEditAccess} from './task-edit-permissions.js';
+import {previewDeadlineApproval,requestApproval} from './service.js';
 import {checkWorkbookZip} from './xlsx.js';
 import type {Task,User} from '../shared/types.js';
 const taskSpreadsheetRow=z.object({key:z.uuid(),number:z.string().trim().max(100),title:z.string().trim().max(500),
@@ -24,11 +25,12 @@ const taskSpreadsheetRow=z.object({key:z.uuid(),number:z.string().trim().max(100
  deadlineReason:z.string().trim().max(1000).optional(),workDay:z.string().trim().max(50).optional(),
  fixedStart:z.string().trim().max(50).optional(),fixedEnd:z.string().trim().max(50).optional(),
  plannedStart:z.string().trim().max(50).optional(),plannedEnd:z.string().trim().max(50).optional(),customFields:z.string().trim().max(10000).optional()});
-const normalized=(value:string)=>value.toLocaleLowerCase('ru').replaceAll('ё','е').trim();
+const normalized=(value:string)=>value.toLocaleLowerCase('ru').replaceAll('ё','е').replace(/\s+/gu,' ').trim();
 const headerAliases:Partial<Record<keyof typeof taskSpreadsheetColumns,string[]>>={
- number:['id','id задачи','номер задачи','код задачи (id)'],title:['заголовок','название задачи','title'],
- assignee:['ответственный','ответственный сотрудник','responsible_id'],deadline:['срок','дедлайн','deadline'],
- description:['описание задачи','description'],price:['стоимость','цена задачи','price'],
+ number:['id','id задачи','номер задачи','код задачи (id)','№','№ задачи','номер (id)','task_id','task id','ид задачи','id в битрикс24'],title:['заголовок','название задачи','задача','наименование задачи','наименование','title'],
+ assignee:['ответственный','ответственный сотрудник','ответственный за задачу','фио исполнителя','исполнитель (фио)','responsible_id','assignee'],deadline:['срок','дедлайн','deadline','срок выполнения','срок исполнения','новый крайний срок','крайний срок задачи','дата окончания'],
+ deadlineReason:['причина','причина переноса','причина изменения срока','обоснование переноса','причина переноса срока'],
+ description:['описание задачи','description'],price:['стоимость','цена задачи','price','цена, руб.','цена (₽)','цена, ₽','стоимость задачи'],
  priority:['priority'],critical:['критичность'],important:['важность'],resultRequired:['обязательный результат'],
  plannedStart:['планируемое начало','start_date_plan'],plannedEnd:['планируемое завершение','end_date_plan'],
  branchId:['подразделение','филиал или подразделение'],parentId:['id базовой задачи','parent_id'],companyId:['company_id'],
@@ -37,7 +39,10 @@ const headerAliases:Partial<Record<keyof typeof taskSpreadsheetColumns,string[]>
 
 function parseCsv(body:string){
  const source=body.replace(/^\uFEFF/,'');
- const separator=source.split(/\r?\n/,1)[0].includes(';')?';':',';
+ const sample=source.split(/\r?\n/,8).map(line=>line.replace(/"(?:[^"]|"")*"/g,''));
+ const score=(c:string)=>Math.max(...sample.map(line=>line.split(c).length));
+ const first=sample.find(line=>/[,;\t]/.test(line));
+ const separator=[';','\t',','].sort((a,b)=>(first?.split(b).length??0)-(first?.split(a).length??0)||score(b)-score(a))[0];
  const rows:string[][]=[];
  let row:string[]=[],field='',quoted=false;
  for(let i=0;i<source.length;i++){
@@ -56,46 +61,86 @@ function parseCsv(body:string){
  return rows;
 }
 
-export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean,report?:SpreadsheetColumns){
+export async function readTaskSpreadsheet(data:Buffer,xlsx:boolean,report?:SpreadsheetColumns,mapping?:string[]){
  assert(data.length>0&&data.length<=3*1024*1024,400,'Загрузите файл размером до 3 МБ.');
  let cells:unknown[][];
  if(xlsx){
   checkWorkbookZip(data);
   try{cells=(await readXlsxFile(data))[0]?.data??[];}
   catch{throw new AppError(400,'Не удалось прочитать первый лист XLSX.');}
- }else cells=parseCsv(data.toString('utf8'));
+ }else{
+  let text:string;
+  try{text=new TextDecoder('utf-8',{fatal:true}).decode(data);}catch{text=new TextDecoder('windows-1251').decode(data);}
+  cells=parseCsv(text);
+ }
+ const entries=Object.entries(taskSpreadsheetColumns) as [Column,string][];
+ const clean=(raw:unknown)=>normalized(String(raw??'')).replace(/(?:\s*\*|\s*\(мск\)|\s*:\s*)$/u,'').trim();
+ const index=new Map(entries.flatMap(([field,label])=>[label,...headerAliases[field]??[]].map(name=>[clean(name),field] as const)));
+ // Ignore report titles above the header, never infer a task number from a data cell.
+ const candidates=cells.slice(0,8).map((row,position)=>{
+  const found=row.map(value=>index.get(clean(value)));
+  return {position,score:found.includes('number')||found.includes('title')?found.filter(Boolean).length:0};
+ });
+ const first=candidates.find(c=>c.score>0&&cells[c.position].filter(cell=>cell!=null&&String(cell).trim()).length>1)
+  ??candidates.find(c=>c.score>0);
+ if(first)cells.splice(0,first.position);
  const labels=cells.shift()?.map(value=>String(value??'').trim())??[];
- const header=labels.map(normalized);
- const columns=Object.entries(taskSpreadsheetColumns).map(([field,label])=>{
-  const known=[normalized(label),...headerAliases[field as keyof typeof taskSpreadsheetColumns]??[]];
-  const positions=header.flatMap((heading,index)=>known.includes(heading)?[index]:[]);
-  assert(positions.length<=1,400,'Есть несколько столбцов для поля «'+label+'». Оставьте один.');
-  return [field,positions[0]??-1] as const;
+ assert(labels.length>0&&labels.length<=200,400,'Проверьте заголовки таблицы. Допустимо до 200 столбцов.');
+ assert(!mapping||mapping.length===labels.length&&mapping.every(item=>!item||Object.hasOwn(taskSpreadsheetColumns,item)),400,'Проверьте сопоставление столбцов.');
+ const fields=labels.map((label,i)=>(mapping?mapping[i]:index.get(clean(label)))??'');
+ let issue='';
+ const columns=entries.map(([field,label])=>{
+  const pos=fields.indexOf(field);
+  if(pos!==fields.lastIndexOf(field))issue='Есть несколько столбцов для поля «'+label+'». Выберите один.';
+  return [field,pos] as const;
  });
- assert(columns.some(([field,index])=>(field==='title'||field==='number')&&index>=0),400,
-  'Добавьте строку заголовков с колонкой «Название» или «Номер».');
- if(report)labels.forEach((label,index)=>{
-  const field=columns.find(([,position])=>position===index)?.[0] as keyof typeof taskSpreadsheetColumns|undefined;
-  if(field)report.recognized.push(label===taskSpreadsheetColumns[field]?label:label+' → '+taskSpreadsheetColumns[field]);
-  else if(taskReferenceHeaders.some(value=>normalized(value)===header[index]))report.reference.push(label);
-  else if(label||cells.some(row=>row[index]!=null&&String(row[index]).trim()))report.unknown.push(label||'Столбец '+(index+1));
- });
+ if(!fields.includes('title')&&!fields.includes('number'))issue='Укажите, где в файле «Название» или «Номер».';
+ if(!report)assert(!issue,400,issue);
+ if(report){
+  if(issue)report.mappingIssue=issue;
+  report.mapping=labels.map((label,i)=>{
+   const field=fields[i] as Column|'';
+   const sample=cells.find(row=>row[i]!=null&&String(row[i]).trim())?.[i];
+   const name=label||'Столбец '+(i+1);
+   if(field)report.recognized.push(label===taskSpreadsheetColumns[field]?label:name+' → '+taskSpreadsheetColumns[field]);
+   else if(taskReferenceHeaders.some(value=>clean(value)===clean(label)))report.reference.push(name);
+   else if(label||sample!=null)report.unknown.push(name);
+   return {label:name,field,example:sample instanceof Date?sample.toISOString().slice(0,16).replace('T',' '):String(sample??'').slice(0,65)};
+  });
+ }
+ if(issue)return [];
  const rows=cells.filter(row=>row.some(value=>value!==null&&String(value).trim()));
- assert(rows.length>0&&rows.length<=30,400,'В файле должно быть от 1 до 30 строк с задачами.');
- return rows.map(row=>{
+ assert(rows.length>0&&rows.length<=300,400,'В файле должно быть от 1 до 300 строк с задачами.');
+ return rows.map((row,i)=>{
+  assert(!row.slice(labels.length).some(value=>value!=null&&String(value).trim()),400,
+   'В строке '+(i+2+(first?.position??0))+' больше значений, чем заголовков. Проверьте разделитель и кавычки.');
   const values=Object.fromEntries(columns.map(([field,index])=>{
    const value=row[index];
-   return [field,value instanceof Date?value.toISOString().slice(0,field==='workDay'?10:16).replace('T',' '):String(value??'').trim()];
+   const dateOnly=field==='workDay'||field==='deadline'&&value instanceof Date&&value.toISOString().endsWith('T00:00:00.000Z');
+   let text=value instanceof Date?value.toISOString().slice(0,dateOnly?10:16).replace('T',' '):String(value??'').trim();
+   if(field==='workDay')text=localDate(text);
+   if(field==='price')text=text.replace(/\s*(?:₽|руб\.?|р\.)$/iu,'').trim();
+   if(field==='number')text=text.replace(/^№\s*/u,'');
+   return [field,text];
   }));
-  return taskSpreadsheetRow.parse({key:randomUUID(),...values});
+  const parsed=taskSpreadsheetRow.safeParse({key:randomUUID(),...values});
+  if(!parsed.success){
+   const field=parsed.error.issues[0].path[0] as Column;
+   throw new AppError(400,'Строка '+(i+2+(first?.position??0))+'. Проверьте длину значения и выбор столбца «'+taskSpreadsheetColumns[field]+'».');
+  }
+  return parsed.data;
  });
 }
 
-const rowPreview=z.object({row:taskSpreadsheetRow,version:z.number().int().positive().optional()});
+const rowPreview=z.object({row:taskSpreadsheetRow,expectedRoute:z.array(z.string().max(100)).max(100).optional(),version:z.number().int().positive().optional()});
+export const taskImportPreviewInput=z.array(rowPreview).min(1).max(300);
 export const taskImportInput=z.array(rowPreview).min(1).max(30).refine(rows=>new Set(rows.map(item=>item.row.key)).size===rows.length);
+function localDate(value:string){
+ return value.replace(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/,(_,d,m,y)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0'));
+}
 function readDate(value:string,time='18:00'){
  if(!value)return null;
- const local=value.replace(/^(\d{2})\.(\d{2})\.(\d{4})/,'$3-$2-$1').replace(' ','T');
+ const local=localDate(value).replace(/\s*мск$/iu,'').replace(/\s+/,'T').replace(/T(\d):/,'T0$1:');
  const iso=/^\d{4}-\d{2}-\d{2}$/.test(local)?local+'T'+time+':00+03:00':
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)?local+':00+03:00':
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?$/.test(local)?local+'+03:00':local;
@@ -155,24 +200,39 @@ function formatErrors(row:TaskSpreadsheetRow){
  if(!!row.fixedStart!==!!row.fixedEnd)errors[row.fixedStart?'fixedEnd':'fixedStart']='Укажите обе границы интервала.';
  return errors;
 }
-async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<string>){
+type ImportPerson=User&{externalNumber?:string};
+async function importPeople(actor:User):Promise<ImportPerson[]>{
+ const people=await newTaskAssignees(actor);
+ const {rows}=await pool.query<{user_id:string;id:string}>('SELECT user_id,external_id::text id FROM bitrix_user_links WHERE user_id=ANY($1::text[])',[people.map(user=>user.id)]);
+ const numbers=new Map(rows.map(row=>[row.user_id,row.id]));
+ return people.map(user=>({...user,externalNumber:numbers.get(user.id)}));
+}
+async function prepare(actor:User,row:TaskSpreadsheetRow,people:ImportPerson[],ids:Set<string>,resolved?:string){
  const errors=formatErrors(row);
  assert(!Object.keys(errors).length,400,Object.values(errors).join(' '));
- const id=row.number?await resolveTaskNumber(row.number):null;
+ const id=row.number?resolved??await resolveTaskNumber(row.number):null;
  const task=id?(await pool.query<Task>('SELECT * FROM ruspet_work_tasks WHERE id=$1',[id])).rows[0]:undefined;
  if(id){
   assert(task&&canSee(actor,task),404,'Задача с этим номером недоступна.');
   assert(!ids.has(id),400,'Этот номер задачи уже есть в другой строке.');
-  assert((await taskEditAccess(actor,task)).canEdit,403,'Для этой задачи нужно разрешение на правку.');
   ids.add(id);
  }
  const participant=row.assignee.match(/\[([^\[\]]+)\]$/)?.[1]??row.assignee;
- const matches=participant?people.filter(person=>person.id===participant||normalized(person.name)===normalized(participant)):[];
+ const byNumber=people.filter(person=>person.id===participant||person.externalNumber===participant);
+ assert(byNumber.length<=1,400,'ID исполнителя совпадает с другим сотрудником. Укажите полное имя.');
+ const byId=byNumber[0];
+ const names=normalized(participant).split(' ').sort().join(' ');
+ const matches=byId?[byId]:participant?people.filter(person=>normalized(person.name).split(' ').sort().join(' ')===names):[];
+ const statedName=row.assignee.replace(/\s*\[[^\[\]]+\]$/u,'').trim();
+ if(byId&&statedName&&statedName!==row.assignee){
+  assert(normalized(statedName).split(' ').sort().join(' ')===normalized(byId.name).split(' ').sort().join(' '),
+   400,'Имя исполнителя не совпадает с ID в скобках. Проверьте исполнителя.');
+ }
  assert(!participant||matches.length===1||task?.assignee_id===participant,400,'Исполнитель не найден однозначно. Укажите полное имя или ID.');
  const assigneeId=matches[0]?.id??task?.assignee_id;
  assert(assigneeId,400,'Укажите исполнителя.');
  const deadline=row.deadline?readDate(row.deadline):task?.deadline??null;
- if(task)assert((deadline?Date.parse(deadline):null)===(task.deadline?Date.parse(task.deadline):null),400,'Для изменения крайнего срока отправьте запрос на перенос.');
+ const move=task&&deadline&&Date.parse(deadline)!==Date.parse(task.deadline??'')?deadline:undefined;
  if(!task)validateDeadlinePolicy(deadline,row.deadlineReason);
  const fixedTime=row.fixedStart&&row.fixedEnd?{start:readDate(row.fixedStart)!,end:readDate(row.fixedEnd)!}:undefined;
  if(task){
@@ -228,7 +288,20 @@ async function prepare(actor:User,row:TaskSpreadsheetRow,people:User[],ids:Set<s
   {label:taskSpreadsheetColumns.plannedEnd,before:dateText(task.planned_end),after:dateText(input.plannedEnd)},
   {label:taskSpreadsheetColumns.customFields,before:JSON.stringify(task.custom_fields??[]),after:JSON.stringify(input.customFields??task.custom_fields??[])}
  ].filter(field=>field.label==='Исполнитель'?task.assignee_id!==input.assigneeId:field.before!==field.after):undefined;
- return {task,input,assignee,fields};
+ const edit=!!fields?.length;
+ if(task&&edit){
+  assert(task.status==='active',409,'Редактировать можно только задачу в работе.');
+  assert((await taskEditAccess(actor,task)).canEdit,403,'Для изменения полей нужно разрешение. Чтобы запросить только перенос, оставьте номер, крайний срок и обоснование.');
+ }
+ let deadlineRoute:TaskSpreadsheetPreview['deadlineRoute'];
+ if(task&&move){
+  const projected={...task,title,branch_id:branch,assignee_id:input.assigneeId,important:input.important,
+   customer_risk:input.customerRisk,price:input.price??task.price};
+  const preview=await previewDeadlineApproval(actor,task.id,[],{task:projected,deadline:move,reason:row.deadlineReason??''});
+  deadlineRoute=preview.route.map(({userId,name})=>({userId,name}));
+  fields!.push({label:'Крайний срок',before:dateText(task.deadline),after:dateText(move)});
+ }
+ return {task,input,assignee,fields,move,deadlineRoute,edit};
 }
 
 const problem=(error:unknown)=>{
@@ -240,16 +313,24 @@ const problem=(error:unknown)=>{
 };
 
 export async function previewTaskImport(actor:User,rows:TaskSpreadsheetRow[]){
- const people=await newTaskAssignees(actor),ids=new Set<string>(),result:TaskSpreadsheetPreview[]=[];
+ const people=await importPeople(actor),ids=new Set<string>(),result:TaskSpreadsheetPreview[]=[];
  for(const row of rows){
   const base={key:row.key,change:row.number?'update':'create',number:row.number} as const;
+  const id=row.number?await resolveTaskNumber(row.number):undefined;
+  if(id&&ids.has(id)){
+    const error='Этот номер задачи уже есть в другой строке. Оставьте одну строку.';
+    const prior=result.find(item=>item.id===id);
+    if(prior){prior.error=error;prior.errors={number:error};}
+    result.push({...base,error,errors:{number:error}});
+    continue;
+  }
   try{
-   const {task,assignee,fields}=await prepare(actor,row,people,ids);
-   result.push({...base,id:task?.id,version:task?.version,assignee,fields});
+   const {task,assignee,fields,deadlineRoute}=await prepare(actor,row,people,ids,id);
+   result.push({...base,id:task?.id,version:task?.version,assignee,fields,deadlineRoute,taskTitle:task?.title});
   }catch(error){
    const message=problem(error),errors=formatErrors(row);
    if(!Object.keys(errors).length){
-    const column:Column=/исполнител|сотрудник/i.test(message)?'assignee':/назван/i.test(message)?'title':
+    const column:Column=/обоснование|объясните причину/i.test(message)?'deadlineReason':/согласован|перенос/i.test(message)?'deadline':/исполнител|сотрудник/i.test(message)?'assignee':/назван/i.test(message)?'title':
      /родител|подзадач/i.test(message)?'parentId':/цен/i.test(message)?'price':/филиал|подраздел/i.test(message)?'branchId':
      /ОКБ|компани|клиент/i.test(message)?'companyId':/фиксирован/i.test(message)?'fixedStart':
      /планируемый день|запланировать/i.test(message)?'workDay':/срок/i.test(message)?'deadline':
@@ -278,16 +359,25 @@ async function createOnce(actor:User,key:string,input:TaskInput){
 }
 
 export async function applyTaskImport(actor:User,rows:z.infer<typeof taskImportInput>){
- const people=await newTaskAssignees(actor),ids=new Set<string>();
+ const people=await importPeople(actor),ids=new Set<string>();
  const results:{key:string;id?:string;error?:string}[]=[];
- for(const {row,version} of rows){
+ for(const {row,version,expectedRoute} of rows){
   try{
    const id=await batchRow(async()=>{
-    const {task,input,fields}=await prepare(actor,row,people,ids);
+    const {task,input,move,deadlineRoute,edit}=await prepare(actor,row,people,ids);
     if(!task)return (await createOnce(actor,row.key,input)).id;
     assert(version===task.version,409,'Задача изменилась после предпросмотра. Проверьте строку ещё раз.');
-    if(fields?.length)await editTask(actor,task.id,input,task.version,'Изменение из таблицы задач');
-    return task.id;
+    return transaction(async db=>{
+     if(edit)await editTask(actor,task.id,input,task.version,'Изменение из таблицы задач');
+     if(move){
+      const route=deadlineRoute!.map(person=>person.userId);
+      assert(!expectedRoute||JSON.stringify(route)===JSON.stringify(expectedRoute),409,'Согласующие изменились. Проверьте строку ещё раз.');
+      const currentVersion=edit?(await db.query('SELECT version FROM tasks WHERE id=$1',[task.id])).rows[0].version:task.version;
+      await requestApproval(actor,task.id,{type:'deadline',expectedVersion:currentVersion,reason:row.deadlineReason??'',
+       proposedDeadline:move,expectedRoute:route});
+     }
+     return task.id;
+    });
    });
    results.push({key:row.key,id});
   }catch(error){results.push({key:row.key,error:problem(error)});}
