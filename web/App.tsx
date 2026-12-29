@@ -109,6 +109,7 @@ const StaffOnboarding=lazy(()=>import('./StaffOnboarding.js').then(module=>({def
 const BitrixArchiveStatus=lazy(()=>import('./BitrixArchiveStatus.js').then(module=>({default:module.BitrixArchiveStatus})));
 const PilotReadiness=lazy(()=>import('./PilotReadiness.js').then(module=>({default:module.PilotReadiness})));
 const OwnerPanel=lazy(()=>import('./OwnerPanel.js').then(module=>({default:module.OwnerPanel})));
+const PetGifts=lazy(()=>import('./PetGifts.js'));
 const TrainingDownloads=lazy(()=>import('./TrainingDownloads.js').then(module=>({default:module.TrainingDownloads})));
 const ProjectDownloads=lazy(()=>import('./ProjectDownloads.js').then(module=>({default:module.ProjectDownloads})));
 const Operations=lazy(()=>import('./Operations.js').then(module=>({default:module.Operations})));
@@ -1217,6 +1218,7 @@ export function App(){
    {id:'telegram',label:'Telegram',content:<TelegramSettings key={accountUserId(data.user)} user={data.user} users={data.users}/>},
    {id:'appearance',label:'Оформление',content:<Appearance/>},
    ...(!viewingEmployee&&data.user.root_access?[{id:'owner-controls',label:'Управление системой',content:<OwnerPanel navigate={openSettings} refresh={refresh}/>},
+    {id:'pet-gifts',label:'Скины ПЭТи',content:<PetGifts/>},
     {id:'project-documents',label:'Документы проекта',content:<ProjectDownloads/>},
     {id:'training',label:'Материалы для обучения',content:<TrainingDownloads/>},
     {id:'owner-work-log',label:'Хронология работ',content:<section className="panel guide-card">

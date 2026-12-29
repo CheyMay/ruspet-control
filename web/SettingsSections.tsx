@@ -6,12 +6,13 @@ import {HelpHint} from './HelpHint.js';
 export type SettingsSection={id:string;label:string;content:ReactNode};
 const groups=[
  {name:'Личные',icon:UserRound,ids:['account','notices','telegram','appearance']},
- {name:'Команда',icon:UsersRound,ids:['staff','registrations','creator-views']},
+ {name:'Команда',icon:UsersRound,ids:['staff','registrations','creator-views','pet-gifts']},
  {name:'Процессы',icon:Workflow,ids:['rules','automation']},
  {name:'Система',icon:Settings2,ids:['owner-controls','bitrix-exchange','system']},
  {name:'Материалы',icon:BookOpen,ids:['project-documents','training','owner-work-log']},
 ];
 const hints:Record<string,string>={
+ 'pet-gifts':'Подарить сотруднику скины ПЭТи без выполнения заданий или отменить подарок.',
  account:'Логин и пароль для входа с компьютера или телефона.',
  notices:'Выберите, о каких событиях сообщать в Telegram и на устройствах. Здесь же включаются push и звук.',
  telegram:'Подключение бота и привязка аккаунта Telegram. Какие сообщения получать, выберите в «Уведомлениях».',

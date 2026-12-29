@@ -72,7 +72,7 @@ function overdueReaction(open:WorkTask[],day:string):Reaction{
 export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTask,openPage}:Props){
   const {overdue}=work;
   const {approvals,unplanned,assignments,waiting}=petWork(work,progress.unplannedIds);
-  const preferences=usePetPreferences(userId,progress.workStats,petHoliday(progress.day));
+  const preferences=usePetPreferences(userId,progress.workStats,petHoliday(progress.day),progress.grantedSkins);
   const position=usePetPosition(userId,!!mobile,!!obstructed);
   const {corner,trigger}=position;
   const [wardrobe,setWardrobe]=useState(false);

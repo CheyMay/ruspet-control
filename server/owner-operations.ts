@@ -5,6 +5,40 @@ import {pilotReadiness} from './pilot-readiness.js';
 import type {User} from '../shared/types.js';
 import type {OwnerControls} from '../shared/owner-controls.js';
 import {z} from 'zod';
+import {petSkins,type PetAccess,type PetRecipient} from '../shared/pet-skins.js';
+import {grantedPetSkins,petWorkHistory} from './owner-pet.js';
+
+const grantable=petSkins.filter(s=>s.goal>0).map(s=>s.id);
+const skinSelection=z.array(z.enum(grantable)).max(grantable.length).refine(ids=>new Set(ids).size===ids.length);
+const grantInput=z.strictObject({previous:skinSelection,granted:skinSelection});
+const recipientQuery=`FROM users u JOIN ruspet_active_staff s ON s.id=u.id WHERE NOT u.root_access`;
+
+export async function petRecipients(actor:User){
+ assert(actor.root_access,403,'Скины открывает владелец.');
+ return (await pool.query<PetRecipient>(`SELECT u.id,u.name,u.position,u.branch_id ${recipientQuery} ORDER BY u.name,u.id`)).rows;
+}
+
+export async function employeeSkins(actor:User,id:string,change?:{body:unknown}):Promise<PetAccess>{
+ assert(actor.root_access,403,'Скины открывает владелец.');
+ const input=change&&grantInput.parse(change.body);
+ return transaction(async db=>{
+  const {rows:[person]}=await db.query<User>(`SELECT u.* ${recipientQuery} AND u.id=$1 ${input?'FOR UPDATE OF u':''}`,[id]);
+  assert(person,404,'Профиль сотрудника недоступен.');
+  const before=await grantedPetSkins(db,id);
+  if(input){
+   assert(before.length===input.previous.length&&before.every(s=>input.previous.includes(s)),409,
+    'Скины уже изменены в другом окне. Обновите список.');
+   const added=input.granted.filter(s=>!before.includes(s));
+   const removed=before.filter(s=>!input.granted.includes(s));
+   if(removed.length)await db.query('DELETE FROM pet_skin_grants WHERE user_id=$1 AND skin_id=ANY($2::text[])',[id,removed]);
+   if(added.length)await db.query(`INSERT INTO pet_skin_grants(user_id,skin_id,granted_by)
+    SELECT $1,skin,$2 FROM unnest($3::text[]) AS skin`,[id,actor.id,added]);
+   if(added.length||removed.length)await event(db,null,actor.id,'pet_skins_changed','Изменены подарки ПЭТи',{userId:id,added,removed});
+  }
+  const {workStats}=await petWorkHistory(db,person,new Date());
+  return {granted:input?[...input.granted].sort():before,stats:workStats};
+ });
+}
 
 const controlsInput=z.object({
  version:z.number().int().positive(),web_voice:z.boolean(),telegram_voice:z.boolean(),meetings:z.boolean()

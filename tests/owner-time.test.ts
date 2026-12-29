@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import pg from 'pg';
 import type {Task,User} from '../shared/types.js';
 import {trainingMaterials} from '../shared/training-materials.js';
+import {canWearSkin,petSkins} from '../shared/pet-skins.js';
 
 const name='ruspet_time_test_'+randomBytes(5).toString('hex');
 let admin:pg.Client,db:typeof import('../server/db.js'),server:Server,base:string;
@@ -49,6 +50,36 @@ before(async()=>{
   return response.headers.getSetCookie().find(cookie=>cookie.startsWith('ruspet_session='))!.split(';')[0];
  };
  ownerCookie=await login('root');staffCookie=await login('staff.admin');
+});
+test('only the owner can gift skins. Grants survive refresh without changing achievements or earned access',async()=>{
+ const route='/api/owner/pet-skins',path=route+'/'+staff.id;
+ const save=(previous:string[],granted:string[],cookie=ownerCookie)=>http(path,cookie,'PUT',{previous,granted});
+ const pet=async(user:User)=>(await import('../server/owner-pet.js')).ownerPetProgress(db.pool,user,[],new Date());
+ const gold=petSkins.find(s=>s.id==='gold')!;
+ const initial=await pet(staff);
+ assert.deepEqual(initial.grantedSkins,[]);
+ assert.equal(canWearSkin(gold,initial.workStats,false),false);
+ assert.equal((await http(route,staffCookie)).status,403);
+ assert.equal((await http(path,staffCookie)).status,403);
+ assert.equal((await save([],['gold'],staffCookie)).status,403);
+ assert.equal((await http(path,ownerCookie,'PUT',{previous:[],granted:['gold']},{'X-Ruspet-View-As':staff.id})).status,403);
+ assert.equal((await http(route+'/'+owner.id,ownerCookie)).status,404);
+ assert.ok((await (await http(route,ownerCookie)).json()).some((person:User)=>person.id===staff.id));
+ for(const invalid of [['unknown'],['gold','gold'],['sprout']])assert.equal((await save([],invalid)).status,400);
+ assert.equal((await save([],['space','gold'])).status,200);
+ assert.deepEqual((await (await http(path,ownerCookie)).json()).granted,['gold','space']);
+ assert.equal((await save([],['santa'])).status,409);
+ const after=await pet(staff);
+ assert.deepEqual(after.workStats,initial.workStats);
+ assert.deepEqual(after.achievements,initial.achievements);
+ assert.deepEqual(after.grantedSkins,['gold','space']);
+ assert.equal(canWearSkin(gold,after.workStats,false,after.grantedSkins),true);
+ assert.deepEqual((await pet(owner)).grantedSkins,[]);
+ assert.equal((await save(['space','gold'],[])).status,200);
+ const cleared=await pet(staff);
+ assert.equal(canWearSkin(gold,cleared.workStats,false,cleared.grantedSkins),false);
+ assert.equal(canWearSkin(gold,{...cleared.workStats!,onTime:100},false,cleared.grantedSkins),true);
+ assert.equal((await db.pool.query("SELECT 1 FROM task_events WHERE kind='pet_skins_changed' AND actor_id=$1",[owner.id])).rowCount,2);
 });
 after(async()=>{
  if(server)await new Promise<void>(done=>server.close(()=>done()));

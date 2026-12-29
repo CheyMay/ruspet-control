@@ -1,9 +1,9 @@
-import {Check,LockKeyhole} from 'lucide-react';
+import {Check,Gift,LockKeyhole} from 'lucide-react';
 import {useEffect,useState} from 'react';
 import {PetAvatar} from './PetAvatar.js';
-import {availableSkin,countFor,petSkins,skinRule,type PetSkin,type PetStats} from './pet-work.js';
+import {availableSkin,canWearSkin,countFor,petSkins,skinRule,type PetSkin,type PetStats} from '../shared/pet-skins.js';
 
-export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday:boolean){
+export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday:boolean,granted:string[]=[]){
   const key='ruspet-pet-style:'+userId;
   function read(){
     try{
@@ -18,27 +18,28 @@ export function usePetPreferences(userId:string,stats:PetStats|undefined,holiday
     window.addEventListener(key,sync);
     return()=>{window.removeEventListener('storage',sync);window.removeEventListener(key,sync);};
   },[key]);
-  const canWear=(skin:PetSkin)=>availableSkin(skin,stats)||holiday&&skin.id==='santa';
+  const canWear=(skin:PetSkin)=>canWearSkin(skin,stats,holiday,granted);
   const skin=petSkins.find(item=>item.id===prefs.id&&canWear(item))??petSkins[0];
   function update(patch:Partial<typeof prefs>){
     const value={...prefs,...patch};
     setPrefs(value);
     try{localStorage.setItem(key,JSON.stringify(value));window.dispatchEvent(new Event(key));}catch{}
   }
-  return {skin,canWear,update,stats,holiday,quiet:prefs.quiet,hideBubbles:prefs.hideBubbles};
+  return {skin,canWear,update,stats,holiday,granted,quiet:prefs.quiet,hideBubbles:prefs.hideBubbles};
 }
 
 export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof usePetPreferences>;reset:()=>void}){
-  const {skin,canWear,update,stats,quiet,hideBubbles,holiday}=preferences;
+  const {skin,canWear,update,stats,quiet,hideBubbles,holiday,granted}=preferences;
   const [preview,setPreview]=useState(skin);
-  const unlocked=availableSkin(preview,stats),seasonal=holiday&&preview.id==='santa'&&!unlocked;
+  const unlocked=availableSkin(preview,stats),gifted=granted.includes(preview.id);
+  const seasonal=holiday&&preview.id==='santa'&&!unlocked&&!gifted;
   const worn=skin===preview;
   return <section className="pet-wardrobe" aria-label="Гардероб ПЭТи">
     <div className="pet-fitting">
       <PetAvatar skin={preview} burst="celebrate" quiet={quiet}/>
       <div>
         <h3>{preview.name}</h3>
-        <p>{!preview.goal?'Доступен с первого дня':unlocked?'Получен за достижения':
+        <p>{!preview.goal?'Доступен с первого дня':unlocked?'Получен за достижения':gifted?'Подарок от владельца':
           skinRule[preview.metric]+' · '+countFor(preview,stats)+' из '+preview.goal}</p>
         {seasonal&&<p>Праздничная примерка до 10 января</p>}
         {worn?<span className="pet-link"><Check size={14}/>Надето</span>:
@@ -55,7 +56,8 @@ export function PetWardrobe({preferences,reset}:{preferences:ReturnType<typeof u
         }}>
           <PetAvatar skin={item}/>
           <span>{item.name}</span>
-          {skin===item?<Check size={13} aria-label="Надето"/>:!canWear(item)?<LockKeyhole size={12} aria-label="Закрыто"/>:null}
+          {skin===item?<Check size={13} aria-label="Надето"/>:!canWear(item)?<LockKeyhole size={12} aria-label="Закрыто"/>:
+           granted.includes(item.id)&&!availableSkin(item,stats)?<Gift size={13} aria-label="Подарок от владельца"/>:null}
         </button>
       )}</div>
     </div>)}

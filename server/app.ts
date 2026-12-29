@@ -36,7 +36,7 @@ import {changeUserAccount,createUserAccount,ownAccounts,staffAccounts,updateOwnA
 import {createEmployeeProfile,linkStaffProfile,updateEmployeeProfile} from './employee-profiles.js';
 import {setStaffRollout,setStaffWorkOverride,staffRolloutStatus} from './staff-rollout.js';
 import {notificationPreference,notificationPreferenceInput,personalNotifications,readNotifications,saveNotificationPreference} from './notifications.js';
-import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions} from './owner-operations.js';
+import {setOwnerBitrixExchange,updateOwnerControls,updateStaffPermissions,employeeSkins,petRecipients} from './owner-operations.js';
 import {ownerControls} from './owner-controls.js';
 import {addMeetingPart,createMeeting,finishMeeting,listMeetings,makeMeetingSummary,meetingDetail,meetingDirectory,shareMeeting,removeMeeting} from './meetings.js';
 import {meetingMaxParts} from '../shared/meetings.js';
@@ -501,6 +501,9 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   assert(req.actor.root_access,403,'Эти настройки доступны владельцу.');res.json(await ownerControls());
  });
  app.put('/api/owner/controls',async(req,res)=>res.json(await updateOwnerControls(req.actor,req.body)));
+ app.get('/api/owner/pet-skins',async(req,res)=>res.json(await petRecipients(req.actor)));
+ app.get('/api/owner/pet-skins/:id',async(req,res)=>res.json(await employeeSkins(req.actor,req.params.id)));
+ app.put('/api/owner/pet-skins/:id',async(req,res)=>res.json(await employeeSkins(req.actor,req.params.id,{body:req.body})));
  app.put('/api/owner/staff-permissions/:id',async(req,res)=>res.json(await updateStaffPermissions(req.actor,req.params.id,req.body)));
  // Use the authenticated account here, even when root and a staff login share a working profile.
  app.get('/api/owner/meetings',async(req,res)=>{

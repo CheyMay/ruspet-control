@@ -16,7 +16,12 @@ type Activity = {
   assignment_epoch: string | null;
 };
 
-export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date): Promise<OwnerPetProgress> {
+export async function grantedPetSkins(db:Db,userId:string){
+  const {rows}=await db.query<{skin_id:string}>('SELECT skin_id FROM pet_skin_grants WHERE user_id=$1 ORDER BY skin_id',[userId]);
+  return rows.map(row=>row.skin_id);
+}
+
+export async function petWorkHistory(db: Db, user:User, now:Date){
   const identities = [user.id, accountUserId(user)];
   const { rows: activity } = await db.query<Activity>(`
     SELECT e.task_id, e.kind, e.created_at, b.state->>'status' AS status,
@@ -63,6 +68,12 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
     }
   }
 
+  const workStats={delivered:delivered.size,onTime:deliveredOnTime.size,reviewed:reviewed.size,holiday};
+  return {identities,day,completed,inTime,reviewed,doneToday,lateCompletedToday,workStats};
+}
+
+export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date): Promise<OwnerPetProgress> {
+  const {identities,day,completed,inTime,reviewed,doneToday,lateCompletedToday,workStats}=await petWorkHistory(db,user,now);
   const ownTasks = tasks.filter(task => identities.includes(task.assignee_id) && !task.workspace_read_only);
   const { rows: personalPlans } = await db.query<{task_id:string;planned_at:string|null;deferred:boolean}>(`
     SELECT p.task_id, p.planned_at,
@@ -86,15 +97,14 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
     if (task.status === 'active' || done) plan.push({ id: task.id, title: task.title, done });
   }
 
-  const [{daily,streakBadge,pointBadge,hoursSource,hoursLogged},{rows:alerts}]=await Promise.all([
-    ownerPetDaily(db,user,now),
-    db.query<{id:string;body:string;task_id:string|null}>(`SELECT a.id,a.body,a.task_id
+  const grantedSkins=await grantedPetSkins(db,user.id);
+  const {daily,streakBadge,pointBadge,hoursSource,hoursLogged}=await ownerPetDaily(db,user,now);
+  const {rows:alerts}=await db.query<{id:string;body:string;task_id:string|null}>(`SELECT a.id,a.body,a.task_id
       FROM task_alerts a LEFT JOIN tasks t ON t.id=a.task_id
       WHERE a.recipient_id=ANY($1) AND a.kind='task' AND a.personal_plan_epoch IS NULL
        AND a.canceled_at IS NULL AND a.acknowledged_at IS NULL AND a.due_at<=$2 AND a.expires_at>$2
        AND (a.task_id IS NULL OR a.task_id=ANY($3) AND t.status IN ('active','review'))
-      ORDER BY a.due_at DESC,a.id LIMIT 6`,[identities,now.toISOString(),tasks.filter(task=>!task.workspace_read_only).map(task=>task.id)])
-  ]);
+      ORDER BY a.due_at DESC,a.id LIMIT 6`,[identities,now.toISOString(),tasks.filter(task=>!task.workspace_read_only).map(task=>task.id)]);
   const reminders:PetReminder[]=alerts.map(alert=>({id:'reminder:'+alert.id,text:alert.body,taskId:alert.task_id??undefined,kind:'reminder'}));
   const hoursDestination=hoursSource==='none'?undefined:hoursSource==='owner'?'time':'calendar';
   if(hoursDestination&&!hoursLogged&&new Date(+now+3*3600000).getUTCHours()>=21){
@@ -109,7 +119,7 @@ export async function ownerPetProgress(db: Db, user:User, tasks:Task[], now:Date
   });
   return {
     day, plan, daily, reminders, hoursDestination, lateCompletedToday:lateCompletedToday.size,
-    unplannedIds, workStats:{delivered:delivered.size,onTime:deliveredOnTime.size,reviewed:reviewed.size,holiday},
+    unplannedIds, workStats, grantedSkins,
     achievements: {
       firstTask: progress(completed, petAchievements.firstTask.target),
       onTime: progress(inTime, petAchievements.onTime.target),

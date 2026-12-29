@@ -1,5 +1,6 @@
 import {useEffect,useRef} from 'react';
-import type {PetSkin,PetMotion} from './pet-work.js';
+import type {PetSkin} from '../shared/pet-skins.js';
+import type {PetMotion} from './pet-work.js';
 
 const ink='#152835',cream='#fff0c8',peach='#edb985',white='#ffffed',coral='#f46457';
 const gold='#ffc655',yellow='#fff094',brown='#874839',blue='#4c6a9c',steel='#9dbdca';

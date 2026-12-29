@@ -17,7 +17,7 @@ export function AccountMenu({user,pet,busy,preview,logout,settings,demo,mobile}:
  user:User;pet?:OwnerPetProgress;busy:boolean;preview:boolean;logout?:()=>void;
  settings:(target:string)=>void;demo?:ReactNode;mobile?:boolean;
 }){
- const preferences=usePetPreferences(user.id,pet?.workStats,!!pet&&petHoliday(pet.day));
+ const preferences=usePetPreferences(user.id,pet?.workStats,!!pet&&petHoliday(pet.day),pet?.grantedSkins);
  const name=accountName(user.name);
  const initials=user.name.trim().split(/\s+/).slice(0,2).map(part=>part.charAt(0)).join('').toLocaleUpperCase('ru');
  const {theme}=useAppearance();

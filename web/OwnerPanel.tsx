@@ -17,7 +17,7 @@ const controls=[
 const links=[
  ['staff','Сотрудники и входы'],['registrations','Заявки'],['creator-views','Доступ по постановщику'],
  ['rules','Согласования и контроль'],['notices','Уведомления'],['telegram','Telegram'],['automation','Расписание отчётов'],['bitrix-exchange','Обмен с Битриксом'],['system','Система и подключения'],
- ['project-documents','Документы проекта']
+ ['pet-gifts','Скины ПЭТи'],['project-documents','Документы проекта']
 ] as const;
 
 export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;refresh:()=>Promise<unknown>}){

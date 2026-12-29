@@ -35,6 +35,7 @@ export type PetDailyGoal = {
 export type PetReminder = {id:string; text:string; taskId?:string; to?:'time'|'calendar'; kind:'clock'|'reminder'};
 export type OwnerPetProgress = {
   day: string;
+  grantedSkins?: string[];
   workStats?: { delivered: number; onTime: number; reviewed: number; holiday:number };
   unplannedIds?: string[];
   plan: { id: string; title: string; done: boolean }[];
