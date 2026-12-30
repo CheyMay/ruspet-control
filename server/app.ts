@@ -102,6 +102,7 @@ import {taskWrite} from './task-write.js';
 import {partnerPath,partnerTaskRouter} from './partner-task-api.js';
 import {incomingStatus} from './incoming-status.js';
 import {partnerLogin} from './partner-login.js';
+import {syncPartnerStaff,staffLinks,decideStaff} from './partner-staff.js';
 import {directoryCheck,endPartnerSession,handoff,mappedId,ssoConfigured,ssoSettings} from './partner-sso.js';
 import {trainingMaterials} from '../shared/training-materials.js';
 import {listProjectDocuments,projectDocumentFile} from './project-documents.js';
@@ -165,7 +166,7 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  app.use('/api/auth/qr',telegramLoginRouter());
  if(!managerPreview)app.use('/sso',partnerLogin());
  app.get('/api/auth/partner',async(_req,res)=>{
-  const enabled=!managerPreview&&ssoConfigured()&&await ssoSettings().then(s=>!s.source.setup).catch(()=>false);
+  const enabled=!managerPreview&&ssoConfigured()&&await ssoSettings().then(s=>!s.source.setup&&!s.source.taskDirectory).catch(()=>false);
   res.json({enabled});
  });
  app.get('/api/demo/users',async(req,res)=>{assert(allowDemo(req),403,'Демонстрационный вход отключён.');res.json((await pool.query('SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id) WHERE NOT u.root_access ORDER BY u.id')).rows);});
@@ -500,7 +501,21 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
  });
  app.get('/api/owner/partner-directory',async(req,res)=>{
   assert(req.actor.root_access,403,'Проверка справочника доступна владельцу.');
-  res.json(await directoryCheck());
+  res.setHeader('Cache-Control','no-store');
+  const {source}=await ssoSettings();
+  res.json(source.taskDirectory?await staffLinks():await directoryCheck());
+ });
+ app.post('/api/owner/partner-directory',async(req,res)=>{
+  assert(req.actor.root_access,403,'Сверка доступна владельцу.');
+  res.setHeader('Cache-Control','no-store');
+  await syncPartnerStaff();
+  res.json(await staffLinks());
+ });
+ app.put('/api/owner/partner-directory',async(req,res)=>{
+  assert(req.actor.root_access,403,'Изменение привязки доступно владельцу.');
+  res.setHeader('Cache-Control','no-store');
+  await decideStaff(req.actor.id,req.body);
+  res.json(await staffLinks());
  });
  app.get('/api/owner/controls',async(req,res)=>{
   assert(req.actor.root_access,403,'Эти настройки доступны владельцу.');res.json(await ownerControls());

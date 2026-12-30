@@ -9,6 +9,8 @@ import {externalKey,partnerConfig,receivePartnerEvent,uploadPartnerFile,type Par
 import {acknowledgePartnerChange,partnerChanges,partnerFile,partnerTaskState} from './partner-task-state.js';
 import {resultFileName} from './task-result-files.js';
 
+import {taskSource} from './partner-staff.js';
+
 export const partnerPath='/api/integrations/v1/tasks';
 const maxPayload=128*1024;
 const digest=(token:string)=>createHash('sha256').update(token).digest();
@@ -23,7 +25,7 @@ async function authenticate(header:string|undefined):Promise<Partner>{
  try{config=partnerConfig.parse(JSON.parse(await readFile(file,'utf8')));}
  catch{throw new AppError(503,'Настройки интеграции недоступны.');}
  assert(timingSafeEqual(digest(token),digest(config.token)),401,'Ключ интеграции недействителен.');
- return {id:config.id,users:config.users};
+ return taskSource(config);
 }
 
 // During setup only the authenticated transport handshake is available. The peer

@@ -1,3 +1,4 @@
+import {PartnerStaff} from './PartnerStaff.js';
 import {HelpHint} from './HelpHint.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {useEffect,useState} from 'react';
@@ -24,7 +25,6 @@ const links=[
 export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;refresh:()=>Promise<unknown>}){
  const [incoming,setIncoming]=useState<IncomingStatus>();
  const [checkFailed,setCheckFailed]=useState(false);
- const [directory,setDirectory]=useState(''),[checking,setChecking]=useState(false);
  const [settings,setSettings]=useState<OwnerControls|null>(null),[people,setPeople]=useState<User[]>([]);
  const [selected,setSelected]=useState('');
  const [analytics,setAnalytics]=useState<'role'|'sales'|'company'>('role'),[undo,setUndo]=useState(false);
@@ -63,21 +63,12 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
     <p>{receiptState[info.state]}</p>
     {info.lastAt&&<p>Принято событий · {info.received} · последнее {new Date(info.lastAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})} МСК</p>}
     {!!info.pending&&<p>{kind==='tasks'?'Ждут подтверждения внешней системы':'В обработке'} · {info.pending}</p>}
-    {!!info.attention&&<p className="red-text">Требуют проверки · {info.attention}</p>}
+    {info.linked!==undefined&&<p>Сотрудников для обмена задачами · {info.linked}</p>}
+    {!!info.attention&&<p className="red-text">{kind==='tasks'?'Сотрудников на сверку':'Требуют проверки'} · {info.attention}</p>}
     {kind==='dialogues'&&!incoming.audioConfigured&&<p>Для расшифровки звонков подключите Groq.</p>}
    </div>;
   })}</div>}
-  {incoming&&incoming.tasks.state!=='off'&&<div className="drawer-actions">
-   <button type="button" className="button secondary" disabled={checking} onClick={async()=>{
-    setChecking(true);setDirectory('');
-    try{
-     const d=await api<{active:number;matched:number;unmapped:number}>('/owner/partner-directory');
-     setDirectory('Доступ к согласованиям · '+d.active+' · сопоставлено в РУСПЭТ · '+d.matched+' · без привязки · '+d.unmapped);
-    }catch(error){setDirectory((error as Error).message);}
-    finally{setChecking(false);}
-   }}>{checking?'Проверяем…':'Сверить сотрудников с согласованиями'}</button>
-   {directory&&<span role="status">{directory}</span>}
-  </div>}
+  {incoming&&incoming.tasks.state!=='off'&&<PartnerStaff/>}
   <h3>Перейти к настройкам</h3>
   <div className="drawer-actions">{links.map(([id,label])=><button type="button" className="button secondary" key={id}
    onClick={()=>navigate(id)}>{label}</button>)}</div>

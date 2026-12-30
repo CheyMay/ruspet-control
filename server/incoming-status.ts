@@ -10,12 +10,13 @@ import {dialogueSourceConfig} from './dialogue-ingestion.js';
 async function incoming(kind:'tasks'|'dialogues'):Promise<IncomingChannel>{
  const file=kind==='tasks'?process.env.TASK_PARTNER_CONFIG_FILE:process.env.DIALOGUE_SOURCE_CONFIG_FILE;
  if(!file)return {state:'off'};
- let id:string;
+ let id:string,staff=false;
  try{
   const json=JSON.parse(await readFile(file,'utf8'));
   if(kind==='tasks'){
    const config=partnerConfig.parse(json);
    if(config.setup)return {state:'setup'};
+   staff=!!config.taskDirectory;
    id=config.id;
   }else id=dialogueSourceConfig.parse(json).id;
  }catch{return {state:'invalid'};}
@@ -29,6 +30,11 @@ async function incoming(kind:'tasks'|'dialogues'):Promise<IncomingChannel>{
     count(*) FILTER(WHERE finished_at IS NULL AND review_reason IS NULL AND error IS NULL)::int AS pending
     FROM client_dialogue_imports WHERE source=$1`,[id]);
   const {lastAt,received,attention,pending}=result.rows[0];
+  if(staff){
+   const {rows:[data]}=await pool.query(`SELECT count(*) FILTER(WHERE issue NOT IN ('','inactive'))::int attention,
+    count(*) FILTER(WHERE issue='' AND checked_at>now()-interval '2 hours')::int linked FROM partner_staff WHERE source=$1`,[id]);
+   return {state:received?'received':'waiting',lastAt,received,pending,attention:data.attention,linked:data.linked};
+  }
   return {state:received?'received':'waiting',lastAt,received,attention,pending};
  }catch{return {state:'unavailable'};}
 }

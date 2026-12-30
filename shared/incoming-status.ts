@@ -3,6 +3,7 @@ export type IncomingChannel={
  lastAt?:string|null;
  received?:number;
  attention?:number;
+ linked?:number;
  pending?:number;
 };
 export type IncomingStatus={tasks:IncomingChannel;dialogues:IncomingChannel;audioConfigured:boolean};

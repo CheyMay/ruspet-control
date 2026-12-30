@@ -7,6 +7,7 @@ import {startAutomation} from './automation.js';
 import {startWebTaskNotices} from './web-push.js';
 import {startDialogueImports} from './dialogue-ingestion.js';
 import {attachPartnerSocket} from './partner-task-api.js';
+import {startStaffSync} from './partner-staff.js';
 import {startPartnerSignals} from './partner-signals.js';
 
 const host=process.env.HOST||'127.0.0.1';
@@ -15,18 +16,18 @@ const server=createApp({allowLocalDemo:false}).listen(Number(process.env.PORT||4
 const stopAutomation=startAutomation(),stopTelegram=startPilot(),stopWorkDesign=startWorkDesign(),stopWebNotices=startWebTaskNotices();
 const stopDialogueImports=startDialogueImports();
 const stopPartnerSocket=attachPartnerSocket(server);
-const stopPartnerSignals=startPartnerSignals();
+const stopPartnerSignals=startPartnerSignals(),stopStaff=startStaffSync();
 let stopping=false;
 async function stop(){
  if(stopping)return;
  stopping=true;
  stopPartnerSocket();stopAutomation();stopTelegram();stopWorkDesign();stopWebNotices();
- const dialoguesDrained=stopDialogueImports(),signalsDrained=stopPartnerSignals();
+ const dialoguesDrained=stopDialogueImports(),signalsDrained=stopPartnerSignals(),staffDrained=stopStaff();
  const drained=new Promise<void>(resolve=>server.close(()=>resolve()));
  const deadline=setTimeout(()=>server.closeAllConnections(),8000);
  await drained;
  clearTimeout(deadline);
- await signalsDrained;await dialoguesDrained;await closeOkb();await pool.end();
+ await staffDrained;await signalsDrained;await dialoguesDrained;await closeOkb();await pool.end();
  process.exit(0);
 }
 process.on('SIGINT',stop);process.on('SIGTERM',stop);

@@ -196,6 +196,66 @@ after(async()=>{
  if(folder){await unlink(join(folder,'config.json'));await rmdir(folder);}
 });
 
+test('task-only directory routes both IDs, permits no login, holds unknown IDs and preserves receipts',async()=>{
+ const file=process.env.TASK_PARTNER_CONFIG_FILE!,original=await readFile(file),path=join(folder,'directory.json');
+ const old=process.env.TASK_PARTNER_SSO_CONFIG_FILE,origin=process.env.PUBLIC_ORIGIN,real=globalThis.fetch;
+ const {syncPartnerStaff,staffLinks,decideStaff,reconcileStaff}=await import('../server/partner-staff.js');
+ const staff=[
+  {id:18,full_name:'Миронов Иван',is_fired:false,is_blocked:false,has_portal_access:true},
+  {id:73,full_name:'Лебедева Анна',is_fired:false,is_blocked:false,has_portal_access:false},
+  {id:66,full_name:'Нет Пары',is_fired:false,is_blocked:false,has_portal_access:true}
+ ];
+ const local={id:'local',name:'Анна Лебедева Ивановна',tg:['110'],hint:''};
+ assert.equal(reconcileStaff([{...staff[1],telegram_id:111}],[local],[])[0].issue,'conflict');
+ const verified={...local,directoryNames:['Лебедева Анна']};
+ assert.equal(reconcileStaff([{...staff[1],telegram_id:111}],[verified],[])[0].localId,'local');
+ assert.equal(reconcileStaff([{...staff[1],telegram_id:111}],[verified,{...local,id:'other',name:'Другой Человек',tg:['111']}],[])[0].issue,'conflict');
+ assert.equal(reconcileStaff([staff[1]],[local,{...local,id:'double'}],[])[0].issue,'ambiguous');
+ assert.equal(reconcileStaff([{...staff[1],is_fired:true}],[local],[])[0].issue,'inactive');
+ await writeFile(path,JSON.stringify({token,publicKey:'public',privateKey:'private'}));
+ try{
+  process.env.TASK_PARTNER_SSO_CONFIG_FILE=path;process.env.PUBLIC_ORIGIN='https://workspace.example';
+  await writeFile(file,JSON.stringify({id:'directory-fixture',users:{},taskDirectory:true,token}));
+  globalThis.fetch=async (input,init)=>{
+   if(String(input).startsWith(new URL(base).origin+'/'))return real(input,init);
+   assert.equal(new URL(String(input)).pathname,'/api/integrations/v1/users');
+   return Response.json({users:staff});
+  };
+  await syncPartnerStaff();
+  const site=new URL(base).origin;
+  assert.deepEqual(await (await fetch(site+'/api/auth/partner')).json(),{enabled:false});
+  assert.equal((await fetch(site+'/sso/start',{redirect:'manual'})).status,503);
+  const input=create('directory-job');
+  const event={...input,actorId:18,task:{...input.task,assigneeId:73}};
+  const receipt=await post(event);
+  assert.deepEqual(await post({...event,actorId:'18',task:{...event.task,assigneeId:'73'}}),receipt);
+  const state=await call('/state/'+input.externalId);
+  assert.equal(state.task.assigneeId,'anna');assert.equal(state.task.creatorId,'ivan');
+  assert.equal(state.people.find((p:{id:string})=>p.id==='anna').externalId,'73');
+  const unresolved={...event,externalId:'to-check',eventId:randomUUID(),task:{...event.task,assigneeId:'66'}};
+  await post(unresolved,503);
+  const item=(await staffLinks()).rows.find(p=>p.ref==='66')!;
+  await assert.rejects(decideStaff('ivan',{ref:'66',revision:item.revision,localId:'anna'}));
+  await decideStaff('ivan',{ref:'66',revision:item.revision,localId:'olga'});
+  await assert.rejects(decideStaff('ivan',{ref:'66',revision:item.revision,localId:null}));
+  staff[1].is_blocked=true;
+  await syncPartnerStaff();
+  assert.equal((await staffLinks()).rows.find(p=>p.ref==='73')?.issue,'inactive');
+  await post({...event,eventId:randomUUID(),externalId:'disabled'},503);
+  await post(unresolved);
+  assert.equal((await call('/state/to-check')).task.assigneeId,'olga');
+  assert.deepEqual(await post(event),receipt);
+  staff.push(staff[0]);
+  await assert.rejects(syncPartnerStaff());
+  assert.equal((await staffLinks()).rows.length,3);
+ }finally{
+  globalThis.fetch=real;
+  if(old)process.env.TASK_PARTNER_SSO_CONFIG_FILE=old;else delete process.env.TASK_PARTNER_SSO_CONFIG_FILE;
+  if(origin)process.env.PUBLIC_ORIGIN=origin;else delete process.env.PUBLIC_ORIGIN;
+  await writeFile(file,original);await unlink(path);
+ }
+});
+
 test('server credentials and linked task boundaries apply to HTTP and socket',async()=>{
  const {incomingStatus}=await import('../server/incoming-status.js');
  const file=process.env.TASK_PARTNER_CONFIG_FILE!;

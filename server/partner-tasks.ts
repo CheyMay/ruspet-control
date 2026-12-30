@@ -17,17 +17,18 @@ import {hasTaskApprovalAccess} from './approval-access.js';
 export const externalKey=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,149}$/);
 export const partnerConfig=z.strictObject({
  id:externalKey, token:z.string().regex(/^[!-~]{32,256}$/),
- setup:z.literal(true).optional(),
+ setup:z.literal(true).optional(), taskDirectory:z.literal(true).optional(),
  users:z.record(externalKey,z.string().trim().min(1).max(100))
-}).refine(({users,setup})=>setup?Object.keys(users).length===0:
+}).refine(({users,setup,taskDirectory})=>setup||taskDirectory?!(setup&&taskDirectory)&&Object.keys(users).length===0:
  Object.keys(users).length>0&&new Set(Object.values(users)).size===Object.keys(users).length);
-export type Partner=Pick<z.output<typeof partnerConfig>,'id'|'users'>;
+export type Partner=Pick<z.output<typeof partnerConfig>,'id'|'users'|'taskDirectory'>;
 
 const version=z.number().int().positive();
 const text=z.string().trim().max(4000);
+const staffKey=z.union([externalKey,z.number().int().positive().transform(String)]);
 const editFields=taskInput.pick({title:true,description:true,assigneeId:true,price:true,important:true,customerRisk:true,
  priority:true,critical:true,customFields:true,acceptanceRequired:true,resultRequirementOverride:true,plannedStart:true,plannedEnd:true})
- .extend({assigneeId:externalKey}).strict();
+ .extend({assigneeId:staffKey}).strict();
 const creation=editFields.extend({
  title:editFields.shape.title,description:editFields.shape.description.default(''),
  deadline:taskInput.shape.deadline.default(null),deadlineReason:taskInput.shape.deadlineReason,
@@ -36,13 +37,13 @@ const creation=editFields.extend({
  priceRequired:taskInput.shape.priceRequired,codeOptions:taskInput.shape.codeOptions,
  checklist:newChecklistItems.optional()
 });
-const base={eventId:externalKey,externalId:externalKey,actorId:externalKey};
+const base={eventId:externalKey,externalId:externalKey,actorId:staffKey};
 const change={...base,expectedVersion:version};
 const approval={...change,approvalId:z.uuid(),expectedRevision:version};
 const eventSchema=z.discriminatedUnion('type',[
  z.strictObject({...base,type:z.literal('task.created'),task:creation}),
  z.strictObject({...change,type:z.literal('task.updated'),patch:editFields.partial().refine(value=>Object.keys(value).length>0)}),
- z.strictObject({...change,type:z.literal('task.transferred'),role:z.enum(['creator','assignee']),personId:externalKey}),
+ z.strictObject({...change,type:z.literal('task.transferred'),role:z.enum(['creator','assignee']),personId:staffKey}),
  z.strictObject({...change,type:z.literal('creator.accepted')}),
  z.strictObject({...change,type:z.literal('task.planned'),plan:taskPlanInput.strict()}),
  z.strictObject({...change,type:z.literal('deadline.requested'),deadline:z.iso.datetime({offset:true}),reason:text.default('')}),
@@ -60,14 +61,17 @@ const eventSchema=z.discriminatedUnion('type',[
 ]);
 type Input=z.output<typeof eventSchema>;
 
-async function employee(db:Db,source:Partner,ref:string){
+export const partnerStaffSql=`FROM users u JOIN ruspet_active_staff s USING(id)
+ WHERE NOT u.root_access
+ AND (NOT EXISTS(SELECT 1 FROM login_accounts WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM login_accounts WHERE user_id=u.id AND enabled))
+ AND (NOT EXISTS(SELECT 1 FROM staff_directory WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM staff_directory WHERE user_id=u.id AND enabled))`;
+export async function employee(db:Db,source:Partner,ref:string){
  const id=Object.hasOwn(source.users,ref)?source.users[ref]:null;
- assert(id,422,'Нет сопоставления сотрудника.');
- const {rows:[user]}=await db.query<User>(`SELECT u.* FROM users u JOIN ruspet_active_staff s USING(id)
-  WHERE u.id=$1 AND NOT u.root_access
-   AND (NOT EXISTS(SELECT 1 FROM login_accounts WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM login_accounts WHERE user_id=u.id AND enabled))
-   AND (NOT EXISTS(SELECT 1 FROM staff_directory WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM staff_directory WHERE user_id=u.id AND enabled))`,[id]);
- assert(user,422,'Сотрудник недоступен для интеграции.');
+ // A 4xx permanently discards a partner event. Allow a sync or manual match to finish first.
+ const status=source.taskDirectory&&/^[1-9]\d*$/.test(ref)?503:422;
+ assert(id,status,'Нет сопоставления сотрудника.');
+ const {rows:[user]}=await db.query<User>(`SELECT u.* ${partnerStaffSql} AND u.id=$1`,[id]);
+ assert(user,status,'Сотрудник недоступен для интеграции.');
  return user;
 }
 

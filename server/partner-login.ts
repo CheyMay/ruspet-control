@@ -19,7 +19,8 @@ export function partnerLogin(){
  router.use(async(_req,res,next)=>{
   res.set({'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
   assert(ssoConfigured(),404,'Вход через согласования не подключён.');
-  assert(!(await ssoSettings()).source.setup,503,'Вход будет доступен после сверки сотрудников.');
+  const {source}=await ssoSettings();
+  assert(!source.setup&&!source.taskDirectory,503,'Вход будет доступен после сверки сотрудников.');
   next();
  });
  router.get('/start',async(_req,res)=>{
