@@ -1,3 +1,4 @@
+import {TableNavigation} from './TableNavigation.js';
 import {Children,cloneElement,createContext,isValidElement,useContext,type ReactNode} from 'react';
 import {RotateCcw} from 'lucide-react';
 import {orderedItems} from './OrderedItems.js';
@@ -33,12 +34,12 @@ export function DataTable({name,labels,defaults=[],children}:{name:string;labels
   if(cells.length!==ids.length)return row;
   return cloneElement(row,{},columns.map(id=>cells[ids.indexOf(id)]));
  });
- return <table className="layout-table data-table" style={{width:sizes.reduce((a,b)=>a+b,0)}}>
+ return <><TableNavigation/><table className="layout-table data-table" style={{width:sizes.reduce((a,b)=>a+b,0)}}>
   {(order||raw!=='{}')&&<caption><button type="button" className="text-button" onClick={()=>{setOrder('');setRaw('{}');}}>
    <RotateCcw size={13}/> Сбросить столбцы</button></caption>}
   <thead><tr>{columns.map((id,i)=><TaskColumnHeader key={id} id={id} items={columns} width={sizes[i]}
    label={labels[ids.indexOf(id)]} move={(from,to)=>setOrder(reorder(columns,columns,from,to).join(','))}
    save={width=>update(id,width)} reset={()=>update(id)}>{labels[ids.indexOf(id)]}</TaskColumnHeader>)}</tr></thead>
   <tbody>{rows}</tbody>
- </table>;
+ </table></>;
 }

@@ -64,7 +64,6 @@ dialog.preset-dialog {
 .approval-queue-tools>.filters>.muted {font-size:13px;white-space:nowrap}
 .director-approval-panel.batch-compact {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 16px}
 .director-approval-panel.batch-compact p {margin:0}
-.task-view-bar button.task-tools-switch {display:none}
 .preset-dialog form>label:first-child {display:grid;gap:6px;color:var(--theme-text);font-size:14px}
 .preset-dialog input:not([type=checkbox]) {font-size:15px}
 @media(min-width:1200px){
@@ -72,8 +71,6 @@ dialog.preset-dialog {
  .approval-queue-tools .inline-filters .work-filter-dates {grid-column:auto}
 }
 @media(max-width:720px){
- .task-view-bar button.task-tools-switch {display:inline-flex}
- .task-view-bar .task-display-tools[data-expanded=false] {display:none}
  .task-view-bar .task-display-tools .task-grouping {flex:1 1 152px}
  .work-filter-panel.inline-filters {grid-template-columns:minmax(0,1fr)}
  .inline-filters .work-filter-dates {grid-column:1}

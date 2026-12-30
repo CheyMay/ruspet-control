@@ -2,12 +2,16 @@
 .personal-intro { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 20px; }
 .personal-intro h1 { font-size: clamp(22px, 3vw, 30px); letter-spacing: -.025em; }
 .personal-intro p { margin-top: 5px; color: var(--theme-text-secondary); }
-.personal-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.personal-intro .home-all {display:inline-flex;align-items:center;gap:6px;margin-top:5px;color:var(--theme-accent);text-align:left}
+.personal-metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
 .personal-metrics button {
  display: grid; grid-template-columns: 1fr auto; gap: 7px; align-items: center;
  min-width: 0; padding: 14px; text-align: left; border: 1px solid var(--theme-border);
  border-radius: 8px; background: var(--theme-surface); color: var(--theme-text);
 }
+.personal-metrics button[data-queue=overdue] {--signal:var(--theme-danger)}
+.personal-metrics button[data-queue=today] {--signal:var(--theme-warning)}
+.personal-metrics button[data-queue] :is(strong,svg:first-child) {color:var(--signal,var(--theme-accent))}
 .personal-metrics button:hover, .personal-metrics button:focus-visible { background: var(--theme-surface-raised); }
 .personal-metrics button > svg:first-child { color: var(--theme-accent); }
 .personal-metrics strong { grid-column: 1; font-size: 25px; font-variant-numeric: tabular-nums; }
@@ -55,7 +59,12 @@
  padding: 8px 10px; color: var(--theme-text); background: var(--theme-surface);
 }
 @media (max-width: 850px) {
- .personal-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+ .personal-metrics { grid-template-columns:repeat(2,minmax(0,1fr));gap:8px }
+ .personal-metrics>button:last-child:nth-child(odd) {grid-column:1/-1;display:flex;align-items:center}
+ .personal-metrics>button:last-child:nth-child(odd) svg:last-child {margin-left:auto}
+ .personal-metrics button {padding:12px;gap:5px}
+ .personal-intro .task-scope-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:6px}
+ .personal-intro .task-scope-actions .button {white-space:normal;font-size:13px;padding:8px 4px;line-height:1.35}
 }
 @media (max-width: 420px) {
  .personal-intro { flex-wrap: wrap; padding: 14px; }

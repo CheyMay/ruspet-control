@@ -26,7 +26,7 @@ export function usePetPosition(userId:string,mobile:boolean,hidden:boolean){
     const nav=mobile?document.querySelector<HTMLElement>('.mobile-bot-nav'):null;
     const measure=()=>setSize({width:area.clientWidth,height:area.clientHeight,
       buttonWidth:button.offsetWidth,buttonHeight:button.offsetHeight,
-      sidebar:sidebar?.offsetWidth??0,navRight:nav?.getBoundingClientRect().right??0});
+      sidebar:sidebar&&sidebar.getBoundingClientRect().right>0?sidebar.offsetWidth:0,navRight:nav?.getBoundingClientRect().right??0});
     measure();
     const observer=new ResizeObserver(measure);
     observer.observe(area);
@@ -90,7 +90,9 @@ export function usePetPosition(userId:string,mobile:boolean,hidden:boolean){
     commit({x:clamp(point.x+sx*20/Math.max(dx,1)),y:clamp(point.y+sy*20/Math.max(dy,1))});
     return true;
   }
-  return {corner,trigger,floatingStyle,docked,reset:()=>commit(null),moveWithKeys,
+  const captionStyle=docked&&!mobile&&size.sidebar>=190&&width>628&&height>478&&!beside?
+    {...floatingStyle,width:Math.min(panelWidth,size.sidebar-24)}:floatingStyle;
+  return {corner,trigger,floatingStyle,captionStyle,docked,reset:()=>commit(null),moveWithKeys,
     wasDragged:()=>blockClick.current,
     handlers:{
       style:{left:x,top:y},onPointerDown:pointerDown,onPointerMove:(event:PointerEvent<HTMLButtonElement>)=>pointerMove(event),

@@ -57,6 +57,18 @@ table.data-table tbody :is(button,input,select) {max-width:100%;white-space:norm
 [data-sizing]::after {content:attr(data-sizing);position:absolute;inset:auto 0 0 auto;font-size:11px;padding:2px 6px}
 [data-moving] {opacity:.55}
 body:has([data-moving],[data-sizing]) {user-select:none}
+.column-navigation:not([hidden]) {
+ position:sticky;left:0;display:flex;align-items:center;justify-content:center;gap:6px;max-width:100%;
+ padding:4px 0;background:var(--theme-surface);border-block:1px solid var(--theme-border)
+}
+.column-navigation .icon-button {width:34px;height:34px;min-width:0;padding:0;flex:none}
+.column-navigation input[type=range] {
+ width:min(45%,230px);min-width:0;height:30px;margin:0;padding:0;accent-color:var(--theme-accent);
+ background:transparent;box-shadow:none;border:0;cursor:ew-resize
+}
+.column-navigation button:disabled {opacity:.4}
+.task-list-summary .column-navigation {position:static;flex:1;min-width:0;padding:0;border:0;background:transparent}
+.task-list-summary .column-navigation input[type=range] {width:min(48%,160px)}
 .task-table-scroll {overflow:auto;scrollbar-color:var(--theme-border) transparent;scrollbar-width:thin}
 .task-list-table.layout-table :is(td,th) {min-width:0;max-width:none}
 .task-list-table.layout-table td {padding:14px;vertical-align:top}

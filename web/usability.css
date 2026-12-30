@@ -76,7 +76,8 @@ main select:disabled { opacity:.6; }
  .topbar #persona { max-width:min(100%,130px); text-overflow:ellipsis; }
  .automation-settings { padding:16px; }
  .filters { gap:8px; padding-inline:12px; }
- .filters select { flex:1 1 135px; width:0; }
+ .filters>select { flex:1 1 135px; min-width:0; }
+ .filters>label>select { min-width:0; width:100%; flex:none; }
  .filters .search-input { flex-basis:100%; min-width:0; }
  .drawer-body { padding-inline:16px; }
  .dashboard-toolbar { align-items:stretch; flex-direction:column; gap:8px; }

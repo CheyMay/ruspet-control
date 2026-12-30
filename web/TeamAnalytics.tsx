@@ -1,3 +1,4 @@
+import {TableNavigation} from './TableNavigation.js';
 import {FilterPresets} from './TaskFilterPresets.js';
 import {PlanStrip,Heatmap,Hourly,CustomReport} from './AnalyticsInsights.js';
 import {orderedItems} from './OrderedItems.js';
@@ -153,7 +154,7 @@ function Teams({userId,rows,breakdown,period,nextLabel,onGroup,open,widths,resiz
    </div>
    {(columnOrder||Object.keys(widths).length>0)&&<button type="button" className="text-button" onClick={()=>{setColumnOrder('');resize(null,null,true);}}>Сбросить столбцы</button>}
   </div>
-  <div className="bi-table-wrap"><table className="bi-table layout-table" style={{width:columns.reduce((sum,column)=>sum+column.width,0)}}>
+  <div className="bi-table-wrap"><TableNavigation/><table className="bi-table layout-table" style={{width:columns.reduce((sum,column)=>sum+column.width,0)}}>
    <colgroup>{columns.map(column=><col key={column.id} style={{width:column.width}}/>)}</colgroup>
    <thead><tr>{columns.map(column=><th scope="col" key={column.id} data-place={column.id}>
     <MoveGrip id={column.id} label={column.label} items={ids}

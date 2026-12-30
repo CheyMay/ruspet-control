@@ -100,6 +100,8 @@ import { Dashboard } from './Dashboard.js';
 import {Appearance} from './Appearance.js';
 import {canEditTaskPrice} from '../shared/task-edit.js';
 import {approvalChangeLines} from '../shared/approval-changes.js';
+import {TableNavigation} from './TableNavigation.js';
+import {useTaskDialogs} from './useTaskDialogs.js';
 import { CompleteTaskDialog,ResultFileLinks,TaskEditor,TaskPriceEditor } from './TaskWorkflow.js';
 import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
@@ -144,6 +146,17 @@ function watchPhone(change:()=>void){phone.addEventListener('change',change);ret
 const previewSections=new Set<Page>(['overview','actions','tasks','approvals','checks','reports','people','journal','delegations','notifications','guide']);
 const date=(v:string|null,full=false)=>v?new Date(v).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'short',...(full?{hour:'2-digit',minute:'2-digit'}:{})}):'Без срока';
 const day=(v:string)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(v));
+function TaskDescription({text,compact=false}:{text:string;compact?:boolean}){
+ const [expanded,setExpanded]=useState(false);
+ const preview=text.split('\n',compact?3:6).join('\n').slice(0,compact?150:480);
+ const long=preview.length<text.length;
+ return <section className={compact?'quick-description':'task-card-description'}>
+  <h3>Описание</h3><p className={compact?'quick-review-text':'description'}>{long&&!expanded?preview.trimEnd()+'…':text}</p>
+  {long&&<button type="button" className="text-button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>
+   {expanded?'Свернуть описание':'Показать полностью'}
+  </button>}
+ </section>;
+}
 const taskColumnLabels={people:'Исполнитель и постановщик',price:'Цена',deadline:'Крайний срок',state:'Состояние',
  transfers:'Переносы',plan:'Планируемый день работы',client:'Клиент',acceptance:'Приёмка задачи',result:'Результат',latestResult:'Последний результат',reviewers:'Доп. согласующие'} as const;
 type TaskColumn=keyof typeof taskColumnLabels;
@@ -167,7 +180,7 @@ function readTaskWidths(value:string):Partial<Record<SortColumn,number>>{
 const stateLabels:Record<string,string>={unaccepted:'Новое назначение',canceled:'Отменено',pending:'На согласовании',approved:'Согласовано',rejected:'Отказано',stale:'Требует нового запроса',active:'В работе',review:'Ждёт приёмки',completed:'Завершена',waiting:'Ждём ответа',answered:'Ответ получен',escalated:'Эскалация',resolved:'Устранено'};
 const managed=(u:User)=>u.role!=='employee';
 const allowedRequest=(u:User,t:Task)=>u.id===t.assignee_id||u.id===t.creator_id||managed(u)&&(u.role!=='branch_manager'||(u.company_branch_access||branchCovers(u.branch_id,t.branch_id)));
-function Empty({children}: {children:ReactNode}){return <div className="empty"><CheckCheck size={28}/><h3>Здесь пока нет записей</h3><p>{children}</p></div>;}
+
 function Badge({state,children}: {state:string;children?:ReactNode}) {return <span className={`badge ${state}`}><i/>{children||stateLabels[state]||state}</span>;}
 function Tabs({items,value,onChange}: {items:{id:string;label:string;count?:number}[];value:string;onChange:(id:string)=>void}) {return <div className="tabs" role="tablist">{items.map(item=><button role="tab" aria-selected={value===item.id} key={item.id} className={value===item.id?'selected':''} onClick={()=>onChange(item.id)}>{item.label}{item.count!==undefined&&<span>{item.count}</span>}</button>)}</div>;}
 function Timeline({events,users}: {events:Event[];users:User[]}){return <div className="timeline">{events.map(e=><div className="timeline-row" key={e.id}><span className={`event-dot ${e.kind.includes('reject')?'red':''}`}/><div><strong><TaskReferences text={e.message}/></strong><p>{users.find(u=>u.id===e.actor_id)?.name||'Система'} · {date(e.created_at,true)}</p>{typeof e.data.comment==='string'&&e.data.comment&&<blockquote>{e.data.comment}</blockquote>}{e.kind==='deadline_changed'&&<p className="change-line">{date((e.data.before as Task)?.deadline,true)} <ArrowRight size={13}/> {date((e.data.after as Task)?.deadline,true)}</p>}</div></div>)}</div>;}
@@ -466,7 +479,8 @@ export function App(){
    if(notices.some(notice=>!notice.push_invitation))void playNotificationSound(data.user.id);
   }
  },[data]);
- useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen&&!document.querySelector('.desk-price[open]')){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else if(concentrating)concentrate(false);else if(selected)closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction,concentrating]);
+ useTaskDialogs(!!(selected||editor||requestType||boardMove||completingTask||reviewerDialog||planDialog||lifecycleAction));
+ useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!e.defaultPrevented&&!busy&&!tour&&!commandOpen&&!document.querySelector('.desk-price[open]')){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else if(planDialog)setPlanDialog(null);else if(reviewerDialog)setReviewerDialog(false);else if(concentrating)concentrate(false);else if(selected)closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction,concentrating,planDialog,reviewerDialog]);
  useEffect(()=>{
   if(!data||tour)return;
   const toggle=(event:KeyboardEvent)=>{
@@ -683,8 +697,11 @@ export function App(){
 
   const picked=tasks.filter(task=>taskBatchIds.includes(task.id));
   const batchAllowed=(task:Task)=>!task.workspace_read_only&&(task.status==='active'||task.status==='review');
-  return tasks.length?<>{!viewingEmployee&&!tour&&!bulkReview&&!taskBatchOpen&&rows.some(batchAllowed)&&
-   <button type="button" className="button secondary" onClick={()=>{setTaskBatchIds([]);setTaskBatchOpen(true);}}>Массовые действия</button>}
+  return tasks.length?<><div className="task-list-summary">
+   <span role="status">{tasks.length>50?(tablePage*50+1)+'–'+(tablePage*50+rows.length)+' из '+tasks.length:'Найдено '+tasks.length}</span>
+   <TableNavigation tasks/>
+   {!viewingEmployee&&!tour&&!bulkReview&&!taskBatchOpen&&rows.some(batchAllowed)&&
+   <button type="button" className="button secondary" onClick={()=>{setTaskBatchIds([]);setTaskBatchOpen(true);}}>Массовые действия</button>}</div>
   {taskBatchOpen&&!viewingEmployee&&!tour&&<TaskBatchActions tasks={picked} deadlineTime={defaultDeadlineTime(data!.rules)}
    close={()=>{setTaskBatchOpen(false);setTaskBatchIds([]);}} applied={async failed=>{setTaskBatchIds(failed);await refresh();}}/>}
   {!taskBatchOpen&&!viewingEmployee&&!tour&&eligible.length>0&&<div className="calendar-actions bulk-review">
@@ -730,7 +747,8 @@ export function App(){
       checked={taskBatchIds.includes(t.id)} onChange={event=>setTaskBatchIds(ids=>event.target.checked?[...ids,t.id]:ids.filter(id=>id!==t.id))}/>}
      {bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskDots task={t}/><TaskId number={taskNumber(t)}/>{t.code&&taskCode(t.title).code!==t.code&&<span> {t.code}</span>}</span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
-    :<td key={id} data-task-field={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
+    :<td key={id} data-task-field={id} data-field-label={sortColumnLabels[id]}
+     data-empty={(id==='latestResult'&&!data!.latestResults?.[t.id]||id==='client'&&!taskClients(t).length||id==='transfers'&&!t.transfer_count)||undefined} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
      {id==='people'&&<TaskPeople task={t} users={data!.users}
       onOwner={currentScope==='mine'&&!linkedIds?undefined:()=>changeFilter(()=>setOwner(t.assignee_id))}
       onCreator={()=>changeFilter(()=>setCreator(t.creator_id))}/>}
@@ -760,7 +778,11 @@ export function App(){
       <button type="button" className="button secondary" disabled={busy} onClick={()=>beginCompletion(t,'submit')}>Передать на приёмку</button>}
     </div></td>
    </tr></Fragment>;})}</tbody>
-  </table></div></>:<Empty>Задач с выбранными условиями нет. Попробуйте изменить фильтры.</Empty>;
+  </table></div></>:<div className="empty" role="status">
+   {filteredList||linkedIds?<><Search size={25}/><h3>Задач по этим условиям нет</h3>
+    <button className="text-button" type="button" onClick={resetTaskSearch}>{linkedIds?'Сбросить выборку':'Сбросить фильтры'}</button></>:
+    <><CheckCheck size={25}/><h3>Открытых задач нет</h3><p>Завершённые и отменённые можно найти в фильтре «Статус».</p></>}
+  </div>;
  }
  const routeParams=new URLSearchParams(location.search);
  const planParam=routeParams.get('plan');
@@ -921,6 +943,11 @@ export function App(){
  const scopedOwners=new Set(scopedTasks.map(task=>task.assignee_id));
  const teamDirectory=isTeamScope(currentScope)&&(trainingStep?.scope==='team'||!showKanban&&grouping==='none'&&!linkedIds&&!selectedOwners.size&&
   filter==='all'&&!groupFilter&&!workDay&&!taskStatuses&&!search.trim()&&!fromDate&&!toDate&&(!data.user.root_access||branch==='all')&&priceFilter==='all'&&!selectedCreators.size&&!selectedClients.size);
+ const filteredList=!!(filter!=='all'||search||additionalFilters||taskStatuses||groupFilter||workDay);
+ function resetTaskSearch(){
+  go('tasks','all',currentScope);
+  setSort('deadline');setBulkReviewIds([]);setTaskBatchIds([]);setShowBoardFilters(false);
+ }
  const criteria={view:currentScope,filter,search,owner,creator,client,branch,price:priceFilter,statuses:taskStatuses,group:groupFilter,
   from:fromDate,to:toDate,sort,day:workDay??''};
  const searchText=new Map<string,string>();
@@ -1175,7 +1202,7 @@ export function App(){
  return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><WorkspaceSettings.Provider value={synced}><PresetOwner.Provider value={preferenceOwner}><div className="app" data-side-task={panelOpen||undefined}>
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&personal.openCount>0&&<b title="Все мои открытые задачи без фильтров · я исполнитель или постановщик">{personal.openCount}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile?compact=1"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button>{accountMenu}</div></header>
-  <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading"><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',tasks:'Сроки, исполнители и полная история каждой задачи.',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Личные настройки и доступные вам функции РУСПЭТ.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
+  <main>{viewingEmployee&&<div className="source-banner view-as-banner"><div><strong>Просмотр от имени {data.user.name}</strong><p>Данные и задачи доступны по роли сотрудника. Режим только для чтения.</p></div><a className="button secondary" href="/">В админскую панель</a></div>}{page!=='analytics'&&page!=='guide'&&<div className="page-heading" data-section={showingQuickReview?'quick':page}><div>{page==='overview'&&<div className="eyebrow">{new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',year:'numeric',weekday:'long'}).format(now)}</div>}<h1>{showingQuickReview?(reviewBucket?planningQueueLabels[reviewBucket]:'Быстрый разбор'):renderTitle(page,title??'РУСПЭТ')}</h1>{page!=='overview'&&page!=='tasks'&&!showingQuickReview&&<p>{({org:'Руководители команд и временные замещения.',delegations:'Выданные поручения, сроки и приёмка.',processes:'Условия создания задач и расписания повторений.',okb:'Компании, контакты и состояние работы с ними.',catalog:'Артикулы и характеристики продукции.',actions:'Просрочки, оставшиеся сроки на сегодня и задачи, где нужен следующий шаг.',bot:'Личные чаты и действия по задачам.',overview:'',approvals:'Запросы на перенос крайнего срока и закрытие задач.',checks:'Нарушения по задачам и ответы сотрудников.',reports:'Сохранённые снимки состояния. Часовой пояс — Москва.',people:'Нагрузка и состояние задач в вашей области доступа.',journal:'История действий, ответов и решений без перезаписи.',settings:'Личные настройки и доступные вам функции РУСПЭТ.',notifications:'Уведомления по задачам, проверкам и решениям.',meetings:'Ваши записи и совещания, которыми с вами поделились.'} as Record<Page,string>)[page]}</p>}</div><div className="heading-actions">{!showingQuickReview&&titleEditButton}
    {!viewingEmployee&&!showingQuickReview&&(page==='overview'||page==='actions')&&<button type="button" className="button primary" disabled={busy}
     onClick={()=>showQuickReview()}><Layers size={17}/>Разобрать быстро{mainReviewItems.length>0&&' · '+mainReviewItems.length}{reviewDueCount>0&&<strong className="quick-review-due">Пора вернуться · {reviewDueCount}</strong>}</button>}{page!=='bot'&&<button className="button secondary square" aria-label="Обновить данные" disabled={busy} onClick={()=>{setBusy(true);refresh().then(()=>showToast('Данные обновлены')).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><RefreshCw size={16}/></button>}{page==='bot'&&<button className="button secondary" onClick={()=>openSettings('notices')}>Уведомления и Telegram</button>}{!viewingEmployee&&page==='tasks'&&<button className="button primary" disabled={busy} onClick={()=>setEditor({task:null})}>Создать задачу</button>}{!viewingEmployee&&managed(data.user)&&page==='checks'&&<button className="button primary" disabled={busy} onClick={()=>void act('/checks/run',undefined,'POST','Проверка завершена. Нарушения и запросы обновлены.')} ><ShieldCheck size={17}/> Проверить задачи</button>}</div></div>}
   {connectionNotice}
@@ -1216,7 +1243,7 @@ export function App(){
     if(bucket==='next'||bucket==='planned'){go('calendar',undefined,undefined,'all',true,{plan:'today'});return;}
     if(bucket==='overdue'||bucket==='today'){go('tasks',bucket,'mine');return;}
     showQuickReview();
-   }} legacy={!!data.user.root_access} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
+   }} legacy={!!data.user.root_access} personal={()=>go('tasks','all','personal')} tasks={filter=>go('tasks',filter,'mine')} placed={()=>go('tasks','all','created')}
    complete={viewingEmployee?undefined:task=>{beginCompletion(task);}} busy={busy}
    team={canOpenTeamTasks?()=>go('tasks','all','team'):undefined}
    sales={data.salesTeams?()=>go('tasks','all','sales'):undefined} calendar={viewingEmployee?undefined:()=>go('calendar')}/>}
@@ -1253,10 +1280,10 @@ export function App(){
    <ToolHeading title="Эпики"/>
    <TaskGroupPicker value="" creationOnly onChange={async()=>{await refreshGroups();}}/>
    {data.user.role==='admin'&&<TaskGroupPicker value="" company creationOnly onChange={async()=>{await refreshGroups();}}/>}
-  </div></details>}{!onlyCreatorTasks&&<><TaskViewSwitch board={showKanban} change={setTaskPresentation}/><button type="button" className="button secondary desk-side-toggle" aria-pressed={side} title="Переключить открытие карточек. Удерживайте пробел над задачей для просмотра." onClick={()=>setCardView(side?'window':'side')}>{side?'Карточка справа':'Карточка в окне'}</button></>}
-  {!onlyCreatorTasks&&<button type="button" className="button secondary task-tools-switch" aria-expanded={showTools} onClick={()=>setShowTools(!showTools)}>
-    {showTools?'Скрыть':'Ещё'}</button>}
-  <div className="task-display-tools" data-expanded={showTools||onlyCreatorTasks}>
+  </div></details>}{!onlyCreatorTasks&&<div className="task-view-options"><TaskViewSwitch board={showKanban} change={setTaskPresentation}/><button type="button" className="button secondary desk-side-toggle" aria-pressed={side} title="Переключить открытие карточек. Удерживайте пробел над задачей для просмотра." onClick={()=>setCardView(side?'window':'side')}>{side?'Карточка справа':'Карточка в окне'}</button>
+  <button type="button" className="button secondary task-tools-switch" aria-controls="task-tools" title="Столбцы, группировка, импорт и экспорт" aria-expanded={showTools} onClick={()=>setShowTools(!showTools)}>
+    {!showTools&&grouping!=='none'&&!showKanban?(grouping==='parent'?'По задачам':'По эпикам'):'Ещё'} <ChevronDown size={14}/></button></div>}
+  <div id="task-tools" className="task-display-tools" hidden={!showTools&&!onlyCreatorTasks}>
   {!viewingEmployee&&!tour&&<button type="button" className="button secondary"
    onClick={()=>setTaskSpreadsheet(true)}>Импорт и экспорт</button>}
   {!onlyCreatorTasks&&!showKanban&&<label className="task-grouping">
@@ -1270,7 +1297,8 @@ export function App(){
   {!onlyCreatorTasks&&!showKanban&&<details className="work-filters"><summary className="button secondary">Столбцы</summary>
    <div className="panel work-filter-panel column-picker">
     <ToolHeading title="Видимые столбцы"/>
-    <p>Порядок меняется в таблице. Потяните заголовок или его правый край.</p>
+    <p className="table-columns-hint">Потяните заголовок для перестановки или правый край для изменения ширины.</p>
+    <p className="list-columns-hint">Выберите поля под названием задачи. Пустые результаты, клиенты и переносы скрыты. Сортировка доступна в фильтрах.</p>
     {orderedColumns.map(id=>id!=='title'&&<label key={id}>
      <input type="checkbox" checked={columnVisibility.has(id)} onChange={()=>{
       if(columnVisibility.has(id))columnVisibility.delete(id);else columnVisibility.add(id);
@@ -1292,9 +1320,9 @@ export function App(){
   </details>}
   {!linkedIds&&<FilterPresets scope="task" always={currentScope!==defaultTaskView}
    current={criteria} count={countTasks}
-   active={!!(filter!=='all'||search||additionalFilters||taskStatuses||groupFilter||workDay||sort!=='deadline')}
+   active={filteredList||sort!=='deadline'}
    valid={p=>['personal','mine','created'].includes(p.view)||p.view==='team'&&canOpenTeamTasks||p.view==='sales'&&!!data.salesTeams||p.view==='company'&&company}
-   reset={()=>{go('tasks','all',currentScope);setTaskStatuses('');setSort('deadline');setBulkReviewIds([]);setTaskBatchIds([]);}}
+   reset={resetTaskSearch}
    apply={p=>{
     go('tasks',p.filter,p.view);setBulkReviewIds([]);setTaskBatchIds([]);
     setShowBoardFilters(!!(p.owner!=='all'||p.creator!=='all'||p.client!=='all'||p.price!=='all'||p.branch!=='all'||p.from||p.to));
@@ -1306,8 +1334,12 @@ export function App(){
     onSelect={(id,f)=>{go('tasks',f,currentScope);setOwner(id);}}/>:<>{linkedIds&&<div className="source-banner">{new URLSearchParams(location.search).has('analytics-metric')?
     (analysisLoading?'Загружаем выборку из аналитики…':analysisMissing?'Выборка из аналитики · без доступа к карточке: '+analysisMissing:'Выборка из аналитики'):
     new URLSearchParams(location.search).has('person')?'Задачи сотрудника · '+(userById(new URLSearchParams(location.search).get('person')!)?.name??''):'Выборка из сохранённого отчёта · показано текущее состояние доступных задач.'}<button className="text-button" onClick={()=>go('tasks','all')}>Сбросить выборку</button></div>}<Tabs value={filter} onChange={value=>{pushSectionStep({view:'tasks',scope:currentScope,filter:value==='all'?null:value});setFilter(value);}} items={taskTabs}/>
-  <section className="panel task-panel" data-presentation={showKanban?'board':'list'}><div className="filters"><SearchFilter label="Статус" values={statusSelection} onChange={ids=>{setTaskStatuses(ids.length?writeFilterSelection(ids):'');setTablePage(0);}} options={[{value:'active',label:'В работе'},{value:'review',label:'Ждёт приёмки'},{value:'completed',label:'Завершена'},{value:'canceled',label:'Отменена'}]} empty={{value:'all',label:'Все статусы'}}/><label className="search-input"><Search size={17}/><input aria-label="Поиск задач" placeholder="Название, номер, сотрудник или клиент" value={search} onChange={e=>setSearch(e.target.value)}/></label>{(groups.groups.length>0||groups.companyGroups.length>0)&&!viewingEmployee&&<SearchFilter label="Эпики" values={[...selectedGroups]} onChange={ids=>{setGroupFilter(ids.length?writeFilterSelection(ids):'');setTablePage(0);}}
-    empty={{value:'all',label:'Все эпики'}} options={[...groups.groups,...groups.companyGroups].map(group=>({value:group.id,label:group.name}))}/>}<button type="button" className="button secondary task-filter-toggle" aria-expanded={showBoardFilters} aria-controls="task-filter-options" onClick={()=>setShowBoardFilters(value=>!value)}><Filter size={16}/> Фильтры{additionalFilters>0&&' · '+additionalFilters}</button><div id="task-filter-options" className="task-filter-options" hidden={showKanban&&!showBoardFilters}>{data.user.root_access&&<SearchFilter label="Филиалы" values={readFilterSelection(branch)} onChange={ids=>{setBranch(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все филиалы'}} placeholder="Название подразделения" options={[...new Set(data.tasks.map(t=>t.branch_id))].sort((a,b)=>a.localeCompare(b,'ru')).map(value=>({value,label:value}))}/>}<EmployeeFilter label="Постановщики" departments departmentTree={data.bitrixDepartments} values={[...selectedCreators]} onChange={ids=>{setCreator(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все постановщики'}} people={data.users.filter(user=>scopedCreators.has(user.id)||selectedCreators.has(user.id))}/><SearchFilter label="Клиенты" values={[...selectedClients]} onChange={ids=>{setClient(writeFilterSelection(ids));setTablePage(0);}} options={clientOptions} empty={{value:'all',label:'Все клиенты'}}/>{(currentScope!=='mine'||linkedIds)&&<EmployeeFilter label="Исполнители" departments departmentTree={data.bitrixDepartments} values={ownerSelection} onChange={ids=>{setOwner(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>selectedOwners.has(u.id)||scopedOwners.has(u.id)||currentScope==='company'||currentScope==='team'&&members.has(u.id))}/>}<label className="date-filter">Крайний срок от<input aria-label="Крайний срок от" type="date" value={fromDate} onChange={e=>{setFromDate(e.target.value);setTablePage(0);}}/></label><label className="date-filter">до<input aria-label="Крайний срок до" type="date" min={fromDate} value={toDate} onChange={e=>{setToDate(e.target.value);setTablePage(0);}}/></label><SearchFilter label="Категории цены" values={readFilterSelection(priceFilter)} onChange={ids=>{setPriceFilter(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Любая цена'}} options={Object.entries(priceLabels).map(([value,label])=>({value,label}))}/><select aria-label="Сортировка" value={headerSort?'column':sort} onChange={e=>{setSort(e.target.value);setTablePage(0);}}>{headerSort&&<option value="column">По столбцу</option>}<option value="deadline">По сроку</option><option value="price_desc">По цене: сначала дороже</option><option value="work_priority">Порядок работы: просрочки и цена</option><option value="urgency">По критичности и приоритету</option><option value="title">По названию</option><option value="transfers">По переносам</option></select></div></div>
+  <section className="panel task-panel" data-presentation={showKanban?'board':'list'}><div className="filters"><SearchFilter label="Статус" values={statusSelection} onChange={ids=>{setTaskStatuses(ids.length?writeFilterSelection(ids):'');setTablePage(0);}} options={[{value:'active',label:'В работе'},{value:'review',label:'Ждёт приёмки'},{value:'completed',label:'Завершена'},{value:'canceled',label:'Отменена'}]} empty={{value:'all',label:'Все статусы'}}/><label className="search-input"><Search size={17}/><input aria-label="Поиск задач" placeholder="Название, номер, сотрудник или клиент" value={search} onChange={e=>setSearch(e.target.value)}/></label><button type="button" className="button secondary task-filter-toggle" aria-expanded={showBoardFilters} aria-controls="task-filter-options" onClick={()=>setShowBoardFilters(value=>!value)}><Filter size={16}/> Фильтры{additionalFilters+Number(!!groupFilter)>0&&' · '+(additionalFilters+Number(!!groupFilter))}</button><div id="task-filter-options" className="task-filter-options" hidden={!showBoardFilters}>
+   {(groups.groups.length>0||groups.companyGroups.length>0)&&!viewingEmployee&&<SearchFilter label="Эпики" values={[...selectedGroups]} onChange={ids=>{setGroupFilter(ids.length?writeFilterSelection(ids):'');setTablePage(0);}}
+    empty={{value:'all',label:'Все эпики'}} options={[...groups.groups,...groups.companyGroups].map(group=>({value:group.id,label:group.name}))}/>}{data.user.root_access&&<SearchFilter label="Филиалы" values={readFilterSelection(branch)} onChange={ids=>{setBranch(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все филиалы'}} placeholder="Название подразделения" options={[...new Set(data.tasks.map(t=>t.branch_id))].sort((a,b)=>a.localeCompare(b,'ru')).map(value=>({value,label:value}))}/>}<EmployeeFilter label="Постановщики" departments departmentTree={data.bitrixDepartments} values={[...selectedCreators]} onChange={ids=>{setCreator(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все постановщики'}} people={data.users.filter(user=>scopedCreators.has(user.id)||selectedCreators.has(user.id))}/><SearchFilter label="Клиенты" values={[...selectedClients]} onChange={ids=>{setClient(writeFilterSelection(ids));setTablePage(0);}} options={clientOptions} empty={{value:'all',label:'Все клиенты'}}/>{(currentScope!=='mine'||linkedIds)&&<EmployeeFilter label="Исполнители" departments departmentTree={data.bitrixDepartments} values={ownerSelection} onChange={ids=>{setOwner(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Все исполнители'}} people={data.users.filter(u=>selectedOwners.has(u.id)||scopedOwners.has(u.id)||currentScope==='company'||currentScope==='team'&&members.has(u.id))}/>}<label className="date-filter">Крайний срок от<input aria-label="Крайний срок от" type="date" value={fromDate} onChange={e=>{setFromDate(e.target.value);setTablePage(0);}}/></label><label className="date-filter">Крайний срок до<input aria-label="Крайний срок до" type="date" min={fromDate} value={toDate} onChange={e=>{setToDate(e.target.value);setTablePage(0);}}/></label><SearchFilter label="Категории цены" values={readFilterSelection(priceFilter)} onChange={ids=>{setPriceFilter(writeFilterSelection(ids));setTablePage(0);}} empty={{value:'all',label:'Любая цена'}} options={Object.entries(priceLabels).map(([value,label])=>({value,label}))}/><select aria-label="Сортировка" value={sort} onChange={e=>{setSort(e.target.value);setTablePage(0);}}><option value="deadline">По сроку</option><option value="price_desc">По цене: сначала дороже</option><option value="work_priority">Порядок работы: просрочки и цена</option><option value="urgency">По критичности и приоритету</option><option value="title">По названию</option><option value="transfers">По переносам</option>
+    <optgroup label="По столбцу">{[...new Set([...displayedColumns,...(headerSort?[headerSort.column]:[])])].map(id=><Fragment key={id}>
+     <option value={'column:'+id+':asc'}>{sortColumnLabels[id]} ↑</option><option value={'column:'+id+':desc'}>{sortColumnLabels[id]} ↓</option>
+    </Fragment>)}</optgroup></select></div></div>
    <ActiveFilters changed={changeFilter} items={[
     ...one('Выборка',filter==='all'?'':taskTabs.find(t=>t.id===filter)?.label||({active:'Активные',my_due:'Мои сроки на сегодня и просрочки',waiting:'Ждут ответа исполнителя',
      inactive:'Неактивные сотрудники','inactive-staff':'Уволенные сотрудники',planned_today:'Запланированы сегодня',unaccepted:'Не ознакомились',risk:'Риск потери клиента',
@@ -1325,7 +1357,7 @@ export function App(){
       ...one('С',shortDate(fromDate),()=>setFromDate('')),...one('По',shortDate(toDate),()=>setToDate(''))]),
     ...one('План',shortDate(workDay??''),()=>setWorkDay(null))
    ]}/>
-   {!showKanban&&<>{renderTaskTable(visible)}{visible.length>50&&<div className="pagination"><button className="button secondary" disabled={tablePage===0} onClick={()=>setTablePage(p=>p-1)}>Назад</button><span>{tablePage+1} / {Math.ceil(visible.length/50)}</span><button className="button secondary" disabled={(tablePage+1)*50>=visible.length} onClick={()=>setTablePage(p=>p+1)}>Далее</button></div>}<div className="panel-footer"><span>Найдено {visible.length} из {scopedTasks.length}</span></div></>}</section>
+   {!showKanban&&<>{renderTaskTable(visible)}{visible.length>50&&<div className="pagination"><button className="button secondary" disabled={tablePage===0} onClick={()=>setTablePage(p=>p-1)}>Назад</button><span>{tablePage+1} / {Math.ceil(visible.length/50)}</span><button className="button secondary" disabled={(tablePage+1)*50>=visible.length} onClick={()=>setTablePage(p=>p+1)}>Далее</button></div>}</>}</section>
    {showKanban&&<TaskKanban tasks={visible} users={data.users} viewerId={data.user.id} now={now} pending={pendingTasks} filtered={filter!=='all'||visible.length!==scopedTasks.length||!!linkedIds}
     open={id=>void openTask(id)} canMove={canMoveBoardTask} move={moveBoardTask}/>}</>}</>}</>}
 
@@ -1537,6 +1569,7 @@ export function App(){
         nextTaskAction?.userId&&(isWorkingUser(data.user,nextTaskAction.userId)?'Ваше действие':participantName(nextTaskAction.userId))}
        open={cardApproval||detail.editAccess.canDecide?()=>showTaskSection(cardDecisionSection):
         detail.task.status==='review'?()=>showTaskSection('result'):undefined}/>}
+      {detail.task.description.trim()&&<TaskDescription key={detail.task.id} text={detail.task.description}/>}
       <div className="task-card-people">
        <dl className="task-participant-list">
         <div><dt>Исполнитель</dt><dd>{participantName(detail.task.assignee_id)??'—'}
@@ -1585,7 +1618,6 @@ export function App(){
        </TaskCardDisclosure>}
        {!cardReadOnly&&<MeetingList key={detail.task.id} task={detail.task} refresh={meetingRevision} open={setMeetingRequest}/>}
       </div>
-      {detail.task.description.trim()&&<section className="task-card-description"><h3>Описание</h3><p className="description">{detail.task.description}</p></section>}
      </section></Activity>
      <Activity mode={cardPage==='decisions'?'visible':'hidden'}><section className="task-card-page task-card-decisions" aria-label="Решения">
       {cardApproval&&<section className="task-card-block" data-task-section="approvals" tabIndex={-1} aria-label="Текущее согласование">
@@ -1851,10 +1883,11 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
     {personalPlan?.plannedDay&&!task.fixed_start&&<div><dt>Планируемый день работы</dt><dd>{personalPlan.plannedDay.split('-').reverse().join('.')}</dd></div>}
     {!!clientNames?.length&&<div><dt>Клиент</dt><dd>{clientNames.join(', ')}</dd></div>}
     <div><dt>Результат</dt><dd>{taskRequiresResult(task)?'Обязателен':'По желанию'}</dd></div>
-    <div><dt>Приёмка задачи</dt><dd>{requiresTaskReview(task)?'Требуется':'Не требуется'}</dd></div>
+    {(resultAction||requiresTaskReview(task)||task.status==='review')&&<div><dt>Приёмка задачи</dt>
+     <dd>{resultAction==='accept'?'Ждёт вас':resultAction==='complete'?'Не требуется':task.status==='review'?'Ждёт приёмки':'Требуется'}</dd></div>}
    </dl>
    </div>
-    {task.description&&<section><h3>Описание</h3><p className="quick-review-text">{task.description}</p></section>}
+    {task.description.trim()&&<TaskDescription key={task.id} compact text={task.description}/>}
     {(task.critical||task.priority==='high'||task.important||task.customer_risk)&&<p className="quick-review-flags">
      {[task.critical?'Критичная':null,task.priority==='high'?'Высокий приоритет':null,task.important?'Важная задача':null,
       task.customer_risk?'Риск потери клиента':null].filter(Boolean).join(' · ')}
@@ -2015,7 +2048,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,inTaskCard=false,
   {inDrawer?<div className="approval-request-meta">
    {requester&&<span>Запросил <strong>{requester}</strong></span>}
    <time dateTime={a.created_at}>{date(a.created_at,true)} МСК</time>
-   {task&&!inTaskCard&&<span>Цена задачи <strong>{formatPrice(task)}</strong></span>}
+   {task&&!inTaskCard&&!quick&&<span>Цена задачи <strong>{formatPrice(task)}</strong></span>}
   </div>:<div className="approval-task-meta">
    {task&&<TaskPeople task={task} users={data.users}/>}
    <p>Цена задачи <strong>{task?formatPrice(task):'—'}</strong></p>
@@ -2033,7 +2066,9 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,inTaskCard=false,
    <div><span>Предложенный крайний срок</span><strong>{date(a.proposed_deadline,true)}</strong></div><small>МСК</small>
   </div>}
   {inDrawer&&requestContext}
-  {inTaskCard?(active&&a.route.length>1&&<TaskCardDisclosure label="Маршрут согласования">{routeReasons}</TaskCardDisclosure>):routeReasons}
+  {inTaskCard?(active&&a.route.length>1&&<TaskCardDisclosure label="Маршрут согласования">{routeReasons}</TaskCardDisclosure>):
+   routeReasons&&(a.route.length>1||a.route.some(step=>step.substituteFor||step.label==='Руководитель продаж'||step.label==='Руководитель филиала'))&&
+   <details className="approval-route-details"><summary>Маршрут согласования</summary>{routeReasons}</details>}
   {inDrawer&&!inTaskCard&&routeStage}
   {editDeadlineInline&&<div className="approval-deadline-editor">
    <label>Итоговый крайний срок · МСК
@@ -2062,7 +2097,7 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,inTaskCard=false,
   </aside>}
   {!inDrawer&&requestContext}
   {!inDrawer&&routeStage}
-  {!inTaskCard&&a.route.length>1&&<div className="route">{a.route.map((s,i)=><div key={i} className={i<a.current_step||a.state==='approved'?'done':i===a.current_step?'current':''}><span>{i<a.current_step||a.state==='approved'?<Check size={13}/>:i+1}</span><div><strong>{s.label}</strong><small>{data.users.find(u=>u.id===s.userId)?.name}</small></div>{i<a.route.length-1&&<ChevronRight size={14}/>}</div>)}</div>}
+  {!inTaskCard&&!routeReasons&&a.route.length>1&&<div className="route">{a.route.map((s,i)=><div key={i} className={i<a.current_step||a.state==='approved'?'done':i===a.current_step?'current':''}><span>{i<a.current_step||a.state==='approved'?<Check size={13}/>:i+1}</span><div><strong>{s.label}</strong><small>{data.users.find(u=>u.id===s.userId)?.name}</small></div>{i<a.route.length-1&&<ChevronRight size={14}/>}</div>)}</div>}
 
   {a.deferred_until&&a.state==='pending'&&<p className="inline-note"><Clock3 size={14}/> Решение отложено до {date(a.deferred_until,true)} МСК</p>}
   {a.state==='stale'&&!a.canceled_at&&<p className="inline-note red-text">Задача изменилась. Нужен новый запрос с актуальными данными.</p>}

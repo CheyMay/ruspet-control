@@ -286,7 +286,7 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   ].filter(group=>group.rows.length);
   const firstAction=issues.find(group=>group.key!=='waiting');
   const hint=['ПЭТя',statusText,...issues.map(group=>group.label+' · '+group.rows.length)].join(' · ');
-  const caption=current&&<div className="pet-message" data-mood={current.mood} role="status" style={open?undefined:position.floatingStyle}>
+  const caption=current&&<div className="pet-message" data-mood={current.mood} role="status" style={open?undefined:position.captionStyle}>
     {current.mood==='overdue'||current.mood==='missed'||current.mood==='reminder'?<Clock3 size={15}/>:
       current.mood==='achievement'||current.mood==='goal'?<Trophy size={15}/>:current.mood==='progress'?<Check size={15}/>:<Bell size={15}/>}
     <p>{current.text}</p>
