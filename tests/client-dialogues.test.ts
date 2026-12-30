@@ -16,7 +16,7 @@ let db:typeof import('../server/db.js'),okb:typeof import('../server/okb.js');
 let ingest:typeof import('../server/dialogue-ingestion.js'),scratch:string;
 const requests:{route:string;body:string}[]=[];
 const sourceToken='fixture-bearer-00000000000000000001';
-const fixtureSource={id:'fixture-source',operators:{'extension-17':'anna'}};
+const fixtureSource={id:'fixture-source',operators:{'extension-17':'anna','17':'anna'}};
 const sourcePath='/api/integrations/v1/dialogues';
 const item=(text:string,quote:string,segment=1)=>({text,quote,segment});
 let answer:unknown;
@@ -224,18 +224,24 @@ test('unmatched and shared numbers stay on review until a lead selects the compa
 });
 
 test('the pull adapter imports audio and resumes analysis without a second transcription',async()=>{
- const event={externalId:'fixture-pull',kind:'call',phone:'+79990001001',occurredAt:'2026-12-14T11:00:00Z',title:'Разговор из телефонии',
-  operatorRef:'extension-17'};
+ const {callProvider}=await import('../server/telephony.js');
+ const event={externalId:'mz-call-501',kind:'call',phone:'+79990001001',occurredAt:'2026-12-14T11:00:00Z',title:'Исходящий звонок',operatorRef:'17'};
  let audioReads=0;
- const provider:import('../server/dialogue-ingestion.js').DialogueProvider={
-  async readPage(cursor){assert.equal(cursor,'page-1');return {events:[event],nextCursor:'page-2'};},
-  async readRecording(id){assert.equal(id,event.externalId);audioReads++;return {mime:'audio/wav',bytes:Buffer.from('RIFF\x00\x00\x00\x00WAVEfixture')};},
- };
+ const provider=callProvider('2026-12-14','https://recording.example',async(path,q)=>{
+  assert.equal(path,'moizvonki/calls');assert.equal(q?.offset,'0');assert.equal(q?.date_to,'2026-12-14');
+  const row={id:501,direction:1,answered:true,user_id:17,start_time:Date.parse(event.occurredAt)/1000,
+   client_number:event.phone,recording:'https://recording.example/audio'};
+  return {total_count:3,data:[row,{...row,id:502,recording:''}]};
+ },async(_,options)=>{
+  assert.equal(options?.headers,undefined);assert.equal(options?.redirect,'error');
+  audioReads++;
+  return new Response('RIFF\x00\x00\x00\x00WAVEfixture',{headers:{'content-type':'audio/wav'}});
+ });
  const before=requests.filter(call=>call.route==='audio').length;
- assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,'page-1'),'page-2');
+ assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,null),'2');
  const receipt=(await sourceRequest('','POST',event)).data;
  assert.equal(receipt.status,'queued');
- assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,'page-1'),'page-2');
+ assert.equal(await ingest.pullDialoguePage(fixtureSource,provider,null),'2');
  assert.equal(audioReads,1);
  answer={unexpected:true};
  assert.equal(await ingest.runDialogueImportOnce(),true);
