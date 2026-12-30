@@ -1,4 +1,5 @@
 import {FilterPresets} from './TaskFilterPresets.js';
+import {PlanStrip,Heatmap,Hourly,CustomReport} from './AnalyticsInsights.js';
 import {orderedItems} from './OrderedItems.js';
 import {MoveGrip,ResizeGrip,reorder} from './LayoutTools.js';
 import {AnalyticsTile,parseTileSizes} from './AnalyticsTile.js';
@@ -174,7 +175,7 @@ function Teams({userId,rows,breakdown,period,nextLabel,onGroup,open,widths,resiz
        <ChevronRight size={15} aria-hidden="true"/></button>}
       <button type="button" className="bi-team-name" onClick={()=>onGroup(row.path)}>
        <span>{row.label}{caption&&<small>{caption}</small>}</span>
-      </button></div></th>
+      </button></div><PlanStrip n={row.numbers}/></th>
      const index=position-1,value=values[index];
      return <td key={id} data-metric={value?tones[index]??undefined:undefined}>
       {value>0?<button className="bi-number-link" type="button" aria-label={row.label+' · '+labels[index+1]+' · '+value}
@@ -201,7 +202,7 @@ function age(since:string|null,now:string){
 }
 
 const blockLabels={remaining:'Осталось к выполнению',completed:'Выполнено',review:'Согласование и приёмка',planning:'Планирование',
- morning:'Срез на 09:00',waiting:'Где ждут следующего шага',week:'Динамика за неделю',teams:'Подразделения и сотрудники',clients:'Клиенты'} as const;
+ morning:'Срез на 09:00',waiting:'Где ждут следующего шага',week:'Динамика за неделю',teams:'Подразделения и сотрудники',heat:'Загрузка на 14 дней',hourly:'Сегодня по часам',report:'Мои отчёты',clients:'Клиенты'} as const;
 const analyticsBlocks=Object.keys(blockLabels) as (keyof typeof blockLabels)[];
 export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editButton}:{
  userId:string;splitTeams?:boolean;onTasks:(params:Record<string,string>)=>void;
@@ -329,12 +330,10 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
     <HelpHint text="В «Осталось к выполнению» входят будущие задачи и задачи без срока. Задачи на согласовании и приёмке показаны отдельно."/>
    </dl>}
    {id==='planning'&&<section className="panel bi-section">
-    <h2>Планирование</h2>
-    <dl className="bi-waiting" aria-label="Планируемые дни работы">
-     <Measure label="Без планируемого дня работы" value={data.planning.unplanned} open={()=>open('plan:unplanned')}/>
-     <Measure label="Планируемый день работы прошёл" value={data.planning.overdue} urgent open={()=>open('plan:overdue')}/>
-     <Measure label="Запланировано на сегодня" value={data.planning.today} open={()=>open('plan:today')}/>
-    </dl>
+    <div className="bi-section-heading"><h2>Планирование</h2>
+     <button type="button" className="bi-number-link" onClick={()=>open('remaining')}>Осталось к выполнению · {data.numbers.remaining.total}</button>
+    </div>
+    <PlanStrip n={data.numbers} open={open}/>
    </section>}
    {id==='morning'&&period==='day'&&<section className="panel bi-section">
     <div className="bi-section-heading"><h2>{renderTitle('analytics.morning','Срез на 09:00 МСК')}</h2>
@@ -355,6 +354,10 @@ export function TeamAnalytics({userId,splitTeams=false,onTasks,renderTitle,editB
    {id==='week'&&period==='week'&&<WeekChart days={data.days} date={data.date}/>}
    {id==='teams'&&data.rows.length>0&&<Teams userId={userId} key={key} rows={data.rows} breakdown={data.breakdown??data.rows} period={period} nextLabel={nextLabel} onGroup={setSelection}
     widths={widths} resize={resize} title={renderTitle('analytics.teams','По подразделениям и сотрудникам')} open={open}/>}
+   {id==='heat'&&<Heatmap data={data} choose={setSelection}/>}
+   {id==='hourly'&&<Hourly data={data}/>}
+   {id==='report'&&<CustomReport userId={userId} data={data} scope={{period,group,people}} open={open}
+     apply={p=>pushSectionStep({period:p.period,'analytics-group':p.group,'analytics-people':p.people})}/>}
    {id==='clients'&&data.path.length===0&&<ClientPortfolio/>}
    </AnalyticsTile>;})}
    </div>

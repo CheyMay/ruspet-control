@@ -361,6 +361,22 @@ export async function taskBitrixResults(user:User,id:string,allowQueue=true){
  const task=await workspaceTaskForRead(pool,id,user);
  return loadBitrixResults(id,allowQueue&&(!task.workspace_read_only||!!task.approval_access));
 }
+// A hover never queues a Bitrix refresh or marks anything read.
+export async function lastDiscussionText(user:User,id:string){
+ await workspaceTaskForRead(pool,id,user);
+ const result=await pool.query(`SELECT left(body,400) AS body FROM (
+  (SELECT body,created_at AS at FROM comments WHERE task_id=$1 AND withdrawn_at IS NULL AND trim(body)<>''
+   ORDER BY created_at DESC LIMIT 1)
+  UNION ALL
+  (SELECT body,occurred_at FROM bitrix_task_activity a WHERE task_id=$1 AND kind='comment' AND trim(body)<>''
+   AND NOT EXISTS(SELECT 1 FROM bitrix_comment_links m WHERE m.task_id=a.task_id AND m.external_id=a.external_id
+    AND m.chat_id IS NOT DISTINCT FROM a.chat_id)
+   AND NOT EXISTS(SELECT 1 FROM bitrix_operations o WHERE o.task_id=a.task_id AND o.payload->>'kind'='comment'
+    AND position('[ruspet:'||o.event_id::text||']' IN a.body)>0)
+   ORDER BY occurred_at DESC LIMIT 1)
+ ) latest ORDER BY at DESC NULLS LAST LIMIT 1`,[id]);
+ return {comment:result.rows[0]?.body??''};
+}
 export async function taskBitrixDiscussion(user:User,id:string,allowQueue=true,focus?:string):Promise<BitrixDiscussion>{
  const task=await workspaceTaskForRead(pool,id,user);
  allowQueue=allowQueue&&!task.workspace_read_only;

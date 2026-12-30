@@ -100,6 +100,14 @@ test('analytics totals reconcile by deadline, show Monday on Friday and count ap
  const group=['sales:branches','branch:Крым','person:rep-crimea'];
  const today=await analytics.analyticsOverview(person('deputy'),group,'day',now);
  assert.equal(today.nextWorkday,'2026-11-23');
+ assert.deepEqual(Object.keys(today.workload??{}),[JSON.stringify(group)]);
+ const grid=today.workload![JSON.stringify(group)];
+ assert.equal(grid.plan.length,14);
+ assert.deepEqual(grid.due.slice(0,5),[2,1,0,1,1]);
+ assert.equal(today.hourly?.[10]?.completed,1);
+ assert.equal(today.hourly?.[11]?.completed,4);
+ assert.equal(today.hourly?.reduce((sum,h)=>sum+h.completed,0),today.numbers.completed.total);
+ assert.equal([...Object.values(today.planning),...Object.values(today.numbers.otherPlans??{})].reduce((a,b)=>a+b,0),today.numbers.remaining.total);
  assert.deepEqual(today.numbers.remaining,{total:7,overdue:2,today:1,nextWorkday:2,later:1,withoutDeadline:1});
  assert.deepEqual(today.numbers.completed,{total:5,overdue:1,today:1,nextWorkday:1,later:1,withoutDeadline:1});
  assert.equal(today.numbers.approvals,2);

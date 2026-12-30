@@ -12,7 +12,7 @@ export function petWork(queue:WorkQueue,unplannedIds:string[]=[]){
   return {unplanned,approvals,assignments,waiting};
 }
 
-export type PetMotion='still'|'wave'|'wink'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh'|'coffee'|'polish'|'peek'|'chill'|'desk';
+export type PetMotion='still'|'wave'|'wink'|'sleep'|'look'|'paper'|'pile'|'clock'|'boil'|'pop'|'stamp'|'mail'|'celebrate'|'nod'|'stretch'|'sigh'|'coffee'|'polish'|'peek'|'chill'|'desk'|'caps'|'bubbles';
 export function fridayRest(at:Date){
  const msk=new Date(+at+3*3600000);
  return msk.getUTCDay()===5&&msk.getUTCHours()>=17;

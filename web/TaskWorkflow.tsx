@@ -11,7 +11,9 @@ import {deadlinePolicy} from '../shared/deadline-policy.js';
 import {CompanyPicker,ParentTaskPicker,TaskHints,TaskTemplates,deadlineShortcut,type TemplateContent} from './TaskComposeTools.js';
 import {taskPrice} from '../shared/pricing.js';
 import {api} from './api.js';
-import {useEffect,useId,useState} from 'react';
+import {useEffect,useId,useState,useContext} from 'react';
+import {readDraft,storeDraft} from './local-drafts.js';
+import {PresetOwner} from './TaskFilterPresets.js';
 import type {ApprovalScope,Task,User} from '../shared/types.js';
 import {bitrixAllowsDirectCompletion,canComplete,canReview} from '../shared/actions.js';
 import {TaskPeople} from './TaskPeople.js';
@@ -23,18 +25,19 @@ import {formattedTaskCode,taskCode,taskRequiresResult} from '../shared/queues.js
 import {AdditionalReviewerPicker} from './TaskExecutionSettings.js';
 type Act=(path:string,body?:unknown,method?:string,message?:string)=>Promise<boolean>;
 const deadlineWithdrawalNote='Запрос на перенос снимется. Крайний срок останется прежним.';
-export function TaskPriceEditor({task,busy,act}:{task:Task;busy:boolean;act:Act}){
- const [open,setOpen]=useState(false),[price,setPrice]=useState('');
+export function TaskPriceEditor({task,busy,act,close}:{task:Task;busy:boolean;act:Act;close?:()=>void}){
+ const [open,setOpen]=useState(!!close),[price,setPrice]=useState(String(taskPrice(task)??''));
+ const done=()=>close?close():setOpen(false);
  if(!open)return <button type="button" className="text-button" onClick={()=>{setPrice(String(taskPrice(task)??''));setOpen(true);}}>Изменить цену</button>;
  return <form className="task-price-editor" onSubmit={e=>{
   e.preventDefault();
-  void act('/tasks/'+task.id+'/price',{price:Number(price),expectedVersion:task.version},'PATCH','Цена задачи сохранена').then(ok=>{if(ok)setOpen(false);});
+  void act('/tasks/'+task.id+'/price',{price:Number(price),expectedVersion:task.version},'PATCH','Цена задачи сохранена').then(ok=>{if(ok)done();});
  }}>
   <label>Новая цена, ₽<input autoFocus type="number" required min="0" max="999999999999.99" step="0.01" value={price}
    onChange={e=>setPrice(e.target.value)}/></label>
   <div className="task-price-actions">
    <button className="button primary" disabled={busy}>Сохранить</button>
-   <button type="button" className="text-button" onClick={()=>setOpen(false)}>Отмена</button>
+   <button type="button" className="text-button" disabled={busy} onClick={done}>Отмена</button>
   </div>
  </form>;
 }
@@ -79,7 +82,12 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
  withdrawsDeadline?:boolean;action?:'complete'|'submit'|'accept'|'record';result?:string;resultFiles?:{id:string;name:string}[];
  inline?:boolean;returnResult?:(comment:string)=>Promise<boolean>;onUploading?:(value:boolean)=>void;
 }){
- const [comment,setComment]=useState('');
+ const owner=useContext(PresetOwner);
+ const [draftKey]=useState(()=>owner?JSON.stringify([owner,action,task.id,task.version]):'');
+ const [restored]=useState(()=>readDraft<{text:string}>(draftKey).text??'');
+ const [comment,setComment]=useState(restored);
+ const [typed,markTyped]=useState(false);
+ useEffect(()=>{if(typed)storeDraft(draftKey,comment?{text:comment}:undefined);},[comment,draftKey,typed]);
  const [files,setFiles]=useState<{id:string;file:File}[]>([]);
  const [uploading,setUploading]=useState(false),[fileError,setFileError]=useState('');
  const [voice,setVoice]=useState(false);
@@ -127,7 +135,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
      method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file,signal:AbortSignal.timeout(20000)});
     if(!response.ok)throw new Error((await response.json().catch(()=>null))?.error??'Не удалось загрузить файл.');
    }
-   if(await save(useSaved?'':comment.trim(),useSaved?[]:files.map(file=>file.id),reviewers,useSaved?savedResult.id:undefined))close?.();
+   if(await save(useSaved?'':comment.trim(),useSaved?[]:files.map(file=>file.id),reviewers,useSaved?savedResult.id:undefined)){storeDraft(draftKey);close?.();}
   }catch(e){setFileError(e instanceof Error?e.message:'Не удалось сохранить результат.');}
   finally{setUploading(false);onUploading?.(false);}
  }
@@ -149,14 +157,15 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    <button type="button" className={'button '+(useSaved?'primary':'secondary')} aria-pressed={useSaved} onClick={()=>setReuse(true)}>Последний результат</button>
    <button type="button" className={'button '+(!useSaved?'primary':'secondary')} aria-pressed={!useSaved} onClick={()=>setReuse(false)}>Написать новый</button>
   </div>}
+  {restored&&!useSaved&&comment===restored&&<small>Текст восстановлен. Если были файлы, прикрепите их снова.</small>}
   {useSaved?<div className="task-action-result">
    {savedResult.result&&<blockquote>{savedResult.result}</blockquote>}
    <ResultFileLinks taskId={task.id} files={savedResult.files}/>
   </div>:<label>{requiresResult?'Результат работы · текст или файл':returnResult?'Комментарий · для возврата от 5 символов':
-   action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} onChange={event=>setComment(event.target.value)}/></label>}
+   action==='accept'?'Комментарий к приёмке':'Результат или комментарий · необязательно'}<textarea required={requiresResult&&!files.length} minLength={requiresResult&&!files.length?5:undefined} maxLength={4000} value={comment} readOnly={busy||uploading} onChange={event=>{markTyped(true);setComment(event.target.value);}}/></label>}
   {action!=='accept'&&!useSaved&&<>
    {voice&&<VoiceRecorder label="Записать результат голосом" hint="Проверьте текст перед отправкой." disabled={busy||uploading}
-    onSend={async audio=>{const {transcript}=await transcribeVoice(audio);setComment(previous=>[previous,transcript].filter(Boolean).join('\n').slice(0,4000));}}/>}
+    onSend={async audio=>{const {transcript}=await transcribeVoice(audio);markTyped(true);setComment(previous=>[previous,transcript].filter(Boolean).join('\n').slice(0,4000));}}/>}
    <label>Файлы · до 5 файлов по 5 МБ<input type="file" multiple disabled={busy||uploading||files.length>=5} onChange={event=>{
     setFileError('');
     const selected=[...event.target.files??[]];event.target.value='';
@@ -175,7 +184,7 @@ export function CompleteTaskDialog({task,users,busy,error,save,close,withdrawsDe
    {!inline&&<button type="button" className="button secondary" disabled={busy||uploading} onClick={close}>Отмена</button>}
    <button type="submit" className="button primary" disabled={busy||uploading||task.status==='completed'}>{uploading?'Сохраняем…':title}</button>
    {returnResult&&<button type="button" className="button reject" disabled={busy||uploading||comment.trim().length<5}
-    onClick={()=>void returnResult(comment.trim())}>Вернуть с замечаниями</button>}
+    onClick={()=>void returnResult(comment.trim()).then(ok=>{if(ok)storeDraft(draftKey);})}>Вернуть с замечаниями</button>}
   </div>
  </form>;
  return inline?form:<div className="modal-backdrop">{form}</div>;
@@ -186,12 +195,6 @@ type TaskDraft={
  important:boolean|null;risk:boolean|null;mode:string;fields:NonNullable<Task['custom_fields']>;
  schedule:Record<string,string>;extra:Record<string,string>;copyRequestId?:string;handoff?:SharedDraftRef;
 };
-function readDraft(key:string):Partial<TaskDraft>{
- try{return JSON.parse(sessionStorage.getItem(key)||'{}')??{};}catch{return {};}
-}
-function storeDraft(key:string,value?:TaskDraft){
- try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key);}catch{}
-}
 export function TaskEditor({task,quote,copyOf,parent,step,users,user,busy,save,saveError,close,showPlanning,deadlineTime,onConditional,companyId:initialCompany,deal,canLink,availableTasks}:{
  task:Task|null;showPlanning:boolean;deadlineTime:string;users:User[];user:User;busy:boolean;save:Act;close:()=>void;
  copyOf?:Task;parent?:Task;step?:TaskChecklistItem;quote?:{id:string;text:string};
@@ -200,8 +203,9 @@ export function TaskEditor({task,quote,copyOf,parent,step,users,user,busy,save,s
  companyId?:string|null;deal?:ClientDealRef;canLink:boolean;availableTasks:Task[];
 }){
  const initial=task??copyOf;
- const draftKey='ruspet-task-draft:'+user.id+':'+(quote?'quote:'+quote.id:task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??deal?.id??initialCompany??''));
- const [draft]=useState(()=>readDraft(draftKey));
+ const draftOwner=useContext(PresetOwner);
+ const draftKey=!draftOwner?'':'ruspet-task-draft:'+(draftOwner===user.id?user.id:draftOwner+':'+user.id)+':'+(quote?'quote:'+quote.id:task?'edit:'+task.id+':'+task.version:copyOf?'copy:'+copyOf.id:'new:'+(step?.id??parent?.id??deal?.id??initialCompany??''));
+ const [draft]=useState(()=>readDraft<TaskDraft>(draftKey));
  const [copyRequestId]=useState(()=>copyOf?draft.copyRequestId??crypto.randomUUID():undefined);
  const [error,setError]=useState(''),[assignees,setAssignees]=useState<User[]|null>(null),[assigneeRetry,setAssigneeRetry]=useState(0);
  const [title,setTitle]=useState(draft.title??initial?.title??step?.title??quote?.text.split('\n')[0].trim().slice(0,160)??''),[description,setDescription]=useState(draft.description??initial?.description??(quote&&(quote.text.length>160||quote.text.includes('\n'))?quote.text.slice(0,10000):''));
@@ -357,7 +361,7 @@ export function TaskEditor({task,quote,copyOf,parent,step,users,user,busy,save,s
  }}>
   <div className="panel-heading"><div><h2>{heading}</h2>{copyOf&&<p>Исходная задача <TaskId number={taskNumber(copyOf)}/></p>}</div><button type="button" className="icon-button" disabled={busy||companySaving} onClick={close} aria-label="Закрыть">✕</button></div>
   <div className="task-compose-body" inert={busy||handoffBusy}>
-  {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
+  {draft.title!==undefined&&<div className="task-draft-banner"><span>Черновик восстановлен на этом устройстве</span><button type="button" className="text-button" onClick={()=>{storeDraft(draftKey);close();}}>Удалить черновик</button></div>}
   {saveError&&<p className="alert error" role="alert">{saveError}</p>}
   <div className="compose-toolbar">
   {!initial&&!step&&!deal&&<fieldset className="task-mode"><legend className="visually-hidden">Тип задачи</legend><div>

@@ -1,3 +1,5 @@
+import {purgeExpiredDrafts,useFormDraft} from './local-drafts.js';
+import {DayOrder} from './HomeLayout.js';
 import {approvalReminderMinutes,defaultDeadlineTime,defaultLowBudgetApprovalLimit} from '../shared/task-defaults.js';
 import {orderedItems} from './OrderedItems.js';
 import {reorder} from './LayoutTools.js';
@@ -78,7 +80,7 @@ import {WorkspaceTitle} from './WorkspaceTitle.js';
 import type {WorkspaceLabelKey,WorkspaceLabels} from '../shared/workspace-labels.js';
 import type {AnalyticsSelection} from '../shared/team-analytics.js';
 import {taskBoard} from '../shared/task-board.js';
-import {taskMotion,DeskRail,DeskButtons,DeskTools,TaskDots,TaskShelf,type ShelfHandle} from './TaskDesk.js';
+import {taskMotion,DeskRail,DeskSplit,DeskButtons,DeskTools,TaskDots,TaskShelf,type ShelfHandle} from './TaskDesk.js';
 import {TaskKanban,TaskViewSwitch} from './TaskKanban.js';
 import {Login} from './Login.js';
 import {ThemeToggle} from './ThemeToggle.js';
@@ -195,6 +197,7 @@ export function App(){
  function saveColumnWidth(id:SortColumn,width?:number){
   setTaskWidths(JSON.stringify({...taskWidths,[id]:width}));
  }
+ const [deskPrice,setDeskPrice]=useState<Task>();
  const [cardView,setCardView]=useRememberedFilter(data?.user.id,'App.cardView','window',true);
  const shelf=useRef<ShelfHandle>(null),restoredScroll=useRef<number|null>(null);
  const [concentrating,concentrate]=useState(false);
@@ -204,6 +207,7 @@ export function App(){
  const additionalFilters=[branch,owner,creator,client,priceFilter,fromDate,toDate].filter(value=>value&&value!=='all').length;
  const [tour,setTour]=useState<{steps:TourStep[];index:number;taskId?:string}|null>(null);
  const preferenceOwner=data&&!viewingEmployee&&!tour?accountUserId(data.user):'';
+ useEffect(()=>{purgeExpiredDrafts();},[]);
  const synced=useWorkspaceSync(preferenceOwner,data?.user.id??'');
  const [noticeTab,setNoticeTab]=useState('feed');
  const [overviewReminders,setOverviewReminders]=useState(false);
@@ -462,7 +466,7 @@ export function App(){
    if(notices.some(notice=>!notice.push_invitation))void playNotificationSound(data.user.id);
   }
  },[data]);
- useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else if(concentrating)concentrate(false);else if(selected)closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction,concentrating]);
+ useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy&&!tour&&!commandOpen&&!document.querySelector('.desk-price[open]')){if(lifecycleAction){setLifecycleAction(null);setError('');}else if(boardMove){setBoardMove(null);setError('');}else if(completingTask)setCompletingTask(null);else if(editor)setEditor(null);else if(requestType)setRequestType(null);else if(concentrating)concentrate(false);else if(selected)closeTask();}};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[requestType,editor,completingTask,boardMove,busy,tour,commandOpen,selected,lifecycleAction,concentrating]);
  useEffect(()=>{
   if(!data||tour)return;
   const toggle=(event:KeyboardEvent)=>{
@@ -542,7 +546,7 @@ export function App(){
  setAnalysisMissing(0);setAnalysisLoading(false);
  const drawer=new URLSearchParams(location.hash.slice(1));
  const taskId=drawer.get('task')??q.get('task');
- clearTask();setEditor(null);setCompletingTask(null);setBoardMove(null);setMobileMenu(false);
+ clearTask();setEditor(null);setCompletingTask(null);setBoardMove(null);setDeskPrice(undefined);setMobileMenu(false);
  if(taskId)void openTask(taskId,drawer.get('tab')??q.get('taskTab')??'info',false,drawer.get('message')??q.get('message')??undefined);
  if(sameSection)return;
  if(!next){setPage('overview');return;}
@@ -726,7 +730,7 @@ export function App(){
       checked={taskBatchIds.includes(t.id)} onChange={event=>setTaskBatchIds(ids=>event.target.checked?[...ids,t.id]:ids.filter(id=>id!==t.id))}/>}
      {bulkReview&&!viewingEmployee&&!tour&&eligible.some(item=>item.id===t.id)&&<input type="checkbox" aria-label={'Выбрать '+t.title}
       checked={bulkReviewIds.includes(t.id)} disabled={bulkReviewBusy} onChange={e=>setBulkReviewIds(e.target.checked?[...bulkReviewIds,t.id]:bulkReviewIds.filter(id=>id!==t.id))}/>} <div className="task-list-heading" style={depth?{marginInlineStart:Math.min(depth,5)*14}:undefined}><span className="task-id"><TaskDots task={t}/><TaskId number={taskNumber(t)}/>{t.code&&taskCode(t.title).code!==t.code&&<span> {t.code}</span>}</span><button type="button" className="task-link" onClick={()=>void openTask(t.id)}><strong>{t.title}</strong></button><TaskMeta task={t} showClient={!columnVisibility.has('client')}/>{(t.priority==='high'||t.critical)&&<div className="task-flags">{t.priority==='high'&&<small>Высокий приоритет</small>}{t.critical&&<small className="red-text">Критичная</small>}</div>}</div></td>
-    :<td key={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
+    :<td key={id} data-task-field={id} className={id==='deadline'&&overdue(t)?'late-date':id==='transfers'?'mono':undefined}>
      {id==='people'&&<TaskPeople task={t} users={data!.users}
       onOwner={currentScope==='mine'&&!linkedIds?undefined:()=>changeFilter(()=>setOwner(t.assignee_id))}
       onCreator={()=>changeFilter(()=>setCreator(t.creator_id))}/>}
@@ -858,9 +862,9 @@ export function App(){
       {canMoveBoardTask(task)&&!task.fixed_start&&<button type="button" className="button secondary" onClick={()=>moveBoardTask(task)}>Перенести крайний срок</button>}
      </>:null;
     }}/>;
- const deadlineDialog=boardMoveTask&&<RequestModal type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy}
+ const deadlineDialog=boardMoveTask&&<RequestModal key={boardMoveTask.id} type="deadline" task={boardMoveTask} initialDeadline={boardMove?.deadline} plannedDay={boardMove?.plannedDay} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy}
    error={error} close={()=>{setBoardMove(null);setError('');}} submit={async body=>{
-    if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан'))setBoardMove(null);
+    if(await act(`/tasks/${encodeURIComponent(boardMoveTask.id)}/approvals`,body,'POST','Запрос на перенос обработан')){setBoardMove(null);return true;}return false;
    }}/>;
  const finishDialog=completingTask&&<CompleteTaskDialog key={completingTask.id+':'+completionMode} action={completionMode} result={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.result:undefined} task={completingTask} users={data.users} busy={busy} error={error}
    resultFiles={completingTask.id===detail?.task.id?detail.submissions.find(item=>item.state==='review')?.files:undefined}
@@ -871,7 +875,7 @@ export function App(){
     act('/tasks/'+encodeURIComponent(completingTask.id)+'/review',{action:completionMode,comment,fileIds,additionalReviewerIds,reuseResultId,expectedVersion:completingTask.version},'POST',completionMode==='record'?'Результат добавлен':completionMode==='submit'||additionalReviewerIds.length?'Задача передана на приёмку':completionMode==='accept'?'Задача принята':'Задача завершена')}/>;
  const statusToast=toast&&<div className="toast" role="status"><CheckCheck size={18}/>{toast}</div>;
  if(mobileView){
-  return <TaskNumbers tasks={data.tasks}><MobileWorkspace accountMenu={accountMenu} key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarPanel={calendarPanel} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
+  return <TaskNumbers tasks={data.tasks}><PresetOwner.Provider value={preferenceOwner}><MobileWorkspace accountMenu={accountMenu} key={'mobile:'+accountUserId(data.user)} user={data.user} refresh={refresh} calendarPanel={calendarPanel} analytics={data.analyticsAccess} items={data.notifications} unread={data.notifications.some(item=>!item.read_at)} connectionNotice={connectionNotice} onSearch={()=>setCommandOpen(true)}/>
    {error&&!boardMove&&!completingTask&&<div className="alert error mobile-action-error" role="alert">
     <span>{error}</span><button type="button" className="icon-button" aria-label="Скрыть ошибку" onClick={()=>setError('')}><X size={16}/></button>
    </div>}
@@ -879,7 +883,7 @@ export function App(){
     openTask={(id,tab)=>openCommandPage('tasks',{task:id,taskTab:tab??'info'})}
     openPage={area=>area==='overdue'?openCommandPage('tasks',{filter:'overdue',scope:'mine'}):area==='plan'?openCommandPage('calendar',{plan:'today'}):openCommandPage(area)}/>}
    {deadlineDialog}{finishDialog}{statusToast}
-   {commandPanel}</TaskNumbers>;
+   {commandPanel}</PresetOwner.Provider></TaskNumbers>;
  }
  const company=hasCompanyOverview(data.user),trainingStep=tour?.steps[tour.index];
  const creatorTaskViews=viewingEmployee||trainingStep?[]:data.creatorTaskViews??[];
@@ -1120,15 +1124,15 @@ export function App(){
   if(!showKanban&&index>=0)setTablePage(Math.floor(index/50));
   void openTask(id);
  };
- const deskBlocked=!!(taskSpreadsheet&&page==='tasks'||editor||busy||boardMove||requestType||completingTask||commandOpen||planDialog||lifecycleAction||reviewerDialog||transferRole||tour);
+ const deskBlocked=!!(taskSpreadsheet&&page==='tasks'||editor||busy||boardMove||requestType||completingTask||commandOpen||planDialog||lifecycleAction||reviewerDialog||transferRole||deskPrice||tour);
  const panelOpen=!!selected&&side&&!concentrating;
- function taskMenu(task:Task){
+ function taskMenu(task:Task,field?:string){
   const approval=data!.approvals.find(a=>activeTaskApproval(task,a));
   const writable=!viewingEmployee&&!task.workspace_read_only&&task.status==='active';
   const canFinish=canComplete(data!.user,task,data!.approvalScope);
   const review=canAcceptCurrentResult(data!.user,task,approval);
   const blocked=completionBlockedByAcceptance(task,task.assignment_pending||data!.pendingAssignmentIds?.includes(task.id),now);
-  return [
+  const actions=[
    {label:'Открыть задачу',run:()=>void openTask(task.id)},
    ...(writable&&isWorkingUser(data!.user,task.assignee_id)&&!task.fixed_start&&!approval?
     [{label:blocked?'Ознакомиться и запланировать':'Запланировать',run:()=>void openTask(task.id,'plan')}]:[]),
@@ -1136,13 +1140,38 @@ export function App(){
    ...(!viewingEmployee&&review?[{label:'Проверить результат',run:()=>void openTask(task.id,'result-review')}]:[]),
    ...(writable&&!blocked&&approval?.type!=='completion'&&(canFinish||allowedRequest(data!.user,task)&&!bitrixAllowsDirectCompletion(task))?
     [{label:canFinish?'Завершить задачу':'Передать на приёмку',run:()=>beginCompletion(task)}]:[]),
+   ...(!viewingEmployee&&!task.workspace_read_only&&canEditTaskPrice(data!.user,task)?
+    [{label:'Изменить цену',run:()=>{setError('');setDeskPrice(task);}}]:[]),
+   ...(writable&&managed(data!.user)&&isWorkingUser(data!.user,task.assignee_id)?
+    [{label:'Делегировать',run:()=>void openTask(task.id,'delegate')}]:[]),
+   ...(writable&&(canEditTaskPrice(data!.user,task)||isWorkingUser(data!.user,task.assignee_id))?
+    [{label:canEditTaskPrice(data!.user,task)?'Изменить поля':'Правка с разрешения',run:async()=>{
+     try{
+      const latest=await api<TaskDetail>('/tasks/'+encodeURIComponent(task.id));
+      if(latest.editAccess.canEdit){setError('');setEditor({task:latest.task});}
+      else if(latest.editAccess.canRequest||latest.editAccess.request)void openTask(task.id,'edit-approval');
+      else showToast('Сейчас редактирование недоступно');
+     }catch{setError('Не удалось проверить право на редактирование.');}
+    }}]:[]),
    {label:'Обсуждение',run:()=>void openTask(task.id,'discussion')},
+   ...(currentScope==='mine'&&!linkedIds?[]:[{label:'Задачи исполнителя',run:()=>{if(panelOpen)closeTask();changeFilter(()=>setOwner(task.assignee_id));}}]),
+   {label:'Задачи постановщика',run:()=>{if(panelOpen)closeTask();changeFilter(()=>setCreator(task.creator_id));}},
    {label:'Скопировать ссылку',run:()=>{
     const url=new URL('/',location.origin);url.searchParams.set('view','tasks');url.searchParams.set('task',taskNumber(task));
     void navigator.clipboard.writeText(url.href).then(()=>showToast('Ссылка скопирована')).catch(()=>setError('Не удалось скопировать ссылку.'));
    }}
   ];
+  const top=field==='deadline'?['Перенести крайний срок']:field==='people'?['Задачи исполнителя','Задачи постановщика','Делегировать']:field==='price'?['Изменить цену']:[];
+  return actions.sort((a,b)=>Number(top.includes(b.label))-Number(top.includes(a.label)));
  }
+ const planningBlock=['overview','calendar','actions'].includes(page)&&!viewingEmployee&&!showingQuickReview&&<PlanningQueue key={data.user.id+':'+page}
+   queues={planning?.queues} loadError={planning?.error} retry={()=>setQuickPlanningRetry(n=>n+1)}
+   compact={page==='overview'} initial={planBucket} review={showQuickReview}
+   open={id=>void openTask(id)} changed={()=>void refresh()} deadline={(id,plannedDay)=>{
+    if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
+    setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T'+defaultDeadlineTime(data.rules)});
+    if(!taskIndex.has(id))void openTask(id,'info');
+   }}/>;
  return <TaskNumbers tasks={data.tasks} current={detail?.task}><LayoutUser.Provider value={data.user.id}><WorkspaceSettings.Provider value={synced}><PresetOwner.Provider value={preferenceOwner}><div className="app" data-side-task={panelOpen||undefined}>
   <aside className={mobileMenu?'sidebar mobile-open':'sidebar'}><a className="brand" href="#" onClick={e=>{e.preventDefault();go('overview');}}><CapMark/><span>РУСПЭТ<small>Контроль и согласование</small></span></a>{data.managerPreview&&<p className="nav-label">Учебный стенд</p>}<nav>{nav.filter(n=>(data.user.root_access||n.id!=='actions')&&(!viewingEmployee||previewSections.has(n.id))&&canOpenWorkspacePage(data.user,n.id,data.analyticsAccess)).map(({id,label,icon:Icon},i)=><button key={id} className={`${page===id?'active':''} ${i===6?'nav-divider':''}`} onClick={()=>go(id)}><Icon size={18}/><span>{labelText(id,label)}</span>{id==='actions'&&myActionCount>0&&<b title="Задачи, где ход за вами">{myActionCount}</b>}{id==='approvals'&&myApprovals.length>0&&<b>{myApprovals.length}</b>}{id==='tasks'&&personal.openCount>0&&<b title="Все мои открытые задачи без фильтров · я исполнитель или постановщик">{personal.openCount}</b>}{id==='calendar'&&unreadCalendarReminders>0&&<b title="Новые личные напоминания">{unreadCalendarReminders}</b>}</button>)}{!viewingEmployee&&data.user.root_access&&<a className="owner-planner-link" href="/time"><CalendarDays size={18}/> Личный планер</a>}{!viewingEmployee&&<a className="owner-planner-link" href="/mobile?compact=1"><MessageSquare size={18}/> Мобильная версия</a>}<button type="button" className={page==='guide'?'active':''} onClick={openGuide} aria-current={page==='guide'?'page':undefined}><BookOpen size={18}/><span>Гайд</span></button></nav></aside>
   <div className={'workspace-main'+(page==='tasks'&&showKanban?' kanban-workspace':'')}><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-toggle" aria-label="Меню" onClick={()=>setMobileMenu(!mobileMenu)}><PanelLeftClose size={19}/></button>{canGoBack&&<button type="button" className="text-button workspace-back" onClick={()=>history.back()}>‹ Назад</button>}<span>Рабочее пространство</span><ChevronRight size={14}/><strong>{title}</strong></div><div className="topbar-right"><button type="button" className="button secondary command-trigger" aria-label="Команды и поиск" onClick={()=>setCommandOpen(true)}><Search size={16}/><span className="command-trigger-label">Поиск</span><kbd>Ctrl K</kbd></button>{!viewingEmployee&&<MeetingsButton key={accountUserId(data.user)} ownerId={accountUserId(data.user)} request={meetingRequest} onChange={()=>setMeetingRevision(revision=>revision+1)}/>}<ThemeToggle/>{demo&&<span className="demo-label">ДЕМО</span>}<button className="icon-button notification-button" aria-label="Уведомления" onClick={()=>go('notifications')}><Bell size={19}/>{data.notifications.some(item=>!item.read_at)&&<i/>}</button>{accountMenu}</div></header>
@@ -1175,20 +1204,14 @@ export function App(){
    openPage={area=>area==='overdue'?(data.user.root_access?go('actions',undefined,undefined,'overdue'):go('tasks','overdue','mine')):
     area==='plan'?go('calendar',undefined,undefined,'all',true,{plan:'today'}):go(area)}/>}
   {page==='overview'&&!viewingEmployee&&!showingQuickReview&&<ImportantNotices items={data.notifications} open={openTask}/>}
-  {page==='overview'&&!viewingEmployee&&!showingQuickReview&&<details className="panel report-more" open={overviewReminders}
+  {['calendar','actions'].includes(page)&&planningBlock}
+  {page==='overview'&&!showingQuickReview&&<ManagerHome data={data} queue={myWork} userId={preferenceOwner} planning={planningBlock}
+   reminders={!viewingEmployee&&<details className="panel report-more" open={overviewReminders}
    onToggle={event=>setOverviewReminders(event.currentTarget.open)}>
    <summary>Мои напоминания</summary>
    {overviewReminders&&<ReminderInbox compact userId={data.user.id} open={openTask} onChange={refresh}/>}
   </details>}
-  {['overview','calendar','actions'].includes(page)&&!viewingEmployee&&!showingQuickReview&&<PlanningQueue key={data.user.id+':'+page}
-   queues={planning?.queues} loadError={planning?.error} retry={()=>setQuickPlanningRetry(n=>n+1)}
-   compact={page==='overview'} initial={planBucket} review={showQuickReview}
-   open={id=>void openTask(id)} changed={()=>void refresh()} deadline={(id,plannedDay)=>{
-    if(pending.some(item=>item.task_id===id)){void openTask(id,'approvals');return;}
-    setError('');setBoardMove({id,plannedDay,deadline:plannedDay+'T'+defaultDeadlineTime(data.rules)});
-    if(!taskIndex.has(id))void openTask(id,'info');
-   }}/>}
-  {page==='overview'&&!showingQuickReview&&<ManagerHome data={data} queue={myWork} open={openTask} actions={bucket=>{
+   day={!viewingEmployee&&<DayOrder data={data} now={now} pending={pendingTasks} open={openTask}/>} open={openTask} actions={bucket=>{
     if(data.user.root_access){go('actions',undefined,undefined,bucket);return;}
     if(bucket==='next'||bucket==='planned'){go('calendar',undefined,undefined,'all',true,{plan:'today'});return;}
     if(bucket==='overdue'||bucket==='today'){go('tasks',bucket,'mine');return;}
@@ -1352,6 +1375,13 @@ export function App(){
    ]:[])
   ]}/></WorkspaceSection>}
   <footer className="main-footer"><span>РУСПЭТ · Контроль и согласование задач</span></footer></main></div>
+  {panelOpen&&<DeskSplit userId={preferenceOwner}/>}
+  {deskPrice&&page==='tasks'&&!viewingEmployee&&<dialog className="desk-price" ref={el=>{if(el&&!el.open)el.showModal();}}
+   aria-label="Изменить цену" onCancel={e=>{e.preventDefault();if(!busy)setDeskPrice(undefined);}}>
+   <strong>#{taskNumber(deskPrice)} · {deskPrice.title}</strong>
+   <TaskPriceEditor task={deskPrice} busy={busy} act={act} close={()=>setDeskPrice(undefined)}/>
+   {error&&<p role="alert">{error}</p>}
+  </dialog>}
   {panelOpen&&selected&&<DeskRail order={order} selected={selected} disabled={deskBlocked} close={()=>closeTask()} change={stepTo}
    name={id=>userById(id)?.name??id} urgency={t=>t.status==='active'&&!onApproval(t)?overdue(t)?'late':taskQueue(t,now)==='today'?'today':undefined:undefined}/>}
   <DeskTools tasks={taskIndex} name={id=>userById(id)?.name??id} result={id=>data.latestResults?.[id]} buttons={taskMenu}
@@ -1584,7 +1614,7 @@ export function App(){
          {[requiresTaskReview(detail.task)?'Нужна приёмка':'',taskRequiresResult(detail.task)?'Результат обязателен':''].filter(Boolean).join(' · ')}
         </p>}
        {cardCanReview&&<div data-task-section="result-review" tabIndex={-1}>
-        <CompleteTaskDialog key={detail.task.version} inline action="accept" task={detail.task} users={data.users} busy={busy} error=""
+        <CompleteTaskDialog key={detail.task.id+':'+detail.task.version} inline action="accept" task={detail.task} users={data.users} busy={busy} error=""
          save={comment=>act('/tasks/'+selected+'/review',{action:'accept',comment,expectedVersion:detail.task.version},'POST','Результат принят')}
          returnResult={comment=>act('/tasks/'+selected+'/review',{action:'return',comment,expectedVersion:detail.task.version},'POST','Задача возвращена в работу')}/>
        </div>}
@@ -1693,12 +1723,12 @@ export function App(){
     </section></Activity>
     <Activity mode={cardPage==='discussion'?'visible':'hidden'}><section className="task-card-page task-card-discussion" aria-label="Обсуждение">
      <TaskDiscussion key={selected} id={selected} comments={detail.comments} users={data.users} focus={discussionFocus} actor={data.user} busy={busy}
-      change={cardReadOnly?undefined:(comment,body)=>act('/tasks/'+encodeURIComponent(selected)+'/comments/'+comment.id,{body,revision:comment.revision??1},'PATCH',body===null?'Комментарий удалён':'Комментарий изменён')}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<form className="comment-form" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form),body=String(f.get('body')),approvalId=String(f.get('approvalId')||'')||undefined;if(await act(`/tasks/${selected}/comments`,{body,approvalId}))form.reset();}}>{detail.approvals.some(a=>!a.canceled_at)&&<label>К чему относится сообщение<select name="approvalId"><option value="">К задаче в целом</option>{detail.approvals.filter(a=>!a.canceled_at).map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}</select></label>}<label>Комментарий<textarea name="body" required maxLength={4000} placeholder="Добавьте уточнение или результат работы…"/></label><button className="button primary" disabled={busy}><Send size={15}/>Отправить</button></form>}
+      change={cardReadOnly?undefined:(comment,body)=>act('/tasks/'+encodeURIComponent(selected)+'/comments/'+comment.id,{body,revision:comment.revision??1},'PATCH',body===null?'Комментарий удалён':'Комментарий изменён')}/>{!cardReadOnly&&!cardApproval&&detail.controls.filter(c=>['waiting','escalated'].includes(c.state)&&(data.user.id===c.assignee_id||data.user.role==='admin')).map(c=><ExplanationForm key={c.id} min={data.rules.responseMinLength} busy={busy} submit={body=>act(`/controls/${c.id}/answer`,body)}/>)}{!cardReadOnly&&<DraftComment key={selected} id={selected} approvals={detail.approvals} busy={busy} submit={(body,approvalId)=>act('/tasks/'+selected+'/comments',{body,approvalId})}/>}
     </section></Activity>
     </div>
     </>:<div className="empty">{detailError?<><p role="alert">{detailError}</p><button className="button secondary" onClick={()=>void openTask(selected,drawerTab)}>Повторить загрузку</button></>:'Загружаем карточку…'}</div>}</div></div>}
   </TaskShelf>
-  {requestType&&detail&&<RequestModal type={requestType} task={detail.task} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');}}}/>}
+  {requestType&&detail&&<RequestModal key={detail.task.id+requestType} type={requestType} task={detail.task} deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={busy} error={error} close={()=>setRequestType(null)} submit={async body=>{if(await act(`/tasks/${detail.task.id}/approvals`,body)){setRequestType(null);showTaskSection('approvals');return true;}return false;}}/>}
   {reviewerDialog&&detail?.reviewerSettings&&<div className="modal-backdrop">
    <section role="dialog" aria-modal="true" aria-label="Согласующие задачи" className="modal task-editor task-action-dialog">
     <div className="panel-heading"><h2>Дополнительные согласующие</h2>
@@ -1850,13 +1880,13 @@ function QuickReviewCard({item,detail,data,busy,error,act,done,lock}:{
        <PersonalTaskPlan immediate={!!mayPlan&&!plannedToday} key={personalPlan.epoch} task={task} plan={personalPlan} busy={disabled} error={error}
         act={save} deadlineAction={mayMove?{label:'Перенести крайний срок',run:plannedDay=>setTransfer({plannedDay})}:undefined}/>
       </div>}
-      {resultAction&&(!planning||plannedToday)&&<div hidden={!!transfer&&mayMove}><CompleteTaskDialog key={resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
+      {resultAction&&(!planning||plannedToday)&&<div hidden={!!transfer&&mayMove}><CompleteTaskDialog key={task.id+resultAction} inline action={resultAction} task={task} users={data.users} busy={disabled}
        error={error} onUploading={value=>{setUploading(value);lock(value);}}
        save={(comment,fileIds,reviewers,reuseResultId)=>review(resultAction,comment,fileIds,reviewers,reuseResultId)} returnResult={resultAction==='accept'?comment=>review('return',comment):undefined}/></div>}
-      {mayMove&&(transfer?<RequestModal inline type="deadline" task={task}
+      {mayMove&&(transfer?<RequestModal key={task.id} inline type="deadline" task={task}
        plannedDay={transfer.plannedDay} initialDeadline={transfer.plannedDay?transfer.plannedDay+'T'+defaultDeadlineTime(data.rules):undefined}
        deadlineTime={defaultDeadlineTime(data.rules)} min={data.rules.responseMinLength} busy={disabled} error={error} close={()=>setTransfer(null)}
-       submit={async body=>{await save('/tasks/'+encodeURIComponent(task.id)+'/approvals',body,'POST','Запрос на перенос обработан');}}/>:
+       submit={body=>save('/tasks/'+encodeURIComponent(task.id)+'/approvals',body,'POST','Запрос на перенос обработан')}/>:
        (!planning||plannedToday)&&<button type="button" className="button secondary" disabled={disabled} onClick={()=>setTransfer({})}>
         <CalendarDays size={17}/>Перенести крайний срок
        </button>)}
@@ -2065,10 +2095,32 @@ function ApprovalCard({a,data,busy,act,openTask,inDrawer=false,inTaskCard=false,
  </section>;
 }
 function ExplanationForm({min,busy,submit}: {min:number;busy:boolean;submit:(body:unknown)=>Promise<boolean>}){return <form className="explanation-form" onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);await submit({reason:f.get('reason'),progress:f.get('progress'),plan:f.get('plan')});}}><h3>Ответ по результатам проверки</h3><p>Каждое поле — минимум {min} символов. Это проверка полноты, содержание оценивает руководитель.</p>{[{id:'reason',label:'Что помешало выполнить задачу?'},{id:'progress',label:'Что уже сделано?'},{id:'plan',label:'Что будете делать дальше?'}].map(f=><label key={f.id}>{f.label}<textarea name={f.id} required minLength={min} maxLength={4000}/></label>)}<button disabled={busy} className="button primary">Сохранить объяснение</button></form>;}
+function DraftComment({id,approvals,busy,submit}:{id:string;approvals:Approval[];busy:boolean;submit:(body:string,approvalId?:string)=>Promise<boolean>}){
+ const draft=useFormDraft('comment',id,'body approvalId');
+ const valid=approvals.filter(a=>!a.canceled_at);
+ const [restored,setRestored]=useState(!!draft.values.body);
+ const missing=restored&&draft.values.approvalId&&!valid.some(a=>a.id===draft.values.approvalId);
+ return <form className="comment-form" onChange={e=>draft.changed(e.currentTarget)} onSubmit={async e=>{
+  e.preventDefault();const form=e.currentTarget,f=new FormData(form);
+  if(await submit(String(f.get('body')),String(f.get('approvalId')||'')||undefined)){
+   draft.clear();form.reset();(form.elements.namedItem('body') as HTMLTextAreaElement).value='';
+   const select=form.elements.namedItem('approvalId') as HTMLSelectElement|null;if(select)select.value='';
+   setRestored(false);
+  }
+ }}>
+  {restored&&<small>{missing?'Текст восстановлен. Прежний запрос недоступен, проверьте, к чему относится комментарий.':'Черновик восстановлен'}</small>}
+  {!!valid.length&&<label>К чему относится сообщение<select name="approvalId" defaultValue={draft.values.approvalId} disabled={busy}>
+   <option value="">К задаче в целом</option>{valid.map(a=><option key={a.id} value={a.id}>{a.type==='deadline'?'Перенос':'Закрытие'} от {date(a.created_at,true)}</option>)}
+  </select></label>}
+  <label>Комментарий<textarea name="body" required maxLength={4000} defaultValue={draft.values.body} readOnly={busy} placeholder="Добавьте уточнение или результат работы…"/></label>
+  <button className="button primary" disabled={busy}><Send size={15}/>Отправить</button>
+ </form>;
+}
 function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,busy,error,close,submit,inline=false}:{
  type:'deadline'|'completion';task:Task;initialDeadline?:string;plannedDay?:string;deadlineTime:string;min:number;busy:boolean;error:string;close:()=>void;
- submit:(body:unknown)=>Promise<void>;inline?:boolean;
+ submit:(body:unknown)=>Promise<boolean>;inline?:boolean;
 }){
+ const draft=useFormDraft('request-'+type,task.id+':'+task.version,'reason plan deadline deadlineTime');
  const [reviewers,setReviewers]=useState<string[]>([]),[preview,setPreview]=useState<DeadlineRoutePreview|null>(null);
  const [routeError,setRouteError]=useState(''),[revision,refreshRoute]=useState(0);
  const routeKey=JSON.stringify([task.id,task.version,task.reviewer_revision,reviewers,revision]);
@@ -2085,13 +2137,13 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
   return ()=>{current=false;};
  },[type,task.id,reviewers,routeKey]);
  const form=<form className={inline?'quick-review-form':'modal task-action-dialog'} role={inline?undefined:'dialog'}
-  aria-modal={inline?undefined:true} aria-label="Новый запрос" onSubmit={event=>{
+  aria-modal={inline?undefined:true} aria-label="Новый запрос" onChange={e=>draft.changed(e.currentTarget)} onSubmit={event=>{
   event.preventDefault();
   if(!routeReady)return;
   const fields=new FormData(event.currentTarget);
   const change=type==='deadline'?{proposedDeadline:new Date(String(fields.get('deadline'))+'T'+String(fields.get('deadlineTime'))+':00+03:00').toISOString()}:{plan:fields.get('plan')};
   const route=type==='deadline'&&preview?{expectedRoute:preview.route.map(step=>step.userId),additionalReviewerIds:reviewers}:{};
-  void submit({type,reason:fields.get('reason'),moveLinked:fields.has('moveLinked'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})});
+  void submit({type,reason:fields.get('reason'),moveLinked:fields.has('moveLinked'),expectedVersion:task.version,...change,...route,...(plannedDay?{plannedDay}:{})}).then(ok=>{if(ok)draft.clear();});
  }}>
   <div className="panel-heading"><h2>{type==='deadline'?'Запросить перенос срока':'Запросить закрытие'}</h2>
    {!inline&&<button type="button" className="icon-button" aria-label="Закрыть запрос" onClick={close} disabled={busy}><X size={20}/></button>}
@@ -2102,7 +2154,7 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
    {!inline&&<p className="muted">Текущий крайний срок: {date(task.deadline,true)}{task.deadline?' МСК':''}</p>}
    {plannedDay&&<p>Запрошенный планируемый день работы · {plannedDay.split('-').reverse().join('.')}</p>}
    {task.parent_id&&task.deadline&&<label className="calendar-actions"><input type="checkbox" name="moveLinked"/>Сдвинуть также основной срок и сроки остальных подзадач</label>}
-   <div className="editor-grid deadline-request-fields"><label>Новый крайний срок<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||deadlineTime} required/></label></div>
+   <div className="editor-grid deadline-request-fields"><label>Новый крайний срок<input autoFocus name="deadline" type="date" defaultValue={initialDeadline?.slice(0,10)||draft.values.deadline} min={plannedDay} required/></label><label>Время · МСК<input name="deadlineTime" type="time" defaultValue={initialDeadline?.slice(11)||draft.values.deadlineTime||deadlineTime} required/></label></div>
    <section className="deadline-route-preview" aria-label="Маршрут согласования">
     <strong>Маршрут согласования</strong>
     {routeError?<p role="alert">{routeError} <button type="button" className="text-button" onClick={()=>refreshRoute(value=>value+1)}>Обновить</button></p>:
@@ -2113,8 +2165,9 @@ function RequestModal({type,task,initialDeadline,plannedDay,deadlineTime,min,bus
     {error&&<button type="button" className="text-button" disabled={busy} onClick={()=>refreshRoute(value=>value+1)}>Обновить маршрут</button>}
    </section>
   </>}
-  <label>{type==='completion'||requiresDeadlineReason(task)?'Причина запроса':'Причина переноса (необязательно)'}<textarea autoFocus={type==='completion'} name="reason" required={type==='completion'||requiresDeadlineReason(task)} minLength={type==='completion'||requiresDeadlineReason(task)?min:undefined} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
-  {type==='completion'?<label>Результат выполненной работы<textarea name="plan" required={taskRequiresResult(task)} minLength={taskRequiresResult(task)?min:undefined} maxLength={4000}/></label>:
+  {draft.restored&&<small>Текст запроса восстановлен. Перед отправкой проверьте срок и согласующих.</small>}
+  <label>{type==='completion'||requiresDeadlineReason(task)?'Причина запроса':'Причина переноса (необязательно)'}<textarea autoFocus={type==='completion'} name="reason" defaultValue={draft.values.reason} required={type==='completion'||requiresDeadlineReason(task)} minLength={type==='completion'||requiresDeadlineReason(task)?min:undefined} maxLength={4000} placeholder="Что изменилось и почему требуется решение…"/></label>
+  {type==='completion'?<label>Результат выполненной работы<textarea name="plan" defaultValue={draft.values.plan} required={taskRequiresResult(task)} minLength={taskRequiresResult(task)?min:undefined} maxLength={4000}/></label>:
    <p className="muted">Если требуется согласование, текущий крайний срок сохранится до решения.</p>}
   <div className="drawer-actions"><button type="button" className="button secondary" onClick={close} disabled={busy}>Отмена</button>
    <button disabled={busy||!routeReady} className="button primary">{type==='deadline'&&preview?.route.length===0?'Изменить срок':'Отправить на согласование'}</button>

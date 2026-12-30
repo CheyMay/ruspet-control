@@ -261,6 +261,25 @@ function paint(ctx:CanvasRenderingContext2D,{skin,motion='still',fill=0,winter=f
   box(25,-28+breath,2,10,white);box(26,-28+breath,5,2,white);
   if(moving)dot(23,-34-Math.round(6*pulse),gold);
  }
+ if(moving&&motion==='caps'){
+  for(let i=0;i<3;i++){
+   const arc=phase*2+i/3,step=arc%1;
+   const x=(step-.5)*48*(Math.floor(arc)%2?-1:1),y=-10-56*Math.sin(step*Math.PI);
+   panel(x-5,y,11,7,[gold,ice,coral][i]);
+   box(x-3,y+1,6,1,white);
+  }
+ }
+ if(moving&&motion==='bubbles'){
+  for(let i=0;i<6;i++){
+   const rise=(phase*1.6-i*.12);
+   if(rise<0||rise>1)continue;
+   const x=(i%2?-1:1)*(23+Math.sin(rise*6+i)*4),y=-9-64*rise;
+   if(rise>.85){dot(x,y,white);continue;}
+   const r=i%3+2;
+   box(x-r+1,y-r,r*2-1,1,ice);box(x-r+1,y+r,r*2-1,1,ice);
+   box(x-r,y-r+1,1,r*2-1,ice);box(x+r,y-r+1,1,r*2-1,ice);box(x-1,y-r+1,2,1,white);
+  }
+ }
  if(motion==='coffee'){
   const y=-15-Math.round(8*pulse);
   panel(23,y+1,9,8,cream);panel(13,y,14,12,white);box(15,y+2,10,2,'#9b5836');

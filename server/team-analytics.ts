@@ -61,6 +61,10 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   const first=period==='week'?mondayOf(date):date,start=localDayStart(first);
   const history=await closures(db,candidates.filter(t=>t.status==='completed'&&(!t.completed_at||Date.parse(t.completed_at)>=+start)).map(t=>t.id),start,now);
   const paths=new Map<string,AnalyticsGroup[]>(),groups=new Map<string,AnalyticsRow>();
+  const workload:NonNullable<AnalyticsOverview['workload']>={};
+  const dates=Array.from({length:14},(_,i)=>offsetDay(date,i));
+  const hour=(at:Date)=>(at.getUTCHours()+3)%24;
+  const hourly=Array.from({length:hour(now)+1},(_,hour)=>({hour,completed:0,planned:0,review:0,discussion:0}));
   const dayCounts=new Map<string,number>(),numbers=blank();
   const staff=new Set(employees);
   const include=(id:string)=>!staff.size||staff.has(id);
@@ -99,6 +103,7 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
     const deadline=matching&&event?.before?event.before.deadline:task.deadline;
     const day=businessDay(at),kind=deadlineBucket(deadline,day,nextBusinessDay(day),at,true);
     if(count(owner,n=>{n.completed[kind]++;n.completed.total++;})){
+     if(day===date)hourly[hour(at)].completed++;
      dayCounts.set(day,(dayCounts.get(day)??0)+1);
      select(task.id,'completed',`completed:${kind}`);
     }
@@ -113,9 +118,23 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
     n.remaining[kind]++;n.remaining.total++;
     if(kind==='later'||kind==='withoutDeadline')n.outside=(n.outside??0)+1;
     if(plan)n.planning[plan]++;
+    else{
+     const key=task.fixed_start?'fixed':task.plan_day?'later':'deferred';
+     const extra=n.otherPlans??(n.otherPlans={});
+     extra[key]=(extra[key]??0)+1;
+    }
    })){
     select(task.id,'remaining',`remaining:${kind}`);
-    if(plan)select(task.id,`plan:${plan}`);
+    select(task.id,`plan:${plan??(task.fixed_start?'fixed':task.plan_day?'later':'deferred')}`);
+    if(!drill){
+     const key=JSON.stringify(scope.path(task).map(p=>p.key));
+     const cells=workload[key]??(workload[key]={plan:dates.map(()=>0),due:dates.map(()=>0)});
+     const due=task.deadline?dates.indexOf(businessDay(task.deadline)):-1;
+     const day=task.fixed_start?businessDay(task.fixed_start):task.plan_day;
+     const planned=day?dates.indexOf(day):-1;
+     if(due>=0)cells.due[due]++;
+     if(planned>=0)cells.plan[planned]++;
+    }
    }
   }
 
@@ -149,6 +168,19 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
     select(current.id,'morning',worked?'worked':'untouched',`morning:${deadline}`,`morning-progress:${progress}`);
    }
   }
+  // Events are scoped to this team. Count a task once per hour and event category.
+  if(!drill&&selectedTasks.length){
+   const series=await db.query<{hour:number;planned:number;review:number;discussion:number}>(`
+    SELECT extract(hour FROM e.created_at AT TIME ZONE 'Europe/Moscow')::int AS hour,
+     (count(DISTINCT task_id) FILTER(WHERE kind IN ('personal_plan_set','personal_plan_changed','assignment_accepted')))::int AS planned,
+     (count(DISTINCT task_id) FILTER(WHERE kind='review_submitted'))::int AS review,
+     (count(DISTINCT task_id) FILTER(WHERE kind='comment'))::int AS discussion
+    FROM task_events e WHERE e.created_at>=$1 AND e.created_at<=$2 AND e.task_id=ANY($3)
+    AND kind IN ('personal_plan_set','personal_plan_changed','assignment_accepted','review_submitted','comment')
+    AND NOT EXISTS(SELECT 1 FROM event_retractions r WHERE r.event_id=e.id AND r.created_at<=$2)
+    GROUP BY 1`,[localDayStart(date).toISOString(),now.toISOString(),selectedTasks.map(t=>t.id)]);
+   for(const row of series.rows)Object.assign(hourly[row.hour],row);
+  }
   const waits=await analyticsWaits(db,selectedTasks,now);
   const byTurn=new Map<string,AnalyticsWait>();
   for(const wait of waits.values()){
@@ -169,7 +201,7 @@ export async function analyticsOverview(user:User,selection:string[],period:'day
   const breakdown=[...groups.values()].filter(({key,numbers:n})=>staffKeys.has(key)||n.remaining.total||n.completed.total||n.approvals||n.review||n.outside)
    .sort((a,b)=>b.numbers.remaining.overdue-a.numbers.remaining.overdue||b.numbers.remaining.total-a.numbers.remaining.total||a.label.localeCompare(b.label,'ru'));
   const rows=breakdown.filter(row=>row.path.length===selection.length+1);
-  return {access:scope.access,scope:scope.label,path,rows,breakdown,numbers,days,morning,waiting,planning:numbers.planning,
+  return {access:scope.access,scope:scope.label,path,rows,breakdown,numbers,days,morning,waiting,planning:numbers.planning,hourly,workload,
    directory:[...paths.values()],selection:selectionResult,
    generatedAt:now.toISOString(),date,nextWorkday,historyFrom:source.tracking,
    partialHistory:!!source.tracking&&Date.parse(source.tracking)>+start,bitrixDelay:source.delayed};

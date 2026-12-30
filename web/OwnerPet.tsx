@@ -115,13 +115,17 @@ export function OwnerPet({userId,progress,notices,work,mobile,obstructed,openTas
   const restful=!remaining&&!late.length&&!work.today.length&&!work.next.length&&!assignments.length&&!approvals.length;
   const chilling=restful&&fridayRest(new Date());
   const pose=chilling?'chill':workMotion(late.length,unplanned.length,approvals.length);
-  const scene=useRef(0);
+  const scene=useRef(0),surprise=useRef(0),nextSurprise=useRef(14);
   useEffect(()=>{
     if(obstructed||preferences.quiet||open||chilling||mobile)return;
     const timer=window.setInterval(()=>{
       if(document.hidden||live.current.current||nudged.current||Date.now()-lastBurst.current<12000)return;
       const options:PetMotion[]=late.length||unplanned.length?['desk','peek','polish']:['coffee','polish','peek'];
-      react(options[scene.current++%options.length]);
+      // Only count unobstructed scenes. Keep the existing timer and reduced-motion behaviour.
+      if(++scene.current>=nextSurprise.current){
+        nextSurprise.current=scene.current+14+Math.floor(Math.random()*14);
+        react(surprise.current++%2?'bubbles':'caps');
+      }else react(options[(scene.current-1)%options.length]);
     },47000);
     return()=>window.clearInterval(timer);
   },[obstructed,preferences.quiet,open,chilling,mobile,late.length,unplanned.length]);

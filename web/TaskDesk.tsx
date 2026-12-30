@@ -3,6 +3,8 @@ import {ArrowLeft,ArrowRight,Ellipsis,Maximize2,Minus,PanelRight,Plus,X} from 'l
 import {taskNumber} from '../shared/task-number.js';
 import type {Task,TaskDetail} from '../shared/types.js';
 import './task-desk.css';
+import {api} from './api.js';
+import {useRememberedFilter} from './remembered-filter.js';
 
 // Capture positions only for confirmed writes. Background polling never animates the whole list.
 export function taskMotion(){
@@ -115,17 +117,77 @@ export function DeskRail({order,selected,change,close,name,urgency,disabled}:{
   </footer>}
  </section>;
 }
-type Menu={id:string;x:number;y:number};
+export function DeskSplit({userId}:{userId:string}){
+ const ref=useRef<HTMLDivElement>(null);
+ const [width,save]=useRememberedFilter(userId,'desk-width','',true);
+ const [live,set]=useState(0);
+ const start=useRef({x:0,width:0});
+ const value=live||Number(width);
+ useEffect(()=>{
+  const host=ref.current?.closest<HTMLElement>('.app');
+  if(value&&isFinite(value))host?.style.setProperty('--desk-custom',value+'px');
+  return ()=>{host?.style.removeProperty('--desk-custom');};
+ },[value]);
+ const clamp=(n:number)=>Math.round(Math.max(460,Math.min(innerWidth-530,n)));
+ return <div ref={ref} className="desk-split" role="separator" aria-orientation="vertical" aria-label="Ширина карточки"
+  title="Потяните границу. Двойной щелчок вернёт исходную ширину" tabIndex={0}
+  aria-valuenow={clamp(value||innerWidth*.4)} aria-valuemin={460} aria-valuemax={Math.max(460,innerWidth-530)}
+  onPointerDown={e=>{
+   if(e.button)return;
+   start.current={x:e.clientX,width:document.documentElement.clientWidth-e.currentTarget.getBoundingClientRect().left-5};
+   e.currentTarget.setPointerCapture(e.pointerId);
+  }}
+  onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))set(clamp(start.current.width+start.current.x-e.clientX));}}
+  onPointerUp={e=>{if(live&&e.currentTarget.hasPointerCapture(e.pointerId))save(String(live));set(0);}}
+  onLostPointerCapture={()=>set(0)} onDoubleClick={()=>save('')}
+  onKeyDown={e=>{
+   if(e.key==='Home'){e.preventDefault();save('');}
+   if(e.key==='Escape'){set(0);}
+   if(['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();save(String(clamp(document.documentElement.clientWidth-e.currentTarget.getBoundingClientRect().left-5+(e.key==='ArrowLeft'?24:-24))));
+   }
+  }}/>;
+}
+
+function LastComment({id}:{id:string}){
+ const [text,set]=useState('');
+ useEffect(()=>{
+  let active=true;
+  void api<{comment:string}>('/tasks/'+encodeURIComponent(id)+'/peek','GET',undefined,{timeout:4500})
+   .then(r=>{if(active)set(r.comment);}).catch(()=>{});
+  return ()=>{active=false;};
+ },[id]);
+ return text?<p><b>Последний комментарий</b><br/>{text}</p>:null;
+}
+type Menu={id:string;x:number;y:number;field?:string};
 export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,step}:{
  tasks:Map<string,Task>;name:(id:string)=>string;result:(id:string)=>string|undefined;
- buttons:(task:Task)=>{label:string;run:()=>void}[];compose:(text:string)=>void;active:boolean;canSelect:boolean;step?:(delta:number)=>void;
+ buttons:(task:Task,field?:string)=>{label:string;run:()=>void}[];compose:(text:string)=>void;active:boolean;canSelect:boolean;step?:(delta:number)=>void;
 }){
  const [menu,setMenu]=useState<Menu>();
  const [peek,setPeek]=useState<string>();
+ const [anchor,setAnchor]=useState<number>();
  const [selection,setSelection]=useState<{x:number;y:number;text:string}>();
  const popup=useRef<HTMLDivElement>(null);
  useEffect(()=>{
-  const clear=()=>{setMenu(undefined);setSelection(undefined);setPeek(undefined);};
+  let timer:number|undefined;
+  const title=(el:EventTarget|null)=>el instanceof Element?el.closest<HTMLElement>('.task-link,.kanban-card-title'):null;
+  function hover(e:PointerEvent){
+   const el=title(e.target);
+   if(!active||!el||el===title(e.relatedTarget)||e.pointerType!=='mouse'||e.buttons||popup.current)return;
+   const id=el.closest<HTMLElement>('[data-quick-id]')?.dataset.quickId;
+   if(!id||!tasks.has(id))return;
+   clearTimeout(timer);
+   timer=window.setTimeout(()=>{
+    if(!popup.current&&el.matches(':hover')&&!window.getSelection()?.toString()){
+     setAnchor(e.clientX);setPeek(id);
+    }
+   },550);
+  }
+  function leave(e:PointerEvent){
+   if(title(e.target)&&title(e.relatedTarget)!==title(e.target)){clearTimeout(timer);setPeek(undefined);}
+  }
+  const clear=()=>{clearTimeout(timer);setMenu(undefined);setSelection(undefined);setPeek(undefined);};
   function click(e:MouseEvent){
    if(!active||!(e.target instanceof Element)||e.target.closest('input,textarea,select,[contenteditable=true]'))return;
    const dot=e.target.closest<HTMLElement>('[data-task-menu]');
@@ -133,7 +195,7 @@ export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,st
    if(!id||!tasks.has(id))return;
    e.preventDefault();clear();
    const rect=dot?.getBoundingClientRect();
-   setMenu({id,x:rect?.left??e.clientX,y:rect?.bottom??e.clientY});
+   setMenu({id,field:e.target.closest<HTMLElement>('[data-task-field]')?.dataset.taskField,x:rect?.left??e.clientX,y:rect?.bottom??e.clientY});
   }
   function select(e:MouseEvent){
    if(!canSelect||e.button!==0)return;
@@ -150,7 +212,7 @@ export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,st
    if(e.key==='Escape'&&(popup.current||document.querySelector('.task-peek'))){e.stopPropagation();clear();return;}
    if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.defaultPrevented||!(e.target instanceof Element)||
      e.target.closest('input,textarea,select,[contenteditable=true],[role=combobox],audio,video'))return;
-   if(step&&['ArrowLeft','ArrowRight'].includes(e.key)&&!popup.current&&!e.target.closest('summary,[role=tab],.task-card-more-actions')){
+   if(step&&!e.target.closest('.desk-split')&&['ArrowLeft','ArrowRight'].includes(e.key)&&!popup.current&&!e.target.closest('summary,[role=tab],.task-card-more-actions')){
     e.preventDefault();if(!e.repeat)step(e.key==='ArrowRight'?1:-1);return;
    }
    if(!active||e.code!=='Space'||popup.current)return;
@@ -158,16 +220,18 @@ export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,st
    const row=focused??document.querySelector<HTMLElement>('[data-quick-id]:hover');
    if(!row||!focused&&e.target.closest('button,a,summary'))return;
    if(focused&&e.target.closest('button:not(.task-link):not(.task-dots)'))return;
-   e.preventDefault();setPeek(row.dataset.quickId);
+   e.preventDefault();clearTimeout(timer);setAnchor(undefined);setPeek(row.dataset.quickId);
   }
   const up=(e:KeyboardEvent)=>{if(e.code==='Space')setPeek(undefined);};
   const outside=(e:Event)=>{if(!popup.current?.contains(e.target as Node))clear();};
   window.addEventListener('keydown',down,true);window.addEventListener('keyup',up);
+  document.addEventListener('pointerover',hover);document.addEventListener('pointerout',leave);
   document.addEventListener('click',click);document.addEventListener('contextmenu',click);document.addEventListener('mouseup',select);
   document.addEventListener('pointerdown',outside,true);window.addEventListener('scroll',outside,true);
   window.addEventListener('blur',clear);
   return ()=>{
    window.removeEventListener('keydown',down,true);window.removeEventListener('keyup',up);
+   clearTimeout(timer);document.removeEventListener('pointerover',hover);document.removeEventListener('pointerout',leave);
    document.removeEventListener('click',click);document.removeEventListener('contextmenu',click);document.removeEventListener('mouseup',select);
    document.removeEventListener('pointerdown',outside,true);window.removeEventListener('scroll',outside,true);window.removeEventListener('blur',clear);
   };
@@ -177,7 +241,7 @@ export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,st
  return <>
   {active&&menu&&item&&<div ref={popup} className="desk-pop" role="menu" style={{left:Math.max(8,Math.min(innerWidth-265,menu.x)),top:Math.max(8,Math.min(innerHeight-342,menu.y+4))}}>
    <small>Задача #{taskNumber(item)}</small>
-   {buttons(item).map(({label,run})=><button type="button" role="menuitem" key={label} onClick={()=>{setMenu(undefined);run();}}>{label}</button>)}
+   {buttons(item,menu.field).map(({label,run})=><button type="button" role="menuitem" key={label} onClick={()=>{setMenu(undefined);run();}}>{label}</button>)}
   </div>}
   {canSelect&&selection&&<div className="desk-quote" ref={popup} style={{top:selection.y,left:Math.min(innerWidth-208,selection.x)}}>
    <button type="button" className="button primary" onMouseDown={e=>e.preventDefault()} onClick={()=>{
@@ -185,12 +249,13 @@ export function DeskTools({tasks,name,result,buttons,compose,active,canSelect,st
     setSelection(undefined);window.getSelection()?.removeAllRanges();compose(selection.text);
    }}><Plus size={16}/>Создать задачу</button>
   </div>}
-  {active&&task&&<aside className="task-peek" role="status">
+  {active&&task&&<aside className="task-peek" role="status" style={anchor===undefined?undefined:{left:anchor<innerWidth/2?'74%':'26%',width:'46vw',top:'50%'}}>
    <small>#{taskNumber(task)} · {task.deadline?new Date(task.deadline).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',dateStyle:'medium',timeStyle:'short'})+' МСК':'Без срока'}</small>
    <h3>{task.title}</h3>
    <div>Исполнитель · {name(task.assignee_id)}</div><div>Постановщик · {name(task.creator_id)}</div>
    {!!task.client_names?.length&&<div>Клиент · {task.client_names.join(', ')}</div>}
    {task.description&&<p>{task.description}</p>}{result(task.id)&&<p><b>Последний результат</b><br/>{result(task.id)}</p>}
+   {canSelect&&<LastComment key={task.id} id={task.id}/>}
   </aside>}
  </>;
 }

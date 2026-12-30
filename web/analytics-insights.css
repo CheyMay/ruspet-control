@@ -1,0 +1,31 @@
+.bi-workspace table .plan-strip{height:5px;margin:6px 6px 2px;max-width:230px}
+.plan-strip span{min-width:2px}
+.plan-key,.insight-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.plan-key button,.insight-tools button,.insight table button{color:inherit;background:transparent;cursor:pointer;border:none}
+.plan-key button,.insight-tools button{padding:7px 10px;border:1px solid var(--theme-border);border-radius:8px;font-size:13px;font-weight:500}
+.plan-key button:disabled,.insight-tools button:disabled{opacity:.6;cursor:default}
+.plan-key button{display:inline-flex;align-items:center;text-align:left;gap:4px}
+.plan-key b{font-variant-numeric:tabular-nums}
+.insight{min-width:0;max-width:100%}
+.insight-tools button[aria-pressed=true],.insight-tools button:hover,.plan-key button:enabled:hover{border-color:var(--theme-accent);background:var(--theme-surface-soft)}
+.insight-tools input{max-width:100%;width:210px}
+.insight p{font-size:13px;color:var(--theme-text-secondary);margin:10px 0}
+.insight summary{cursor:pointer;font-weight:600;margin:12px 0}
+.insight-scroll{max-height:354px;overflow:auto;overscroll-behavior:contain}
+.insight table{border-collapse:separate;border-spacing:3px;min-width:100%;font-size:13px;text-align:center;font-variant-numeric:tabular-nums}
+.insight td,.insight th{text-align:center;padding:7px;min-width:36px;border-radius:4px;line-height:1.35}
+.insight th{background:var(--theme-surface);position:sticky;z-index:1}
+.insight button{text-wrap:pretty}
+.insight tr th:first-child{text-align:left;left:0;min-width:145px;max-width:260px;overflow-wrap:anywhere}
+.insight thead th{top:0;z-index:2}
+.insight thead th:first-child{z-index:3}
+.insight table button{text-align:inherit;padding:2px;font-weight:600}
+.insight table button:hover{text-decoration:underline}
+.insight tr:hover td,.insight tbody tr:last-child:not(.heat-grid tr){background:var(--theme-surface-soft)}
+.insight [data-weekend]{color:var(--theme-text-secondary);font-weight:400}
+.insight-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));gap:7px}
+.insight-choices label{display:flex;align-items:center;gap:6px;font-size:13px}
+.insight-choices input{width:auto;accent-color:var(--theme-accent)}
+.hourly{display:flex;align-items:end;gap:4px;overflow:auto;min-height:120px}
+.hourly div{display:grid;flex:1;min-width:24px;gap:5px;font-size:12px;text-align:center}
+.hourly i{background:var(--theme-accent);border-radius:4px;margin:auto;width:min(80%,38px)}
