@@ -117,6 +117,16 @@ CREATE TABLE IF NOT EXISTS client_dialogue_imports (
 );
 CREATE INDEX IF NOT EXISTS client_dialogue_imports_queue ON client_dialogue_imports(retry_at) WHERE finished_at IS NULL AND retry_at IS NOT NULL;
 
+-- Only source identifiers are hashed here. Audio and temporary links are never persisted.
+CREATE TABLE IF NOT EXISTS client_telephony_items (
+ external_key text PRIMARY KEY,
+ company_id uuid NOT NULL,
+ dialogue_id uuid NOT NULL,
+ imported_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(company_id,dialogue_id) REFERENCES client_dialogues(company_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS client_telephony_dialogue ON client_telephony_items(company_id,dialogue_id);
+
 CREATE TABLE IF NOT EXISTS product_catalog (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  sku text NOT NULL UNIQUE,

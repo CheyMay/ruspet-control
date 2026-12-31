@@ -6,6 +6,7 @@ import {
  clientAudioMaxBytes,clientAudioTypes,type ClientDialogue,type DialogueEntry,type DialogueItem,type DialogueKind,
 } from '../shared/client-dialogues.js';
 import type {User} from '../shared/types.js';
+import {ClientTelephony} from './ClientTelephony.js';
 import './client-dialogues.css';
 
 const labels={call:'Звонок',message:'Переписка',email:'Письмо'} satisfies Record<DialogueKind,string>;
@@ -149,7 +150,21 @@ export function ClientDialogues({id,user,users,openTask}:{id:string;user:User;us
     <div>{row.transcript}</div></details>}
   </div>;
  }
- return <details className="automation-log client-dialogues" onToggle={event=>{
+ const container=useRef<HTMLDetailsElement>(null);
+ function openImported(dialogue:string){
+  if(container.current)container.current.open=true;
+  void run('Открываем диалог…',async()=>{
+   await load();await show(dialogue);
+   requestAnimationFrame(()=>{
+    const text=container.current?.querySelector<HTMLDetailsElement>('.dialogue-transcript');
+    if(text)text.open=true;
+    (text??container.current)?.scrollIntoView({block:'center'});
+   });
+  });
+ }
+ return <>{user.root_access&&<ClientTelephony id={id} blocked={!!busy||!!draft} onOpen={openImported}
+  onRefresh={()=>{if(container.current?.open)void run('Обновляем диалоги…',()=>load());}}/>}
+ <details ref={container} className="automation-log client-dialogues" onToggle={event=>{
   if(event.currentTarget.open&&!page)void run('Загружаем диалоги…',()=>load());
  }}>
   <summary>Диалоги с клиентом</summary>
@@ -190,5 +205,5 @@ export function ClientDialogues({id,user,users,openTask}:{id:string;user:User;us
   })}</div>
   {page?.more&&<button type="button" className="button secondary dialogue-more" disabled={!!busy}
    onClick={()=>void run('Загружаем предыдущие диалоги…',()=>load(page.cursor))}>Показать ещё</button>}
- </details>;
+ </details></>;
 }

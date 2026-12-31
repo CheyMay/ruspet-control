@@ -29,7 +29,7 @@ export function CompanyWork({id,initialDealId,user,users,openTask,createTask,onC
  }
  return <section className="okb-related">
   <CompanyDeals id={id} initialDealId={initialDealId} person={person} openTask={openTask} createTask={createTask}/>
-  {canWork&&<><ClientDialogues id={id} user={user} users={users} openTask={openTask}/>
+  {canWork&&<><ClientDialogues key={id} id={id} user={user} users={users} openTask={openTask}/>
   {error&&<p role="alert" className="alert error">{error}</p>}
   <ClientNotes key={id} id={id}/>
   <CompanyPeople id={id}/>

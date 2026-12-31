@@ -5,9 +5,11 @@ import type {DialogueProvider} from './dialogue-ingestion.js';
 import {ssoSettings} from './partner-sso.js';
 
 export const endpoints=['moizvonki/employees','moizvonki/calls','moizvonki/sms/managers','telephony/chats','telephony/report','telephony/report/summary'] as const;
-type Endpoint=typeof endpoints[number];
+type Endpoint=typeof endpoints[number]|`telephony/chats/${string}/messages`|`moizvonki/sms/managers/${string}/messages`;
 export async function readTelephony(path:Endpoint,query:Record<string,string>={}){
- if(!endpoints.includes(path))throw Error('Неизвестный метод телефонии');
+ if(!(endpoints as readonly string[]).includes(path)&&
+    !/^telephony\/chats\/[a-zA-Z0-9_-]{1,160}\/messages$/.test(path)&&
+    !/^moizvonki\/sms\/managers\/[0-9]{1,20}\/messages$/.test(path))throw Error('Неизвестный метод телефонии');
  const {auth}=await ssoSettings(),ts=String(Math.floor(Date.now()/1000));
  const url=new URL('/api/'+path,'https://api.ruspet-preforma.ru');
  url.search=new URLSearchParams(query).toString();
@@ -56,18 +58,22 @@ export function callProvider(day:string,recordingOrigin:string,read=readTelephon
   async readRecording(id){
    const url=recordings.get(id);
    if(!url)return null;
-   const res=await download(url,{redirect:'error',signal:AbortSignal.timeout(30000)});
-   if(!res.ok||!res.body)throw Error('Запись недоступна');
-   const reader=res.body.getReader(),chunks:Buffer[]=[];
-   let size=0;
-   for(;;){
-    const part=await reader.read();
-    if(part.done)break;
-    size+=part.value.byteLength;
-    if(size>clientAudioMaxBytes){await reader.cancel();throw Error('Запись слишком большая');}
-    chunks.push(Buffer.from(part.value));
-   }
-   return {mime:res.headers.get('content-type')?.split(';')[0]??'',bytes:Buffer.concat(chunks)};
+   return downloadRecording(url,download);
   }
  };
+}
+
+export async function downloadRecording(url:URL,download=fetch){
+ const res=await download(url,{redirect:'error',signal:AbortSignal.timeout(30000)});
+ if(!res.ok||!res.body)throw Error('Запись недоступна');
+ const reader=res.body.getReader(),chunks:Buffer[]=[];
+ let size=0;
+ for(;;){
+  const part=await reader.read();
+  if(part.done)break;
+  size+=part.value.byteLength;
+  if(size>clientAudioMaxBytes){await reader.cancel();throw Error('Запись слишком большая');}
+  chunks.push(Buffer.from(part.value));
+ }
+ return {mime:res.headers.get('content-type')?.split(';')[0]??'',bytes:Buffer.concat(chunks)};
 }

@@ -284,3 +284,83 @@ test('a tagged messenger request enters the same history and creates a task with
  assert.equal(proposal.deadline,null);
  assert.equal(proposal.assignee_id,'anna');
 });
+
+test('owner previews exact matches, rechecks identity and imports overlapping chat pages once',async()=>{
+ const {previewTelephony,importTelephony}=await import('../server/client-telephony.js');
+ const user={id:'director',role:'director',name:'Тест',branch_id:'hq',position:'',root_access:true} as const;
+ const company=randomUUID(),target='Отдельная фирма';
+ await okb.okbPool().query("INSERT INTO companies(id,name,status,contact,notes) VALUES ($1,$2,'active','','')",[company,target]);
+ const q={from:'2026-12-01',to:'2026-12-02'};
+ const endpoint='/api/okb/companies/'+company+'/telephony/';
+ for(const op of ['preview','import'])assert.equal((await request(endpoint+op,'director','POST',q)).status,403);
+ const row={id:'abc',company:target,phone:'79000222334',direction:'in',type:'chat',channel:'max',started_at:'2026-12-02T10:00:00Z',
+  chat_id:'chat-1',message_id:'A',value:2,answered:false,manager:'Тест',recording_url:''};
+ const read:typeof import('../server/telephony.js').readTelephony=async(route,params)=>{
+  if(route==='telephony/report'){
+   const data=params?.row_id?[row]:[row,{...row,company:target+' 2',id:'extra'}];
+   return {total_count:data.length,data,sources:[{source:'max',failed:true}]};
+  }
+  assert.equal(route,'telephony/chats/chat-1/messages');
+  return params?.before?{data:[{id:'B',direction:'out',at:'2026-12-01T10:00:00Z',text:'Ответ'}],has_more:false}:
+   {data:[{id:'A',direction:'in',at:row.started_at,text:'Привет'}],has_more:true};
+ };
+ const page=await previewTelephony(user,company,q,read);
+ assert.equal(page.excluded,1);assert.equal(page.rows.length,1);assert.equal(page.rows[0].match,'name');
+ assert.equal(page.warnings.length,1);
+ const input={...q,id:row.id,proof:page.rows[0].proof,confirmed:true};
+ await assert.rejects(importTelephony(user,company,{...input,confirmed:false},read),/Подтвердите/);
+ row.manager='Другой';
+ await assert.rejects(importTelephony(user,company,input,read),/изменились/);
+ row.manager='Тест';
+ const first=await importTelephony(user,company,input,read);
+ assert.equal(first.count,2);
+ assert.equal((await importTelephony(user,company,input,read)).count,0);
+ const transcript=(await request(path(company,first.id),'director')).data.transcript;
+ assert.match(transcript!,/Сотрудник — Ответ\n.*Клиент — Привет/);
+ const later={...q,from:q.to};row.value=1;
+ const repeated=await previewTelephony(user,company,later,read);
+ assert.deepEqual(await importTelephony(user,company,{...input,...later,proof:repeated.rows[0].proof},read),{id:first.id,count:0});
+ assert.equal((await previewTelephony(user,company,later,read)).rows[0].saved,first.id);
+ assert.equal((await previewTelephony(user,other,{...q,search:target},read)).rows.length,0);
+ await okb.okbPool().query("UPDATE companies SET contact=$1 WHERE id=$2",[row.phone,other]);
+ assert.equal((await previewTelephony(user,company,q,read)).rows.length,0);
+});
+
+test('phone calls only use trusted audio, retries reuse the dialogue, SMS matches the exact time',async()=>{
+ const {previewTelephony,importTelephony}=await import('../server/client-telephony.js');
+ const user={id:'director',role:'director',name:'Тест',branch_id:'hq',position:'',root_access:true} as const;
+ const company=randomUUID(),target='Звонки и SMS',phone='79991117355';
+ await okb.okbPool().query("INSERT INTO companies(id,name,status,contact,notes) VALUES ($1,$2,'active',$3,'')",[company,target,phone]);
+ const q={from:'2026-12-01',to:'2026-12-02',search:phone};
+ const row={id:'call1',company:target,phone,direction:'out',type:'call',channel:'mz',started_at:'2026-12-02T10:00:00Z',
+  chat_id:'',message_id:'call-1',value:15,answered:true,manager:'Оператор',recording_url:'https://example.com/audio'};
+ const read:typeof import('../server/telephony.js').readTelephony=async(route,params)=>{
+  if(route==='telephony/report')return {data:[row],total_count:1};
+  if(route==='moizvonki/sms/managers')return [{name:row.manager,manager_id:34}];
+  assert.equal(route,'moizvonki/sms/managers/34/messages');assert.equal(params?.client_number,phone);
+  return [{id:9,created_at:row.started_at,message_text:'Пришлите счёт',direction:1}];
+ };
+ const refused=await previewTelephony(user,company,q,read);
+ assert.ok(refused.rows[0].unavailable);
+ row.recording_url='https://ruspet.moizvonki.ru/test';
+ const page=await previewTelephony(user,company,q,read);
+ assert.equal(page.rows[0].match,'phone');assert.doesNotMatch(JSON.stringify(page),/recording_url|moizvonki/);
+ const input={...q,id:row.id,proof:page.rows[0].proof,confirmed:false};
+ const download:typeof fetch=async(_,options)=>{
+  assert.equal(options?.redirect,'error');assert.equal(options?.headers,undefined);
+  return new Response('ID3-audio',{headers:{'content-type':'audio/mpeg'}});
+ };
+ const previous=globalThis.fetch;
+ try{
+  globalThis.fetch=async()=>new Response('',{status:500});
+  await assert.rejects(importTelephony(user,company,input,read,download),/без расшифровки/);
+ }finally{globalThis.fetch=previous;}
+ const saved=await importTelephony(user,company,input,read,download);
+ assert.match((await request(path(company,saved.id),'director')).data.transcript!,/расчёт/);
+ assert.equal((await importTelephony(user,company,input,read,download)).count,0);
+ assert.equal((await okb.okbPool().query('SELECT id FROM client_dialogues WHERE company_id=$1',[company])).rowCount,1);
+ row.id='sms1';row.type='sms';row.recording_url='';row.value=1;
+ const sms=await previewTelephony(user,company,q,read);
+ const result=await importTelephony(user,company,{...input,id:row.id,proof:sms.rows[0].proof},read);
+ assert.match((await request(path(company,result.id),'director')).data.transcript!,/Пришлите счёт/);
+});

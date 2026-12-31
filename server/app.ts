@@ -58,6 +58,7 @@ import {taskGroups,createTaskGroup,groupTask,groupCompanyTask} from './task-grou
 import {clientNotes,addClientNote} from './client-notes.js';
 import {checkDialogueAudio,createClientDialogue,evaluateClientDialogue,getClientDialogue,listClientDialogues,uploadDialogueAudio} from './client-dialogues.js';
 import {clientAudioMaxBytes} from '../shared/client-dialogues.js';
+import {previewTelephony,importTelephony} from './client-telephony.js';
 import {dialogueSourceRouter} from './dialogue-source-api.js';
 import {listDialogueImportReview,resolveDialogueImport} from './dialogue-ingestion.js';
 import {createDialogueTask,listDialogueTasks} from './client-dialogue-tasks.js';
@@ -629,6 +630,8 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   setClientDealTasks(req.actor,z.uuid().parse(req.params.id),z.uuid().parse(req.params.dealId),clientDealTasks.parse(req.body))));
  app.get('/api/okb/companies/:id/contacts',async(req,res)=>res.json(await companyContacts(req.actor,z.uuid().parse(req.params.id))));
  app.post('/api/okb/companies/:id/contacts',async(req,res)=>res.status(201).json(await recordCompanyContact(req.actor,z.uuid().parse(req.params.id),req.body)));
+ app.post('/api/okb/companies/:id/telephony/preview',async(req,res)=>res.json(await previewTelephony(req.actor,z.uuid().parse(req.params.id),req.body)));
+ app.post('/api/okb/companies/:id/telephony/import',async(req,res)=>res.json(await importTelephony(req.actor,z.uuid().parse(req.params.id),req.body)));
  app.get('/api/okb/companies/:id/dialogues',async(req,res)=>res.json(await listClientDialogues(
   req.actor,z.uuid().parse(req.params.id),z.uuid().optional().parse(req.query.before))));
  app.get('/api/okb/dialogue-imports',async(req,res)=>res.json(await listDialogueImportReview(req.actor)));
