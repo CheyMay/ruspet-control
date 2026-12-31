@@ -5,7 +5,7 @@ import express from 'express';
 import {WebSocket,WebSocketServer} from 'ws';
 import {z} from 'zod';
 import {AppError,assert} from './domain.js';
-import {externalKey,partnerConfig,receivePartnerEvent,uploadPartnerFile,type Partner} from './partner-tasks.js';
+import {externalKey,PartnerTaskConflict,partnerConfig,receivePartnerEvent,uploadPartnerFile,type Partner} from './partner-tasks.js';
 import {acknowledgePartnerChange,partnerChanges,partnerFile,partnerTaskState} from './partner-task-state.js';
 import {resultFileName} from './task-result-files.js';
 
@@ -35,10 +35,12 @@ function requireDirectory(source:Partner){
 }
 
 function failure(error:unknown){
+ if(error instanceof PartnerTaskConflict)return {status:error.status,code:error.code,error:error.message,taskId:error.taskId};
  if(error instanceof AppError)return {status:error.status,error:error.message};
  if(error instanceof z.ZodError)return {status:400,error:'Проверьте поля события.',fields:error.issues.map(i=>i.path.join('.'))};
  const {code,status}=error as {code?:string;status?:number};
- if(code==='23505'||code==='40001'||code==='40P01')return {status:409,error:'Конфликт данных. Сверьте задачу по externalId.'};
+ if(code==='40001'||code==='40P01')return {status:503,code:'retry_event',error:'Временный конфликт записи. Повторите исходное событие с тем же eventId.'};
+ if(code==='23505')return {status:409,error:'Конфликт данных. Сверьте задачу по externalId.'};
  if(status===413)return {status,error:'Превышен размер запроса.'};
  if(status===400||error instanceof SyntaxError)return {status:400,error:'Некорректный JSON.'};
  console.error('Partner task exchange failed',code??'unknown');

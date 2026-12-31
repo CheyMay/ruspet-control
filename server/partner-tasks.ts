@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import type {Task,User} from '../shared/types.js';
 import {transaction,type Db} from './db.js';
-import {assert} from './domain.js';
+import {AppError,assert} from './domain.js';
 import {taskInput} from './task-input.js';
 import {addComment,answerClarification,changeOwnComment,decide,requestApproval} from './service.js';
 import {createTask,editTask,reviewTask,transferTaskRole,acceptCreatorHandoff} from './workflow.js';
@@ -22,6 +22,12 @@ export const partnerConfig=z.strictObject({
 }).refine(({users,setup,taskDirectory})=>setup||taskDirectory?!(setup&&taskDirectory)&&Object.keys(users).length===0:
  Object.keys(users).length>0&&new Set(Object.values(users)).size===Object.keys(users).length);
 export type Partner=Pick<z.output<typeof partnerConfig>,'id'|'users'|'taskDirectory'>;
+
+export class PartnerTaskConflict extends AppError {
+ constructor(public code:'event_id_reused'|'task_already_linked'|'task_version_changed',message:string,public taskId?:string){
+  super(409,message);
+ }
+}
 
 const version=z.number().int().positive();
 const text=z.string().trim().max(4000);
@@ -97,6 +103,11 @@ async function applyEvent(db:Db,source:Partner,actor:User,input:Input){
  if(input.type==='task.created'){
   const {checklist,...task}=input.task;
   const assignee=await employee(db,source,task.assigneeId);
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+   ['partner-create:'+source.id+':'+input.externalId]);
+  const {rows:[existing]}=await db.query<{task_id:string}>('SELECT task_id FROM partner_tasks WHERE source=$1 AND external_id=$2',
+   [source.id,input.externalId]);
+  if(existing)throw new PartnerTaskConflict('task_already_linked','Задача с этим externalId уже существует. Запросите её состояние.',existing.task_id);
   if(!task.codeOptions&&!approvalLetter(task)&&task.acceptanceRequired==null)task.acceptanceRequired=false;
   const created=await createTask(actor,{...task,assigneeId:assignee.id,parentId:null},undefined,db,
    {source:source.id,externalId:input.externalId});
@@ -107,7 +118,8 @@ async function applyEvent(db:Db,source:Partner,actor:User,input:Input){
  if(input.type==='task.updated')await db.query('SELECT pg_advisory_xact_lock(431011)');
  const task=await linkedTask(db,source,input.externalId,actor);
  const {id,version}=task;
- if('expectedVersion' in input)assert(input.expectedVersion===version,409,'Версия задачи изменилась. Запросите актуальное состояние.');
+ if('expectedVersion' in input&&input.expectedVersion!==version)
+  throw new PartnerTaskConflict('task_version_changed','Версия задачи изменилась. Запросите актуальное состояние.',id);
  if(input.type==='approval.decision'||input.type==='approval.answer'){
   assert((await db.query('SELECT 1 FROM approvals WHERE task_id=$1 AND id=$2 AND canceled_at IS NULL',[id,input.approvalId])).rowCount,
    404,'Согласование не найдено у этой задачи.');
@@ -153,7 +165,7 @@ export async function receivePartnerEvent(source:Partner,raw:unknown){
   const prior=(await db.query('SELECT fingerprint,receipt FROM partner_task_receipts WHERE source=$1 AND event_id=$2',
    [source.id,input.eventId])).rows[0];
   if(prior){
-   assert(prior.fingerprint===fingerprint,409,'Этот eventId использован для другого события.');
+   if(prior.fingerprint!==fingerprint)throw new PartnerTaskConflict('event_id_reused','Этот eventId использован для другого события.');
    return prior.receipt;
   }
   const actor=await employee(db,source,input.actorId);

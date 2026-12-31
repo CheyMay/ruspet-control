@@ -308,13 +308,15 @@ test('socket creation and HTTP retries share a receipt, stale acknowledgements p
  assert.equal(first.taskId,created.taskId);
  client.socket.terminate();
  assert.deepEqual(await post(input),created);
- await post({...input,actorId:'worker'},409);
- await post(create(input.externalId),409);
+ assert.equal((await post({...input,actorId:'worker'},409)).code,'event_id_reused');
+ const duplicate=await post(create(input.externalId),409);
+ assert.equal(duplicate.code,'task_already_linked');
+ assert.equal(duplicate.taskId,created.taskId);
  const edit={type:'task.updated',eventId:randomUUID(),actorId:'author',externalId:input.externalId,expectedVersion:created.version,
   patch:{title:'РПМ* Проверить счёт и договор'}};
  const [one,two]=await Promise.all([post(edit),post(edit)]);
  assert.deepEqual(one,two);
- await post({...edit,eventId:randomUUID()},409);
+ assert.equal((await post({...edit,eventId:randomUUID()},409)).code,'task_version_changed');
  const current=await call('/state/approval-10');
  assert.equal(current.task.version,2);assert.equal(current.task.description,input.task.description);
  assert.equal(current.checklist.length,1);assert.equal(current.task.creatorId,'ivan');
@@ -326,6 +328,25 @@ test('socket creation and HTTP retries share a receipt, stale acknowledgements p
  assert.equal((await resumed.next('change.acknowledged')).cleared,true);
  resumed.socket.terminate();
  assert.deepEqual((await call('/changes')).changes,[]);
+});
+
+test('a temporary database conflict allows retrying the original creation',async()=>{
+ const input=create('retry-conflict');
+ await db.pool.query(`CREATE FUNCTION partner_retry_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN RAISE EXCEPTION 'fixture' USING ERRCODE='40001'; END; $$;
+  CREATE TRIGGER partner_retry_fixture BEFORE INSERT ON partner_tasks
+   FOR EACH ROW WHEN(NEW.external_id='retry-conflict') EXECUTE FUNCTION partner_retry_fixture();`);
+ try{
+  assert.equal((await post(input,503)).code,'retry_event');
+  await call('/state/'+input.externalId,undefined,404);
+ }finally{
+  await db.pool.query('DROP TRIGGER partner_retry_fixture ON partner_tasks; DROP FUNCTION partner_retry_fixture()');
+ }
+ const applied=await post(input);
+ assert.deepEqual(await post(input),applied);
+ const state=await call('/state/'+input.externalId);
+ assert.equal(state.task.id,applied.taskId);
+ await call('/changes/'+state.changeId+'/ack',{});
 });
 
 test('review, files, approval chat and a local decision synchronize without bypassing the route',async()=>{
