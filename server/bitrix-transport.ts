@@ -58,7 +58,7 @@ export async function createBitrixTransport(origin:string){
   }catch{throw new BitrixTransportError(cfg?'Ответ балансировщика не получен. Проверьте результат операции перед повтором.':'Нет подтверждённого ответа REST Битрикс24.');}
   if(cfg&&!response.ok){
    let body=null;
-   if(response.status===500&&target.pathname.endsWith('/department.get')){
+   if(response.status===500&&/\/(?:department\.get|crm\.(?:company|contact)\.list)$/.test(target.pathname)){
     // The gateway can wrap Bitrix's scope error in its own HTTP 500 response.
     const failure=await response.json().catch(()=>null);
     if([failure?.error,failure?.error_description,failure?.body?.error].some(value=>

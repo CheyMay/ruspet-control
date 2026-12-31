@@ -126,8 +126,15 @@ export async function syncCompanySnapshots(actor:User,input:unknown){
  try{
   await database.query('BEGIN');await database.query('SELECT pg_advisory_xact_lock(431031)');
   const result:{externalId:string;companyId:string|null;action:string;managerMapped:boolean}[]=[];
+  let existingNames:Set<string>|undefined;
   for(const item of value.companies){
    const previous=(await database.query('SELECT * FROM companies WHERE bitrix_portal=$1 AND bitrix_id=$2 FOR UPDATE',[value.portal,item.externalId])).rows[0];
+   if(!previous){
+    existingNames??=new Set((await database.query('SELECT name FROM companies')).rows.map(c=>normalize(c.name)));
+    const key=normalize(item.name);
+    assert(!existingNames.has(key),409,'Компания с таким названием уже есть в ОКБ. Сначала сверьте ID Битрикс24.');
+    existingNames.add(key);
+   }else if(existingNames)existingNames.add(normalize(item.name));
    const manager=item.externalManagerId?(await pool.query('SELECT user_id FROM bitrix_user_links WHERE external_id=$1',[item.externalManagerId])).rows[0]?.user_id||null:null;
    const responsibilityChanged=!previous||!!previous.bitrix_deleted_at||previous.manager_id!==manager||String(previous.bitrix_manager_id||'')!==(item.externalManagerId||'')||previous.manager_source!=='bitrix';
    const id=previous?.id||randomUUID();result.push({externalId:item.externalId,companyId:previous?.id||null,action:previous?'update':'create',managerMapped:!!manager});

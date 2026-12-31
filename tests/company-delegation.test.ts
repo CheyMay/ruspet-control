@@ -537,3 +537,49 @@ test('only direct CRM company elements connect task and company views',async()=>
  const after=await request(director,'/okb/companies/'+companyRow.id+'/work');
  assert(!after.data.tasks.some((t:Task)=>t.id===items[3]));
 });
+
+test('CRM link pass is update-only, includes contact phones and refuses a changed preview',async()=>{
+ const {readCrmDirectory,reconcileOkb}=await import('../server/okb-link.js');
+ const portal='fixture.bitrix24.ru',id=randomUUID(),id2=randomUUID(),id3=randomUUID();
+ const pool=okb.okbPool();
+ await pool.query(`INSERT INTO companies(id,name,status,contact,notes,manager_id) VALUES
+  ($1,'Сверка ОКБ','active','','Важная заметка','anna'),
+  ($2,'Два совпадения','prospect','','',NULL),
+  ($3,'Другой телефон','former','Кабинет 12','',NULL)`,[id,id2,id3]);
+ const duplicate={externalId:'98761',name:'сверка  ОКБ',externalManagerId:null,raw:{ID:'98761',TITLE:'сверка  ОКБ'}};
+ await assert.rejects(companies.syncCompanySnapshots(admin,{portal,companies:[duplicate],dryRun:false}),/сверьте ID/);
+ const total=async()=>(await pool.query('SELECT count(*) n FROM companies')).rows[0].n;
+ const before=await total();
+ const read:BitrixRequest=async<T>(method:Parameters<BitrixRequest>[0],params:object)=>{
+  assert.ok((params as {select:string[]}).select.includes('PHONE'));
+  if(method==='crm.company.list')return [
+   {ID:'98761',TITLE:'СВЕРКА  ОКБ',PHONE:[{VALUE:'8(900)000-41-57'},{VALUE:'89000000111'}]},
+   {ID:'98762',TITLE:'Два совпадения'},
+   {ID:'98763',TITLE:'Два совпадения '},
+   {ID:'98764',TITLE:'Новая компания',PHONE:[{VALUE:'+7 900 000 01 11'}]},
+   {ID:'98765',TITLE:'Другой телефон',PHONE:[{VALUE:'+79001117701'}]}
+  ] as T;
+  assert.equal(method,'crm.contact.list');
+  return [{ID:'3',COMPANY_ID:'98761',NAME:'Контакт',PHONE:[{VALUE:'79000004157'},{VALUE:'9000004158'}]},
+   {ID:'5',COMPANY_ID:0,PHONE:[{VALUE:'79000009999'}]}] as T;
+ };
+ const snapshot=await readCrmDirectory(read);
+ assert.equal(snapshot.unlinked,1);
+ const dry=await reconcileOkb(portal,snapshot.companies);
+ assert.equal(dry.linked,2);assert.equal(dry.ambiguous,1);assert.equal(dry.primary,1);assert.equal(dry.additional,2);
+ assert.equal(dry.sharedNumbers,1);
+ assert.equal((await pool.query('SELECT bitrix_id FROM companies WHERE id=$1',[id])).rows[0].bitrix_id,null);
+ await pool.query('UPDATE companies SET version=version+1 WHERE id=$1',[id]);
+ await assert.rejects(reconcileOkb(portal,snapshot.companies,dry.sha256),/изменился/);
+ const next=await reconcileOkb(portal,snapshot.companies);
+ await reconcileOkb(portal,snapshot.companies,next.sha256);
+ assert.equal((await reconcileOkb(portal,snapshot.companies)).changed,0);
+ assert.equal(await total(),before);
+ const r=(await pool.query('SELECT * FROM companies WHERE id=$1',[id])).rows[0];
+ assert.equal(r.contact,'+79000004157');assert.equal(r.bitrix_id,'98761');assert.equal(r.manager_id,'anna');
+ assert.equal(r.notes,'Важная заметка');assert.equal(r.name,'Сверка ОКБ');assert.equal(r.status,'active');
+ assert.equal((await pool.query('SELECT phone FROM company_people WHERE company_id=$1',[id])).rows[0].phone,'+79000004158');
+ assert.equal((await pool.query('SELECT contact FROM companies WHERE id=$1',[id3])).rows[0].contact,'Кабинет 12');
+ assert.equal((await pool.query('SELECT bitrix_id FROM companies WHERE id=$1',[id2])).rows[0].bitrix_id,null);
+ await assert.rejects(readCrmDirectory((async()=>[{ID:'42',TITLE:'A',HAS_PHONE:'Y'}]) as BitrixRequest),/PHONE/);
+});

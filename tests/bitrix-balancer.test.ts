@@ -77,6 +77,9 @@ test('a department scope rejection is visible without reclassifying a task write
  const department=await transport.send(new URL('department.get',url),{});
  const write=await transport.send(new URL('tasks.task.update',url),{taskId:'5',fields:{TITLE:'Fixture'}});
  assert.deepEqual(department,{status:500,ok:false,layer:'balancer',body:{error:'insufficient_scope'}});
+ for(const method of ['crm.company.list','crm.contact.list']){
+  assert.deepEqual(await transport.send(new URL(method,url),{}),department);
+ }
  assert.deepEqual(write,{status:500,ok:false,layer:'balancer',body:null});
 }));
 
