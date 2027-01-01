@@ -1,6 +1,6 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac,randomBytes,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,writeFile,unlink,rmdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -346,7 +346,69 @@ test('a temporary database conflict allows retrying the original creation',async
  assert.deepEqual(await post(input),applied);
  const state=await call('/state/'+input.externalId);
  assert.equal(state.task.id,applied.taskId);
+ const {partnerExchangeJournal}=await import('../server/partner-exchange.js');
+ const beforeAck=await partnerExchangeJournal(input.externalId);
+ assert.equal(beforeAck.link?.pending,true);
+ assert.deepEqual(beforeAck.events.map(event=>[event.status,event.code,event.taskId]),[
+  [200,null,applied.taskId],[503,'retry_event',applied.taskId],
+ ]);
  await call('/changes/'+state.changeId+'/ack',{});
+ const afterAck=await partnerExchangeJournal(input.externalId);
+ assert.equal(afterAck.link?.pending,false);
+ assert.ok(afterAck.link?.acknowledgedAt);
+ assert(!JSON.stringify(afterAck).includes(input.task.description));
+});
+
+test('workspace polling separates quiet reads, notices and task changes without sharing accounts',async t=>{
+ const now=Math.floor(Date.now()/120000)*120000+60000;
+ t.mock.timers.enable({apis:['Date'],now});
+ const {workspaceChanges}=await import('../server/workspace-changes.js');
+ await workspaceChanges.start();
+ try{
+  const origin=new URL(base).origin;
+  const login=async(userId:string)=>{
+   const token=randomBytes(32).toString('hex');
+   await db.pool.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '10 minutes')",
+    [createHash('sha256').update(token).digest('hex'),userId]);
+   return 'ruspet_session='+token;
+  };
+  const anna=await login('anna'),ivan=await login('ivan');
+  const read=(cookie:string,stamp?:string)=>fetch(origin+'/api/bootstrap?view=workspace',{headers:{
+   Cookie:cookie,...(stamp?{'X-Ruspet-Workspace-Stamp':stamp}:{})}});
+  const first=await read(anna);
+  const stamp=first.headers.get('x-ruspet-workspace-stamp')!;
+  assert.ok(stamp);
+  await first.json();
+  const idleTabs=await Promise.all([read(anna,stamp),read(anna,stamp),read(anna,stamp)]);
+  assert.deepEqual(idleTabs.map(response=>response.status),[204,204,204]);
+  assert.equal((await read('',stamp)).status,401);
+  const other=await read(ivan,stamp);
+  assert.equal(other.status,200);
+  assert.equal((await other.json()).user.id,'ivan');
+  assert.equal((await fetch(origin+'/api/owner/partner-exchange',{headers:{Cookie:anna}})).status,403);
+
+  const id=randomUUID();
+  await db.pool.query("INSERT INTO outbox(id,recipient_id,body,dedupe_key,created_at) VALUES($1,'anna','Пробное уведомление',$2,$3)",
+   [id,'calendar-reminder:'+id,new Date(now-30000).toISOString()]);
+  const changed=await read(anna,stamp);
+  assert.equal(changed.headers.get('x-ruspet-workspace-delta'),'notifications');
+  const noticeStamp=changed.headers.get('x-ruspet-workspace-stamp')!;
+  const notices=await changed.json();
+  assert.equal(notices.tasks,undefined);
+  assert.ok(notices.notifications.some((notice:{id:string})=>notice.id===id));
+  assert.equal((await read(anna,noticeStamp)).status,204);
+
+  const task=await post(create('workspace-fresh-task'));
+  const updated=await read(anna,noticeStamp);
+  assert.equal(updated.status,200);
+  assert.equal(updated.headers.get('x-ruspet-workspace-delta'),null);
+  assert.ok((await updated.json()).tasks.some((row:{id:string})=>row.id===task.taskId));
+  const state=await call('/state/workspace-fresh-task');
+  await call('/changes/'+state.changeId+'/ack',{});
+ }finally{
+  await workspaceChanges.stop();
+  t.mock.timers.reset();
+ }
 });
 
 test('review, files, approval chat and a local decision synchronize without bypassing the route',async()=>{

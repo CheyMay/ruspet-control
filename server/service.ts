@@ -136,9 +136,9 @@ export async function workspaceTasks(user:User,db:Db=pool){
  const {tasks,salesTeams}=await loadWorkspaceTasks(user,db);
  return {tasks,salesTeams};
 }
-async function loadWorkspaceTasks(user:User,db:Db){
+async function loadWorkspaceTasks(user:User,db:Db,ids?:string[]){
  const scope=hasSplitTeams(user)?await loadAnalyticsScope(user,db):undefined;
- const rows=await scopedTasks(user,db,scope);
+ const rows=await scopedTasks(user,db,scope,ids);
  const tasks=filterVisible(rows,user,scope);
  const salesTeams:TeamTaskIds|undefined=scope?{team:[],sales:[]}:undefined;
  if(scope&&salesTeams)for(const task of tasks){
@@ -192,6 +192,17 @@ async function quickReviewDates(db:Db,userId:string,ids:string[]){
     AND a.action_revision=d.approval_revision AND a.state='pending' AND a.canceled_at IS NULL))`,[userId,ids]);
  return Object.fromEntries(rows.map(row=>[row.item_key,row.review_on]));
 }
+export async function workspaceNotifications(user:User,includePrivate:boolean,now:Date){
+ return transaction(async db=>{
+  await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const {rows}=await db.query<{task_id:string}>(`SELECT DISTINCT task_id FROM outbox
+   WHERE recipient_id=$1 AND withdrawn_at IS NULL AND task_id IS NOT NULL AND ($2 OR personal_plan_alert_id IS NULL)`,
+   [user.id,includePrivate]);
+  const tasks=rows.length?(await loadWorkspaceTasks(user,db,rows.map(row=>row.task_id))).tasks:[];
+  return taskNotifications(user.id,tasks.map(task=>task.id),db,{includePersonal:includePrivate,now});
+ });
+}
+
 export async function bootstrap(user:User,light=false,compactWorkspace=false,includePrivate=true) {
  return transaction(async db=>{
  await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');

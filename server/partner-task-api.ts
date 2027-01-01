@@ -8,6 +8,7 @@ import {AppError,assert} from './domain.js';
 import {externalKey,PartnerTaskConflict,partnerConfig,receivePartnerEvent,uploadPartnerFile,type Partner} from './partner-tasks.js';
 import {acknowledgePartnerChange,partnerChanges,partnerFile,partnerTaskState} from './partner-task-state.js';
 import {resultFileName} from './task-result-files.js';
+import {recordPartnerFailure} from './partner-exchange.js';
 
 import {taskSource} from './partner-staff.js';
 
@@ -47,6 +48,17 @@ function failure(error:unknown){
  return {status:500,error:'Событие не обработано. Повторите с тем же eventId.'};
 }
 
+async function handlePartnerEvent(source:Partner,payload:unknown){
+ try{
+  requireDirectory(source);
+  return {status:200,body:await receivePartnerEvent(source,payload)};
+ }catch(error){
+  const problem=failure(error);
+  await recordPartnerFailure(source.id,payload,problem);
+  return {status:problem.status,body:problem};
+ }
+}
+
 export function partnerTaskRouter(){
  const router=express.Router();
  router.use(async(req,res,next)=>{
@@ -54,12 +66,13 @@ export function partnerTaskRouter(){
   res.locals.partner=await authenticate(req.get('authorization'));
   if(!Object.keys(res.locals.partner.users).length){
    if(req.method==='GET'&&req.path==='/changes'){res.json({changes:[]});return;}
-   requireDirectory(res.locals.partner);
+   if(req.method!=='POST'||req.path!=='/events')requireDirectory(res.locals.partner);
   }
   next();
  });
  router.post('/events',express.json({limit:maxPayload,inflate:false}),async(req,res)=>{
-  res.json(await receivePartnerEvent(res.locals.partner,req.body));
+  const result=await handlePartnerEvent(res.locals.partner,req.body);
+  res.status(result.status).json(result.body);
  });
  router.get('/changes',async(_req,res)=>res.json({changes:await partnerChanges(res.locals.partner)}));
  router.post('/changes/:id/ack',async(req,res)=>res.json(await acknowledgePartnerChange(res.locals.partner,z.uuid().parse(req.params.id))));
@@ -143,10 +156,15 @@ function serveConnection(ws:WebSocket,id:string,header:string|undefined){
   try{
    const source=await currentSource();
    payload=JSON.parse(data);
-   requireDirectory(source);
    const receipt=ack.safeParse(payload);
-   if(receipt.success)send(await acknowledgePartnerChange(source,receipt.data.changeId));
-   else send(await receivePartnerEvent(source,payload));
+   if(receipt.success){
+    requireDirectory(source);
+    send(await acknowledgePartnerChange(source,receipt.data.changeId));
+   }else{
+    const result=await handlePartnerEvent(source,payload);
+    if(result.status===200)send(result.body);
+    else send({type:'error',eventId:externalKey.safeParse((payload as {eventId?:string}|null)?.eventId).data,...result.body});
+   }
   }catch(error){
    const eventId=externalKey.safeParse((payload as {eventId?:string}|null)?.eventId);
    send({type:'error',eventId:eventId.data,...failure(error)});

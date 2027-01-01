@@ -107,7 +107,7 @@ import {TaskPeople} from './TaskPeople.js';
 import {TaskMeta} from './TaskMeta.js';
 import {activeTaskApproval,approvalTurn,bitrixAllowsDirectCompletion,canAcceptCurrentResult,canReview,canComplete,requiresTaskReview,canSetApprovedDeadline,canForwardDeadlineToBranch,completionBlockedByAcceptance,taskNextAction} from '../shared/actions.js';
 import { History as TaskHistory } from './History.js';
-import {api,ApiError,loadWorkspace,viewAs} from './api.js';
+import {api,ApiError,loadWorkspace,viewAs,workspaceDetailVersion} from './api.js';
 import type { Bootstrap, Task, User, TaskDetail, Rules, Approval, DeadlineTransfer, Event, DeadlineRoutePreview } from '../shared/types.js';
 type TaskView=ReportView|'personal';
 const defaultTaskView:TaskView='personal';
@@ -268,22 +268,24 @@ export function App(){
  const taskOpener=useRef<HTMLElement|null>(null),drawerClose=useRef<HTMLButtonElement>(null);
  const taskCardBody=useRef<HTMLDivElement>(null);
  const snapshot=useRef<Awaited<ReturnType<typeof loadWorkspace>>|undefined>(undefined);
+ const detailSnapshot=useRef<{id:string;version?:string}|undefined>(undefined);
  const pendingWrites=useRef(new Map<string,string>());
  const writeRunning=useRef(false);
  const [connectionIssue,setConnectionIssue]=useState<'unavailable'|'expired'|null>(null);
  const lastNoticeCheck=useRef<{userId:string;at:string}|null>(null);
  const showToast=(message:string)=>{setToast(message);if(toastTimer.current)clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),5000);};
- async function refresh(){
+ async function refresh(polling=false){
   const generation=++refreshGeneration.current;
+  const previous=snapshot.current;
   try{
-   const next=await loadWorkspace(snapshot.current);
+   const next=await loadWorkspace(previous,polling);
    if(generation===refreshGeneration.current){
     if(snapshot.current&&(snapshot.current.data.user.id!==next.data.user.id||accountUserId(snapshot.current.data.user)!==accountUserId(next.data.user))){closeTask();setEditor(null);pendingWrites.current.clear();}
     snapshot.current=next;
-    setData(next.data);
+    if(next.data!==previous?.data)setData(next.data);
     setConnectionIssue(null);
    }
-   return next.data;
+   return next;
   }catch(error){
    if(generation===refreshGeneration.current)setConnectionIssue(error instanceof ApiError&&error.status===401?'expired':'unavailable');
    throw error;
@@ -291,8 +293,12 @@ export function App(){
  }
  async function refreshDetail(id:string){
   const generation=detailGeneration.current,request=++detailRequest.current;
+  const version=workspaceDetailVersion(snapshot.current?.stamp);
   const next=await api<TaskDetail>('/tasks/'+encodeURIComponent(id),'GET',undefined,{timeout:10000});
-  if(generation===detailGeneration.current&&request===detailRequest.current){setDetail(next);setSelected(next.task.id);setDetailError('');}
+  if(generation===detailGeneration.current&&request===detailRequest.current){
+   detailSnapshot.current={id:next.task.id,version};
+   setDetail(next);setSelected(next.task.id);setDetailError('');
+  }
  }
  async function openTask(id:string,tab='info',track=true,discussionKey?:string){
   const number=normalizeTaskNumber(id);
@@ -469,10 +475,11 @@ export function App(){
  useEffect(()=>{
   if(!data||viewingEmployee)return;
   const previous=lastNoticeCheck.current;
-  lastNoticeCheck.current={userId:data.user.id,at:data.serverTime};
-  if(isMoscowWeekend(new Date(data.serverTime)))return;
+  const noticeTime=snapshot.current?.notificationAt??data.serverTime;
+  lastNoticeCheck.current={userId:data.user.id,at:noticeTime};
+  if(isMoscowWeekend(new Date(noticeTime)))return;
   const notices=data.notifications.filter(notice=>!notice.read_at&&
-   (weekendNoticeRelease(notice.created_at)??notice.created_at)>(previous?.at??data.serverTime));
+   (weekendNoticeRelease(notice.created_at)??notice.created_at)>(previous?.at??noticeTime));
   if(previous?.userId===data.user.id&&notices.length){
    showToast(notices.every(notice=>weekendNoticeRelease(notice.created_at))?'Новые уведомления за выходные':
     notices.some(notice=>!notice.push_invitation)?'Новые рабочие уведомления':'Разрешите push в разделе «Уведомления»');
@@ -527,12 +534,14 @@ export function App(){
    if(document.visibilityState!=='visible'||polling||writeRunning.current||!navigator.onLine)return;
    polling=true;
    const generation=detailGeneration.current;
-   void refresh().then(async()=>{
-    if(selected&&generation===detailGeneration.current&&!writeRunning.current)await refreshDetail(selected);
+   void refresh(true).then(async next=>{
+    const version=workspaceDetailVersion(next.stamp);
+    if(selected&&generation===detailGeneration.current&&!writeRunning.current&&
+     (!version||detailSnapshot.current?.id!==selected||detailSnapshot.current.version!==version))await refreshDetail(selected);
    }).catch(()=>{}).finally(()=>{polling=false;});
   };
   const offline=()=>setConnectionIssue('unavailable');
-  const visible=()=>{const stamp=snapshot.current?.data.serverTime;if(!stamp||Date.now()-Date.parse(stamp)>30_000)refreshVisible();};
+  const visible=()=>{const stamp=snapshot.current?.checkedAt??snapshot.current?.data.serverTime;if(!stamp||Date.now()-Date.parse(stamp)>30_000)refreshVisible();};
   window.addEventListener('online',refreshVisible);
   window.addEventListener('offline',offline);
   document.addEventListener('visibilitychange',visible);

@@ -29,7 +29,7 @@ export async function partnerChanges(source:Partner,recent:string[]=[]){
 }
 
 export async function acknowledgePartnerChange(source:Partner,changeId:string){
- const result=await pool.query('UPDATE partner_tasks SET change_id=NULL WHERE source=$1 AND change_id=$2',[source.id,changeId]);
+ const result=await pool.query('UPDATE partner_tasks SET change_id=NULL,acknowledged_at=clock_timestamp() WHERE source=$1 AND change_id=$2',[source.id,changeId]);
  return {type:'change.acknowledged',changeId,cleared:!!result.rowCount};
 }
 

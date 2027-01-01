@@ -4,6 +4,7 @@ if(pg)process.env.DEMO_AUTH??='true';
 const {migrate}=await import('./migrate.js');await migrate();
 const {importSource}=await import('./import-source.js');await importSource();
 const {createApp}=await import('../server/app.js');const {pool}=await import('../server/db.js');
+const {workspaceChanges}=await import('../server/workspace-changes.js');void workspaceChanges.start();
 const {migrateOkb,closeOkb}=await import('../server/okb.js');
 if(pg&&!process.env.OKB_DATABASE_URL){
  if(!(await pool.query("SELECT 1 FROM pg_database WHERE datname='ruspet_okb'")).rowCount)await pool.query('CREATE DATABASE ruspet_okb');
@@ -18,4 +19,4 @@ const {startDialogueImports}=await import('../server/dialogue-ingestion.js');con
 const host=process.env.HOST||'127.0.0.1';if(!['127.0.0.1','localhost','::1'].includes(host))throw new Error('Demo server must bind to loopback.');
 const port=Number(process.env.PORT||4310);const server=createApp().listen(port,host,()=>console.log(`РУСПЭТ готов: http://${host}:${port}`));
 const stopPartnerSocket=attachPartnerSocket(server);
-let stopping=false;async function stop(){if(stopping)return;stopping=true;stopPartnerSocket();stopAutomation();stopTelegram();stopWorkDesign();server.close();await stopDialogueImports();await closeOkb();await pool.end();await pg?.stop();process.exit(0);}process.on('SIGINT',stop);process.on('SIGTERM',stop);
+let stopping=false;async function stop(){if(stopping)return;stopping=true;stopPartnerSocket();stopAutomation();stopTelegram();stopWorkDesign();server.close();await stopDialogueImports();await workspaceChanges.stop();await closeOkb();await pool.end();await pg?.stop();process.exit(0);}process.on('SIGINT',stop);process.on('SIGTERM',stop);

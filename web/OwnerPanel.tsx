@@ -1,4 +1,5 @@
 import {PartnerStaff} from './PartnerStaff.js';
+import {PartnerExchangeJournal} from './PartnerExchangeJournal.js';
 import {HelpHint} from './HelpHint.js';
 import {EmployeeFilter} from './SearchFilter.js';
 import {useEffect,useState} from 'react';
@@ -24,7 +25,7 @@ const links=[
 
 export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;refresh:()=>Promise<unknown>}){
  const [incoming,setIncoming]=useState<IncomingStatus>();
- const [checkFailed,setCheckFailed]=useState(false);
+ const [checkFailed,setCheckFailed]=useState(false),[journalOpen,setJournalOpen]=useState(false);
  const [settings,setSettings]=useState<OwnerControls|null>(null),[people,setPeople]=useState<User[]>([]);
  const [selected,setSelected]=useState('');
  const [analytics,setAnalytics]=useState<'role'|'sales'|'company'>('role'),[undo,setUndo]=useState(false);
@@ -55,7 +56,7 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
    onClick={()=>{setSelected('');setError('');void load().catch(e=>setError(e.message));}}>Обновить</button></div>
   {error&&<p className="alert error" role="alert">{error}</p>}
   {message&&<p role="status">{message}</p>}
-  <h3>Входящий обмен <HelpHint text="Показаны принятые события по текущему источнику. Обновление читает журнал без повторной отправки."/></h3>
+  <h3>Входящий обмен <HelpHint text="Здесь видны принятые события и состояние подключений. В журнале задач можно посмотреть причины отказов."/></h3>
   {checkFailed&&<p role="alert">Не удалось проверить входящий обмен.</p>}
   {incoming&&<div className="settings-fields">{(['tasks','dialogues'] as const).map(kind=>{
    const info=incoming[kind];
@@ -68,7 +69,13 @@ export function OwnerPanel({navigate,refresh}:{navigate:(target:string)=>void;re
     {kind==='dialogues'&&!incoming.audioConfigured&&<p>Для расшифровки звонков подключите Groq.</p>}
    </div>;
   })}</div>}
-  {incoming&&incoming.tasks.state!=='off'&&<PartnerStaff/>}
+  {incoming&&incoming.tasks.state!=='off'&&<>
+   <details className="report-more" open={journalOpen} onToggle={event=>setJournalOpen(event.currentTarget.open)}>
+    <summary>Журнал задач из согласований</summary>
+    {journalOpen&&<PartnerExchangeJournal/>}
+   </details>
+   <PartnerStaff/>
+  </>}
   <h3>Перейти к настройкам</h3>
   <div className="drawer-actions">{links.map(([id,label])=><button type="button" className="button secondary" key={id}
    onClick={()=>navigate(id)}>{label}</button>)}</div>

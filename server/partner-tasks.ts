@@ -173,8 +173,8 @@ export async function receivePartnerEvent(source:Partner,raw:unknown){
   const {rows:[state]}=await db.query(`SELECT t.id AS "taskId",t.status,t.version,p.revision
    FROM partner_tasks p JOIN tasks t ON t.id=p.task_id WHERE p.source=$1 AND p.external_id=$2`,[source.id,input.externalId]);
   const receipt={type:'event.applied',eventId:input.eventId,externalId:input.externalId,...state,...details};
-  await db.query(`INSERT INTO partner_task_receipts(source,event_id,external_id,fingerprint,receipt) VALUES($1,$2,$3,$4,$5)`,
-   [source.id,input.eventId,input.externalId,fingerprint,receipt]);
+  await db.query(`INSERT INTO partner_task_receipts(source,event_id,external_id,fingerprint,receipt,event_type) VALUES($1,$2,$3,$4,$5,$6)`,
+   [source.id,input.eventId,input.externalId,fingerprint,receipt,input.type]);
   return receipt;
  });
 }

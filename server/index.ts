@@ -9,10 +9,12 @@ import {startDialogueImports} from './dialogue-ingestion.js';
 import {attachPartnerSocket} from './partner-task-api.js';
 import {startStaffSync} from './partner-staff.js';
 import {startPartnerSignals} from './partner-signals.js';
+import {workspaceChanges} from './workspace-changes.js';
 
 const host=process.env.HOST||'127.0.0.1';
 if(!['127.0.0.1','localhost','::1'].includes(host))throw new Error('The RUSPET backend must bind to loopback.');
 const server=createApp({allowLocalDemo:false}).listen(Number(process.env.PORT||4310),host,()=>console.log(`РУСПЭТ: http://${host}:${process.env.PORT||4310}`));
+void workspaceChanges.start();
 const stopAutomation=startAutomation(),stopTelegram=startPilot(),stopWorkDesign=startWorkDesign(),stopWebNotices=startWebTaskNotices();
 const stopDialogueImports=startDialogueImports();
 const stopPartnerSocket=attachPartnerSocket(server);
@@ -27,7 +29,7 @@ async function stop(){
  const deadline=setTimeout(()=>server.closeAllConnections(),8000);
  await drained;
  clearTimeout(deadline);
- await staffDrained;await signalsDrained;await dialoguesDrained;await closeOkb();await pool.end();
+ await staffDrained;await signalsDrained;await dialoguesDrained;await workspaceChanges.stop();await closeOkb();await pool.end();
  process.exit(0);
 }
 process.on('SIGINT',stop);process.on('SIGTERM',stop);

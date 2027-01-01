@@ -101,6 +101,9 @@ import {approvalScope,approvalHierarchy,setApprovalHierarchy,setApprovalWatch} f
 import {directorBatchStatus,directorBatchTasks,sendDirectorBatch,weeklyDirectorTasks} from './management-notices.js';
 import {taskWrite} from './task-write.js';
 import {partnerPath,partnerTaskRouter} from './partner-task-api.js';
+import {partnerExchangeJournal} from './partner-exchange.js';
+import {externalKey} from './partner-tasks.js';
+import {workspaceChanges} from './workspace-changes.js';
 import {incomingStatus} from './incoming-status.js';
 import {partnerLogin} from './partner-login.js';
 import {syncPartnerStaff,staffLinks,decideStaff} from './partner-staff.js';
@@ -255,12 +258,27 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   }finally{attempt.finish(failed);}
  });
  app.get('/api/bootstrap',compress,async(req,res)=>{
-  const {serverTime,...workspace}=await service.bootstrap(req.actor,false,req.query.view==='workspace',req.get(viewAsHeader)===undefined);
+  const compact=req.query.view==='workspace',includePrivate=req.get(viewAsHeader)===undefined;
+  const now=new Date();
+  const stamp=compact?workspaceChanges.stamp(req.actor,JSON.stringify([includePrivate,managerPreview]),now):null;
+  const previousStamp=req.get('X-Ruspet-Workspace-Stamp');
+  if(stamp){
+   res.set('X-Ruspet-Workspace-Stamp',stamp);
+   const [workspace,notices]=stamp.split('/'),[previousWorkspace,previousNotices]=previousStamp?.split('/')??[];
+   if(previousWorkspace===workspace){
+    res.set('X-Ruspet-Server-Time',now.toISOString());
+    if(previousNotices===notices){res.status(204).end();return;}
+    res.set('X-Ruspet-Workspace-Delta','notifications');
+    res.json({notifications:await service.workspaceNotifications(req.actor,includePrivate,now),serverTime:now.toISOString()});
+    return;
+   }
+  }
+  const {serverTime,...workspace}=await service.bootstrap(req.actor,false,compact,includePrivate);
   const snapshot={...workspace,managerPreview:managerPreview||undefined};
-  if(req.query.view==='workspace'){
+  if(compact){
    const version=createHash('sha256').update(JSON.stringify(snapshot)).digest('base64url');
    res.set({'X-Ruspet-Workspace-Version':version,'X-Ruspet-Server-Time':serverTime});
-   if(req.get('X-Ruspet-Workspace-Version')===version){res.status(204).end();return;}
+   if((!stamp||!previousStamp)&&req.get('X-Ruspet-Workspace-Version')===version){res.status(204).end();return;}
   }
   res.json({...snapshot,serverTime});
  });
@@ -499,6 +517,10 @@ export function createApp({managerPreview=false,allowLocalDemo=true,projectDocum
   assert(req.actor.root_access,403,'Состояние входящих подключений доступно владельцу.');
   res.setHeader('Cache-Control','no-store');
   res.json(await incomingStatus());
+ });
+ app.get('/api/owner/partner-exchange',async(req,res)=>{
+  assert(req.actor.root_access,403,'Журнал обмена доступен владельцу.');
+  res.json(await partnerExchangeJournal(externalKey.optional().parse(req.query.externalId)??null));
  });
  app.get('/api/owner/partner-directory',async(req,res)=>{
   assert(req.actor.root_access,403,'Проверка справочника доступна владельцу.');
